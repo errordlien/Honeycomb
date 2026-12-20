@@ -1,9 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { followJob, get, post, type CheckResult, type Job, type Snapshot } from '../lib/api';
+  import { followJob, get, post, type CheckResult, type Job, type ServiceStatus, type Snapshot } from '../lib/api';
   import JobLog from '../lib/JobLog.svelte';
 
-  const service = 'synapse';
+  // service comes from the route: #advanced (Synapse) or #advanced/bridge-whatsapp.
+  let { service = 'synapse' }: { service?: string } = $props();
+  let services = $state<ServiceStatus[]>([]);
+  let isBridge = $derived(service.startsWith('bridge-'));
+  let current = $derived(services.find((s) => s.name === service));
+  let fileName = $derived(isBridge ? 'config.yaml' : 'homeserver.yaml');
   let original = $state('');
   let text = $state('');
   let overridden = $state<string[]>([]);
@@ -19,6 +24,9 @@
   let lineCount = $derived(text.split('\n').length);
 
   async function load() {
+    error = '';
+    job = null;
+    viewing = null;
     const cfg = await get<{ yaml: string; overridden: string[] }>(`/api/config/${service}`);
     original = text = cfg.yaml;
     overridden = cfg.overridden;
@@ -87,20 +95,54 @@
     gutter.scrollTop = (e.target as HTMLTextAreaElement).scrollTop;
   }
 
-  onMount(load);
+  onMount(() => {
+    get<{ services: ServiceStatus[] }>('/api/services').then((r) => (services = r.services.filter((s) => s.editable)));
+  });
+  // Reload whenever the route switches service.
+  $effect(() => {
+    service;
+    load().catch((e) => (error = (e as Error).message));
+  });
+
+  function pick(e: Event) {
+    const v = (e.target as HTMLSelectElement).value;
+    if (dirty && !confirm('Discard your unsaved changes?')) {
+      (e.target as HTMLSelectElement).value = service;
+      return;
+    }
+    location.hash = v === 'synapse' ? 'advanced' : 'advanced/' + v;
+  }
 </script>
 
-<h1>Advanced</h1>
-<p class="muted">
-  This is the real <code>homeserver.yaml</code> Synapse runs with. Your edits are kept as overrides on top of
-  what Honeycomb generates, so they survive settings changes and updates. Every apply is checked by Synapse
-  first, health-checked after the restart, and rolled back automatically if it fails.
-</p>
+<div class="row title">
+  <h1 class="grow">Advanced</h1>
+  <label class="picker">
+    <span class="muted">Service</span>
+    <select value={service} onchange={pick}>
+      {#each services as s (s.name)}<option value={s.name}>{s.title}</option>{/each}
+      {#if !services.some((s) => s.name === service)}<option value={service}>{service}</option>{/if}
+    </select>
+  </label>
+</div>
+{#if isBridge}
+  <p class="muted">
+    This is the real <code>config.yaml</code> this bridge runs with: the bridge's own defaults, plus Honeycomb's
+    wiring and Nectar's preset. Your edits are kept as overrides, so they survive updates. The keys that link the
+    bridge to Synapse and Honeycomb are locked. Every apply restarts the bridge, waits for it to report ready, and
+    rolls back automatically if it doesn't.
+  </p>
+{:else}
+  <p class="muted">
+    This is the real <code>homeserver.yaml</code> Synapse runs with. Your edits are kept as overrides on top of
+    what Honeycomb generates, so they survive settings changes and updates. Every apply is checked by Synapse
+    first, health-checked after the restart, and rolled back automatically if it fails.
+  </p>
+{/if}
 
 <div class="layout">
   <div class="card editor-card">
     <div class="row head">
-      <strong>Synapse · homeserver.yaml</strong>
+      <strong>{current?.title ?? service} · {fileName}</strong>
       {#if dirty}<span class="pill warn">Unsaved changes</span>{/if}
       <div class="grow"></div>
       <button onclick={() => { text = original; result = null; }} disabled={!dirty}>Discard</button>
@@ -109,7 +151,7 @@
       <div class="gutter" bind:this={gutter} aria-hidden="true">
         {#each { length: lineCount } as _, i}<div>{i + 1}</div>{/each}
       </div>
-      <textarea class="code" bind:value={text} onkeydown={onKey} onscroll={syncScroll} spellcheck="false" wrap="off" aria-label="homeserver.yaml"></textarea>
+      <textarea class="code" bind:value={text} onkeydown={onKey} onscroll={syncScroll} spellcheck="false" wrap="off" aria-label={fileName}></textarea>
     </div>
     <label>
       <span>What changed (optional)</span>
@@ -123,7 +165,7 @@
     {#if error}<p class="error">{error}</p>{/if}
     {#if result}
       <div class={["notice", result.ok ? "good" : "bad"]}>
-        {#if result.ok}Synapse accepts this configuration.{:else}This configuration can't be applied.{/if}
+        {#if result.ok}{isBridge ? 'This configuration passes Honeycomb\'s checks. The bridge itself checks the rest when it restarts.' : 'Synapse accepts this configuration.'}{:else}This configuration can't be applied.{/if}
         {#each result.errors as e}<div class="error">• {e}</div>{/each}
         {#each result.warnings as w}<div class="warnline">• {w}</div>{/each}
       </div>
@@ -163,6 +205,9 @@
 </div>
 
 <style>
+  .title { align-items: flex-start; }
+  .picker { min-width: 260px; margin: 0; }
+  .picker span { font-weight: 400; font-size: 13px; }
   .layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); gap: 16px; align-items: start; }
   @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
   .head { margin-bottom: 10px; }

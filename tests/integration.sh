@@ -15,6 +15,8 @@ JAR="$DATA.cookies"
 
 cleanup() {
   status=$?
+  # HC_KEEP=1 leaves a passing run up, to try the UI against it.
+  if [ "${HC_KEEP:-0}" = 1 ] && [ $status -eq 0 ]; then exit 0; fi
   if [ $status -ne 0 ]; then
     echo "::group::honeycomb logs"; docker logs honeycomb-it 2>&1 | tail -100 || true; echo "::endgroup::"
     echo "::group::synapse logs"; docker logs honeycomb-synapse 2>&1 | tail -100 || true; echo "::endgroup::"

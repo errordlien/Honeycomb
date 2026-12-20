@@ -8,15 +8,16 @@ Honeycomb is a self-hosted Matrix server you run and configure entirely from a w
 
 ## Status
 
-This is **milestone 1**: the controller, a fresh install of Synapse and PostgreSQL, simple settings, the Advanced YAML editor with validation and automatic rollback, and reverse proxy configs. See [the roadmap](#roadmap) for what comes next.
+This is **milestone 2**: everything from M1 (the controller, a fresh install of Synapse and PostgreSQL, simple settings, the Advanced YAML editor with validation and automatic rollback, reverse proxy configs) plus the mautrix bridges. See [the roadmap](#roadmap) for what comes next.
 
 | Works now | Coming next |
 |---|---|
-| Fresh install wizard | Bridges: WhatsApp, Signal, Messenger, Instagram, LinkedIn, Google Messages (M2) |
-| Synapse + PostgreSQL, pinned and health-checked | Login through MAS with any OIDC provider, Sygnal push for Nectar (M3) |
-| Simple settings for the options that matter | Import an existing Synapse and its bridges (M4) |
-| Advanced view: edit the real YAML, validate, apply, roll back | Unraid template, backups, one-click updates (M5) |
-| Caddy, nginx and Traefik config, plus outside checks | Add bridge accounts from inside Nectar (M6) |
+| Fresh install wizard | Login through MAS with any OIDC provider, Sygnal push for Nectar (M3) |
+| Synapse + PostgreSQL, pinned and health-checked | Create users; CPU, memory and storage per service and per user (M4) |
+| Simple settings for the options that matter | Import an existing Synapse and its bridges (M5) |
+| Advanced view: edit the real YAML, validate, apply, roll back | Unraid template, backups, one-click updates (M6) |
+| Caddy, nginx and Traefik config, plus outside checks | Add bridge accounts from inside Nectar (M7) |
+| Bridges: WhatsApp, Signal, Messenger, Instagram, LinkedIn, Google Messages, with logins in the browser | |
 
 ## Install
 
@@ -53,6 +54,18 @@ Everything else is in **Advanced**, which shows the real `homeserver.yaml`:
 - Your edits are stored as overrides on top of what Honeycomb generates, so they survive settings changes and upgrades. The sidebar lists every key you've overridden.
 - **History** keeps the last 50 versions, and any of them can be restored.
 
+## Bridges
+
+The **Bridges** page adds, turns on and off, and removes bridges. Each runs as its own container (`honeycomb-bridge-<name>`) on a pinned upstream mautrix image, with its own PostgreSQL database.
+
+![Bridges](docs/images/bridges.png)
+
+- Set **your Matrix account** first. Bridge logins belong to it, and it's the bridges' admin.
+- **Add** registers the bridge with Synapse (Synapse restarts), starts it and waits for it to report ready. If it doesn't, Synapse goes back to how it was.
+- Bridges come set up the way Nectar expects: phone numbers on contacts so people merge across networks, encryption on, backfill on, and double puppeting so messages you send from the phone apps show as you.
+- You can run two of the same kind, like the Messenger and Instagram pair, or a work and a personal WhatsApp. Name the second one (say `whatsappwork`) and its contacts get their own prefix (`@whatsappwork_…`).
+- Each bridge has its own page in **Advanced** with the full `config.yaml`, history and automatic rollback. The keys that link it to Synapse and Honeycomb, and the contact prefix, are locked.
+
 ## Development
 
 ```sh
@@ -63,19 +76,20 @@ HONEYCOMB_DATA_DIR=/tmp/hc HONEYCOMB_HOST_DATA_DIR=/tmp/hc go run ./cmd/honeycom
 
 For UI work, run `npm run dev` in `web/` (it proxies `/api` to `127.0.0.1:8080`).
 
-`tests/integration.sh <image>` does a real install behind the socket proxy, then checks validation, apply and rollback. CI runs it on every pull request.
+`tests/integration.sh <image>` does a real install behind the socket proxy, then checks validation, apply and rollback, and adds, edits, rolls back and removes a WhatsApp bridge (`SKIP_BRIDGES=1` skips that part). CI runs it on every pull request. `HC_KEEP=1` leaves a passing run up on port 18080 (admin password `integration-test-pw`) to try the UI against.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it fits together.
 
 ## Roadmap
 
-1. **M1** Core and fresh install (this release)
-2. **M2** Bridges, with Nectar's settings preset and browser logins
+1. **M1** Core and fresh install
+2. **M2** Bridges, with Nectar's settings preset and browser logins (this release)
 3. **M3** MAS login with any OIDC provider, and Sygnal push
-4. **M4** Import and migrate an existing Synapse and its bridges
-5. **M5** Ready for others: Unraid template, backups, updates, docs
-6. **M6** Nectar integration
-7. Later: IRC, WeChat, LiveKit calls, Synapse workers
+4. **M4** Users and usage: create users, CPU, memory and storage per service and per user, bridges per user
+5. **M5** Import and migrate an existing Synapse and its bridges
+6. **M6** Ready for others: Unraid template, backups, updates, docs
+7. **M7** Nectar integration
+8. Later: IRC, WeChat, LiveKit calls, Synapse workers
 
 ## Licence
 
