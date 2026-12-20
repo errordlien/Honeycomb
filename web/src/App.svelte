@@ -7,13 +7,18 @@
   import SettingsPage from './pages/Settings.svelte';
   import Advanced from './pages/Advanced.svelte';
   import Proxy from './pages/Proxy.svelte';
+  import Bridges from './pages/Bridges.svelte';
 
   let info = $state<State | null>(null);
   let loadError = $state('');
   let route = $state(location.hash.slice(1) || 'dashboard');
+  // Routes can carry one argument: #advanced/bridge-whatsapp.
+  let page = $derived(route.split('/')[0]);
+  let arg = $derived(route.split('/').slice(1).join('/'));
 
   const nav = [
     { id: 'dashboard', label: 'Dashboard' },
+    { id: 'bridges', label: 'Bridges' },
     { id: 'settings', label: 'Settings' },
     { id: 'proxy', label: 'Proxy & checks' },
     { id: 'advanced', label: 'Advanced' },
@@ -50,7 +55,7 @@
     {#if info?.authenticated && info.setupComplete}
       <nav>
         {#each nav as item}
-          <a href={'#' + item.id} class={{ active: route === item.id }}>{item.label}</a>
+          <a href={'#' + item.id} class={{ active: page === item.id }}>{item.label}</a>
         {/each}
       </nav>
     {/if}
@@ -69,12 +74,14 @@
       <Setup {info} onchange={refresh} />
     {:else if !info.authenticated}
       <Login onchange={refresh} />
-    {:else if route === 'settings'}
+    {:else if page === 'bridges'}
+      <Bridges />
+    {:else if page === 'settings'}
       <SettingsPage />
-    {:else if route === 'proxy'}
+    {:else if page === 'proxy'}
       <Proxy />
-    {:else if route === 'advanced'}
-      <Advanced />
+    {:else if page === 'advanced'}
+      <Advanced service={arg || 'synapse'} />
     {:else}
       <Dashboard />
     {/if}

@@ -34,6 +34,7 @@ export interface Settings {
   setupComplete: boolean;
   serverName: string;
   publicBaseUrl: string;
+  adminUser?: string;
   registration: { open: boolean; requireToken: boolean };
   synapse: {
     image: string;
@@ -119,3 +120,32 @@ export const settingKeys: Record<string, string> = {
   requireToken: 'registration_requires_token',
   federation: 'listeners',
 };
+
+export interface BridgeType {
+  id: string;
+  title: string;
+  image: string;
+  version: string;
+  loginHint: string;
+  note?: string;
+}
+
+export interface BridgeInstance {
+  id: string;
+  type: string;
+  enabled: boolean;
+  title: string;
+  image: string;
+  state: string;
+  health: string;
+  prefix: string;
+  botUser: string;
+  editable: boolean;
+}
+
+export interface BridgesInfo {
+  catalog: BridgeType[];
+  bridges: BridgeInstance[];
+  suggest: Record<string, string>;
+  adminUser: string;
+}
