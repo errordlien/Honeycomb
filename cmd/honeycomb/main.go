@@ -76,14 +76,19 @@ func run() error {
 	}
 	cancel()
 
-	go func() {
-		// Join the services' network so the bridges' login APIs are
-		// reachable by container name.
-		if self := selfContainer(); self != "" {
-			if err := mgr.ConnectSelf(ctx, self); err != nil {
-				log.Printf("Warning: couldn't join the %s network (%v); bridge logins from the UI won't work.", stack.Network, err)
-			}
+	// Join the services' network so the bridges' login APIs are reachable by
+	// container name. This happens before listening: attaching a network
+	// re-plumbs the container's published port, which briefly drops
+	// connections.
+	if self := selfContainer(); self != "" {
+		netCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		if err := mgr.ConnectSelf(netCtx, self); err != nil {
+			log.Printf("Warning: couldn't join the %s network (%v); bridge logins from the UI won't work.", stack.Network, err)
 		}
+		cancel()
+	}
+
+	go func() {
 		if err := mgr.Reconcile(ctx, func(f string, args ...any) { log.Printf(f, args...) }); err != nil {
 			log.Printf("Startup check of services failed: %v", err)
 		}
