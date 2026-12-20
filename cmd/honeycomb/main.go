@@ -77,6 +77,13 @@ func run() error {
 	cancel()
 
 	go func() {
+		// Join the services' network so the bridges' login APIs are
+		// reachable by container name.
+		if self := selfContainer(); self != "" {
+			if err := mgr.ConnectSelf(ctx, self); err != nil {
+				log.Printf("Warning: couldn't join the %s network (%v); bridge logins from the UI won't work.", stack.Network, err)
+			}
+		}
 		if err := mgr.Reconcile(ctx, func(f string, args ...any) { log.Printf(f, args...) }); err != nil {
 			log.Printf("Startup check of services failed: %v", err)
 		}
@@ -104,4 +111,17 @@ func run() error {
 		return fmt.Errorf("web server: %w", err)
 	}
 	return nil
+}
+
+// selfContainer is Honeycomb's own container ID or name: HONEYCOMB_CONTAINER
+// if set, otherwise the hostname Docker gives a container (its short ID).
+func selfContainer() string {
+	if c := os.Getenv("HONEYCOMB_CONTAINER"); c != "" {
+		return c
+	}
+	if _, err := os.Stat("/.dockerenv"); err != nil {
+		return "" // not running in Docker
+	}
+	h, _ := os.Hostname()
+	return h
 }

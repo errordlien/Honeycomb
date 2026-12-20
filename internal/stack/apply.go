@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/errordlien/honeycomb/internal/bridges"
 	"github.com/errordlien/honeycomb/internal/docker"
 	"github.com/errordlien/honeycomb/internal/render"
 	"github.com/errordlien/honeycomb/internal/settings"
@@ -42,7 +43,7 @@ func (m *Manager) check(ctx context.Context, svc string, s settings.Settings, co
 		res.Errors = append(res.Errors, "YAML: "+yamlError(err))
 		return res
 	}
-	base, err := Base(svc, s)
+	base, err := m.Base(svc, s)
 	if err != nil {
 		res.Errors = append(res.Errors, err.Error())
 		return res
@@ -51,10 +52,25 @@ func (m *Manager) check(ctx context.Context, svc string, s settings.Settings, co
 	if res.Overridden == nil {
 		res.Overridden = []string{}
 	}
-	if svc == "synapse" {
-		guardSynapse(s, tree, &res)
+	if _, ok := bridgeID(svc); ok {
+		guardBridge(svc, s, base, tree, &res)
+		if len(res.Errors) == 0 {
+			// Bridges have no offline config checker; a bad value shows up
+			// as a failed start, which rolls back.
+			res.OK = true
+		}
+		return res
+	}
+	guardSynapse(s, tree, &res)
+	if !yamlx.Equal(tree["app_service_config_files"], base["app_service_config_files"]) {
+		res.Warnings = append(res.Warnings, "app_service_config_files is managed on the Bridges page, so your edit to it will be replaced.")
 	}
 	if len(res.Errors) > 0 {
+		return res
+	}
+	// The registrations must exist for Synapse's checker to load them.
+	if err := m.writeRegistrations(s); err != nil {
+		res.Errors = append(res.Errors, err.Error())
 		return res
 	}
 	out, err := m.runSynapseCheck(ctx, s, content)
@@ -97,6 +113,29 @@ func guardSynapse(s settings.Settings, tree map[string]any, res *CheckResult) {
 		if tok, _ := tree["registration_requires_token"].(bool); !tok {
 			res.Warnings = append(res.Warnings, "Anyone can sign up without an invite token. Public servers with open sign-up get spam accounts quickly.")
 		}
+	}
+}
+
+// guardBridge blocks edits that would disconnect a bridge from Synapse or
+// Honeycomb, or rename every bridged contact.
+func guardBridge(svc string, s settings.Settings, base, tree map[string]any, res *CheckResult) {
+	b, _, err := bridgeOf(svc, s)
+	if err != nil {
+		res.Errors = append(res.Errors, err.Error())
+		return
+	}
+	errs, warns := bridges.Guard(s, b, tree)
+	res.Errors = append(res.Errors, errs...)
+	res.Warnings = append(res.Warnings, warns...)
+	baseAS, _ := base["appservice"].(map[string]any)
+	treeAS, _ := tree["appservice"].(map[string]any)
+	if !yamlx.Equal(baseAS["username_template"], treeAS["username_template"]) {
+		res.Errors = append(res.Errors, "appservice.username_template must stay as it is. Changing it renames every bridged contact and breaks existing chats.")
+	}
+	baseBot, _ := baseAS["bot"].(map[string]any)
+	treeBot, _ := treeAS["bot"].(map[string]any)
+	if !yamlx.Equal(baseBot["username"], treeBot["username"]) {
+		res.Errors = append(res.Errors, "appservice.bot.username must stay as it is; Synapse's registration for this bridge uses it.")
 	}
 }
 
@@ -293,14 +332,23 @@ func (m *Manager) ApplySettings(ctx context.Context, next settings.Settings, log
 	if err != nil {
 		return err
 	}
-	return m.apply(ctx, "synapse", next, &prev, cfg, "Settings changed", log)
+	if err := m.apply(ctx, "synapse", next, &prev, cfg, "Settings changed", log); err != nil {
+		return err
+	}
+	// Bridges read the server settings too (admin user, permissions).
+	return m.refreshBridges(ctx, next, log)
 }
 
 // apply does the work for Apply and ApplySettings. When prev is set, the
 // settings file is part of the change and is restored on rollback.
 func (m *Manager) apply(ctx context.Context, svc string, s settings.Settings, prev *settings.Settings, content []byte, reason string, log func(string, ...any)) error {
-	if svc != "synapse" {
-		return fmt.Errorf("%s has no editable config", svc)
+	if _, err := m.Base(svc, s); err != nil {
+		return err
+	}
+	if id, ok := bridgeID(svc); ok {
+		if b, _ := s.Bridge(id); !b.Enabled {
+			return fmt.Errorf("turn %s on before changing its config", id)
+		}
 	}
 	log("Checking the new configuration")
 	res := m.check(ctx, svc, s, content)
@@ -310,8 +358,16 @@ func (m *Manager) apply(ctx context.Context, svc string, s settings.Settings, pr
 	if !res.OK {
 		return fmt.Errorf("the configuration isn't valid: %s", strings.Join(res.Errors, "; "))
 	}
-	base, _ := Base(svc, s)
+	base, _ := m.Base(svc, s)
 	tree, _ := yamlx.Parse(content)
+	if svc == "synapse" {
+		// Bridges own this list; it always follows the enabled bridges.
+		if files, ok := base["app_service_config_files"]; ok {
+			tree["app_service_config_files"] = files
+		} else {
+			delete(tree, "app_service_config_files")
+		}
+	}
 	overrides := yamlx.Diff(base, tree)
 
 	prevConfig, _ := os.ReadFile(m.configPath(svc))
@@ -336,7 +392,7 @@ func (m *Manager) apply(ctx context.Context, svc string, s settings.Settings, pr
 	if err := m.writeOverrides(svc, overrides); err != nil {
 		return err
 	}
-	if err := m.writeSynapseFiles(s, normalised); err != nil {
+	if err := m.writeFiles(svc, s, normalised); err != nil {
 		return err
 	}
 	log("Restarting %s", svc)
@@ -365,7 +421,7 @@ func (m *Manager) apply(ctx context.Context, svc string, s settings.Settings, pr
 	if rerr := m.writeOverrides(svc, prevOverrides); rerr != nil {
 		return fmt.Errorf("%w; rollback failed: %v", failure, rerr)
 	}
-	if rerr := m.writeSynapseFiles(restoreSettings, prevConfig); rerr != nil {
+	if rerr := m.writeFiles(svc, restoreSettings, prevConfig); rerr != nil {
 		return fmt.Errorf("%w; rollback failed: %v", failure, rerr)
 	}
 	if _, rerr := m.ensureContainer(ctx, m.spec(svc, restoreSettings, hashBytes(prevConfig)), log); rerr != nil {
@@ -395,6 +451,9 @@ func (m *Manager) Revert(ctx context.Context, svc, id string, log func(string, .
 			if yaml.Unmarshal(meta.Settings, &old) == nil {
 				// Secrets and the admin login always stay current.
 				old.Secrets, old.Admin, old.SetupComplete = s.Secrets, s.Admin, s.SetupComplete
+				// Bridges are added and removed on their own page, not by
+				// restoring an old config.
+				old.Bridges, old.DoublePuppet = s.Bridges, s.DoublePuppet
 				cur := s
 				prev, s = &cur, old
 			}
@@ -416,8 +475,9 @@ type ServiceStatus struct {
 }
 
 func (m *Manager) Status(ctx context.Context) []ServiceStatus {
-	out := make([]ServiceStatus, 0, len(Services))
-	for _, svc := range Services {
+	all := AllServices(m.settings.Get())
+	out := make([]ServiceStatus, 0, len(all))
+	for _, svc := range all {
 		st := ServiceStatus{Service: svc, State: "not installed"}
 		if info, err := m.docker.Inspect(ctx, containerName(svc.Name)); err == nil {
 			st.Exists = true
@@ -433,8 +493,9 @@ func (m *Manager) Status(ctx context.Context) []ServiceStatus {
 	return out
 }
 
-func known(svc string) bool {
-	for _, s := range Services {
+// Known reports whether svc is a core service or an existing bridge.
+func (m *Manager) Known(svc string) bool {
+	for _, s := range AllServices(m.settings.Get()) {
 		if s.Name == svc {
 			return true
 		}
@@ -443,14 +504,14 @@ func known(svc string) bool {
 }
 
 func (m *Manager) Logs(ctx context.Context, svc string, tail int) (string, error) {
-	if !known(svc) {
+	if !m.Known(svc) {
 		return "", fmt.Errorf("unknown service %q", svc)
 	}
 	return m.docker.Logs(ctx, containerName(svc), tail)
 }
 
 func (m *Manager) Restart(ctx context.Context, svc string, log func(string, ...any)) error {
-	if !known(svc) {
+	if !m.Known(svc) {
 		return fmt.Errorf("unknown service %q", svc)
 	}
 	m.mu.Lock()

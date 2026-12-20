@@ -41,11 +41,15 @@ services:
 
   honeycomb:
     image: ghcr.io/errordlien/honeycomb:latest
+    container_name: honeycomb
     restart: unless-stopped
     depends_on: [socket-proxy]
     environment:
       DOCKER_HOST: tcp://socket-proxy:2375
       HONEYCOMB_HOST_DATA_DIR: ${HONEYCOMB_DATA:-/mnt/user/appdata/honeycomb}
+      # Honeycomb joins the "honeycomb" network under this name to reach
+      # the bridges' login APIs.
+      HONEYCOMB_CONTAINER: honeycomb
       TZ: ${TZ:-Australia/Brisbane}
     volumes:
       - ${HONEYCOMB_DATA:-/mnt/user/appdata/honeycomb}:/data

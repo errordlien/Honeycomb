@@ -8,9 +8,11 @@ Honeycomb is a single Go binary with the web UI built in. It runs in its own con
                  ▼                                     ▼
           /data (host: HONEYCOMB_HOST_DATA_DIR)   honeycomb-postgres
             honeycomb.yaml   settings + secrets   honeycomb-synapse  ◄── your reverse proxy
-            overrides/       Advanced edits
+            overrides/       Advanced edits       honeycomb-bridge-<id> (one per bridge)
             history/         previous versions
-            synapse/         homeserver.yaml, signing.key, media_store
+            synapse/         homeserver.yaml, signing.key, media_store,
+                             appservices/ (bridge registrations)
+            bridges/<id>/    each bridge's config.yaml
             postgres/        database files
 ```
 
@@ -23,7 +25,8 @@ Honeycomb is a single Go binary with the web UI built in. It runs in its own con
 | `internal/render` | Turns settings into each service's config (`homeserver.yaml`, log config, signing key). |
 | `internal/yamlx` | Layers Advanced-view overrides on generated config, and diffs an edited file back into overrides. |
 | `internal/docker` | A small Engine API client over the socket or `DOCKER_HOST=tcp://…`. |
-| `internal/stack` | Owns the services: install, reconcile, validate, apply with health check and rollback, history. |
+| `internal/stack` | Owns the services: install, reconcile, validate, apply with health check and rollback, history. Adds, turns on and off, and removes bridges. |
+| `internal/bridges` | The bridge catalogue (pinned images), each bridge's generated config and Synapse registration, and the guard rails for bridge edits. |
 | `internal/proxy` | Generates Caddy, nginx and Traefik config, and the `.well-known` bodies. |
 | `internal/checks` | DNS, client API, `.well-known` and federation checks from outside. |
 | `internal/auth` | Setup token, admin password (bcrypt), signed session cookie, login throttling. |
@@ -40,6 +43,25 @@ Honeycomb is a single Go binary with the web UI built in. It runs in its own con
 6. If it doesn't, the saved config, overrides and settings are restored and Synapse is recreated again.
 
 Only one change runs at a time. Long operations run as background jobs that the UI polls.
+
+## Bridges
+
+Every bridge is an instance with its own ID (`whatsapp`, `meta`, `instagram`, or a second one like `whatsappwork`). Its service name is `bridge-<id>`, so it gets the same Advanced view, history and rollback as Synapse.
+
+Adding a bridge:
+
+1. Pull the pinned upstream image (`dock.mau.dev/mautrix/...`).
+2. Run the bridge binary once with `-e` to get its full example config, cached per image in `bridges/.examples/`. This is the base, so every option the version supports shows up in Advanced.
+3. Create a PostgreSQL role and database `bridge_<id>` (a throwaway `psql` container on the `honeycomb` network).
+4. Layer Honeycomb's wiring on the example (homeserver address, appservice tokens, database, provisioning secret, double puppeting) and Nectar's preset (`ghost_extra_profile_info` and phone numbers on, so contacts merge across networks; encryption allowed by default; backfill on).
+5. Write the registration to `synapse/appservices/<id>.yaml`, add it to `app_service_config_files`, and re-apply Synapse with the usual validation and rollback.
+6. Start `honeycomb-bridge-<id>` and wait for `/_matrix/mau/ready`, which only answers once the bridge has checked its registration with Synapse. If it doesn't come up, Synapse goes back to the previous config.
+
+The instance named after its type keeps the bridge's default user prefix (`whatsapp_`); other instances use their ID (`whatsappwork_`). The prefix, bot name, tokens, port and provisioning secret are locked in Advanced, because changing them breaks existing chats or Honeycomb's link to the bridge.
+
+Double puppeting uses one shared appservice (`doublepuppet.yaml`, no URL) whose token every bridge gets as `as_token:<token>`, so messages you send from the phone apps show as you.
+
+Bridge logins go through Honeycomb: `/api/bridges/<id>/provision/v3/...` forwards only the login routes of the bridge's provisioning API, adds the shared secret and `user_id=<admin Matrix ID>`, and never sends the secret to the browser. Honeycomb joins the `honeycomb` network at start (`HONEYCOMB_CONTAINER`, or its hostname) to reach the bridges by name.
 
 ## Labels
 
