@@ -1,0 +1,365 @@
+// Package docker is a small Docker Engine API client covering only what
+// Honeycomb needs. It talks plain HTTP so it works the same through the
+// Docker socket or a socket proxy (DOCKER_HOST=tcp://socket-proxy:2375).
+package docker
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+)
+
+const apiVersion = "v1.44"
+
+// Labels Honeycomb puts on everything it creates. It never touches a
+// container without ManagedLabel.
+const (
+	ManagedLabel = "net.hive.honeycomb.managed"
+	ServiceLabel = "net.hive.honeycomb.service"
+	SpecLabel    = "net.hive.honeycomb.spec"
+)
+
+// ErrNotFound is returned when a container or network doesn't exist.
+var ErrNotFound = errors.New("not found")
+
+type Client struct {
+	http *http.Client
+	base string
+}
+
+// New connects using DOCKER_HOST, falling back to the local socket.
+func New() (*Client, error) {
+	host := os.Getenv("DOCKER_HOST")
+	if host == "" {
+		host = "unix:///var/run/docker.sock"
+	}
+	u, err := url.Parse(host)
+	if err != nil {
+		return nil, fmt.Errorf("DOCKER_HOST %q: %w", host, err)
+	}
+	switch u.Scheme {
+	case "unix":
+		path := u.Path
+		tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", path)
+		}}
+		return &Client{http: &http.Client{Transport: tr}, base: "http://docker/" + apiVersion}, nil
+	case "tcp", "http":
+		return &Client{http: &http.Client{}, base: "http://" + u.Host + "/" + apiVersion}, nil
+	default:
+		return nil, fmt.Errorf("DOCKER_HOST scheme %q is not supported (use unix:// or tcp://)", u.Scheme)
+	}
+}
+
+func (c *Client) do(ctx context.Context, method, path string, query url.Values, body any) (*http.Response, error) {
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		rd = bytes.NewReader(b)
+	}
+	u := c.base + path
+	if len(query) > 0 {
+		u += "?" + query.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, rd)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("docker %s %s: %w", method, path, err)
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		resp.Body.Close()
+		return nil, ErrNotFound
+	}
+	if resp.StatusCode >= 400 {
+		defer resp.Body.Close()
+		var e struct{ Message string }
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		if json.Unmarshal(data, &e) != nil || e.Message == "" {
+			e.Message = strings.TrimSpace(string(data))
+		}
+		return nil, fmt.Errorf("docker %s %s: %s (HTTP %d)", method, path, e.Message, resp.StatusCode)
+	}
+	return resp, nil
+}
+
+func (c *Client) json(ctx context.Context, method, path string, query url.Values, body, out any) error {
+	resp, err := c.do(ctx, method, path, query, body)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if out == nil {
+		_, err = io.Copy(io.Discard, resp.Body)
+		return err
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// Ping checks the daemon is reachable.
+func (c *Client) Ping(ctx context.Context) error {
+	return c.json(ctx, http.MethodGet, "/_ping", nil, nil, nil)
+}
+
+// ImageExists reports whether the image is already present locally.
+func (c *Client) ImageExists(ctx context.Context, ref string) (bool, error) {
+	err := c.json(ctx, http.MethodGet, "/images/"+url.PathEscape(ref)+"/json", nil, nil, nil)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// Pull downloads an image, reporting progress lines to progress (may be nil).
+func (c *Client) Pull(ctx context.Context, ref string, progress func(string)) error {
+	name, tag := ref, "latest"
+	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
+		name, tag = ref[:i], ref[i+1:]
+	}
+	resp, err := c.do(ctx, http.MethodPost, "/images/create", url.Values{"fromImage": {name}, "tag": {tag}}, nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	dec := json.NewDecoder(resp.Body)
+	last := ""
+	for {
+		var m struct {
+			Status, ID, Error string
+		}
+		if err := dec.Decode(&m); err == io.EOF {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if m.Error != "" {
+			return fmt.Errorf("pulling %s: %s", ref, m.Error)
+		}
+		// Only report layer-level milestones, not every progress tick.
+		if progress != nil && m.Status != last && !strings.HasPrefix(m.Status, "Downloading") && !strings.HasPrefix(m.Status, "Extracting") {
+			last = m.Status
+			progress(strings.TrimSpace(m.Status + " " + m.ID))
+		}
+	}
+}
+
+// ContainerSpec is the subset of container options Honeycomb uses.
+type ContainerSpec struct {
+	Name        string
+	Image       string
+	Env         []string
+	Cmd         []string
+	Entrypoint  []string
+	User        string
+	Labels      map[string]string
+	Binds       []string // host:container[:ro]
+	Ports       map[int]int
+	Network     string
+	Aliases     []string
+	Healthcheck *Healthcheck
+	Restart     string // unless-stopped by default
+	AutoRemove  bool
+}
+
+type Healthcheck struct {
+	Test        []string `json:"Test"`
+	Interval    int64    `json:"Interval"`
+	Timeout     int64    `json:"Timeout"`
+	Retries     int      `json:"Retries"`
+	StartPeriod int64    `json:"StartPeriod"`
+}
+
+// Create makes a container and returns its ID.
+func (c *Client) Create(ctx context.Context, spec ContainerSpec) (string, error) {
+	exposed := map[string]struct{}{}
+	bindings := map[string][]map[string]string{}
+	for host, ctr := range spec.Ports {
+		k := fmt.Sprintf("%d/tcp", ctr)
+		exposed[k] = struct{}{}
+		bindings[k] = append(bindings[k], map[string]string{"HostPort": fmt.Sprint(host)})
+	}
+	restart := spec.Restart
+	if restart == "" && !spec.AutoRemove {
+		restart = "unless-stopped"
+	}
+	hostConfig := map[string]any{
+		"Binds":        spec.Binds,
+		"PortBindings": bindings,
+		"AutoRemove":   spec.AutoRemove,
+		"NetworkMode":  spec.Network,
+	}
+	if restart != "" {
+		hostConfig["RestartPolicy"] = map[string]any{"Name": restart}
+	}
+	body := map[string]any{
+		"Image":        spec.Image,
+		"Env":          spec.Env,
+		"Labels":       spec.Labels,
+		"ExposedPorts": exposed,
+		"HostConfig":   hostConfig,
+	}
+	if spec.Cmd != nil {
+		body["Cmd"] = spec.Cmd
+	}
+	if spec.Entrypoint != nil {
+		body["Entrypoint"] = spec.Entrypoint
+	}
+	if spec.User != "" {
+		body["User"] = spec.User
+	}
+	if spec.Healthcheck != nil {
+		body["Healthcheck"] = spec.Healthcheck
+	}
+	if spec.Network != "" {
+		body["NetworkingConfig"] = map[string]any{"EndpointsConfig": map[string]any{
+			spec.Network: map[string]any{"Aliases": spec.Aliases},
+		}}
+	}
+	var out struct{ Id string }
+	q := url.Values{}
+	if spec.Name != "" {
+		q.Set("name", spec.Name)
+	}
+	if err := c.json(ctx, http.MethodPost, "/containers/create", q, body, &out); err != nil {
+		return "", err
+	}
+	return out.Id, nil
+}
+
+func (c *Client) Start(ctx context.Context, id string) error {
+	return c.json(ctx, http.MethodPost, "/containers/"+id+"/start", nil, nil, nil)
+}
+
+func (c *Client) Stop(ctx context.Context, id string, timeout time.Duration) error {
+	return c.json(ctx, http.MethodPost, "/containers/"+id+"/stop", url.Values{"t": {fmt.Sprint(int(timeout.Seconds()))}}, nil, nil)
+}
+
+func (c *Client) Restart(ctx context.Context, id string) error {
+	return c.json(ctx, http.MethodPost, "/containers/"+id+"/restart", url.Values{"t": {"30"}}, nil, nil)
+}
+
+func (c *Client) Remove(ctx context.Context, id string) error {
+	err := c.json(ctx, http.MethodDelete, "/containers/"+id, url.Values{"force": {"true"}}, nil, nil)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
+// Wait blocks until the container exits and returns its exit code.
+func (c *Client) Wait(ctx context.Context, id string) (int, error) {
+	var out struct{ StatusCode int }
+	err := c.json(ctx, http.MethodPost, "/containers/"+id+"/wait", nil, nil, &out)
+	return out.StatusCode, err
+}
+
+// ContainerInfo is the part of `docker inspect` Honeycomb reads.
+type ContainerInfo struct {
+	ID      string `json:"Id"`
+	Name    string
+	Created string
+	Config  struct {
+		Image  string
+		Labels map[string]string
+	}
+	State struct {
+		Status     string
+		Running    bool
+		ExitCode   int
+		StartedAt  string
+		Restarting bool
+		Health     *struct {
+			Status string
+		}
+	}
+}
+
+// HealthStatus is healthy, unhealthy, starting, or "" when the image has no
+// health check.
+func (i *ContainerInfo) HealthStatus() string {
+	if i.State.Health == nil {
+		return ""
+	}
+	return i.State.Health.Status
+}
+
+func (c *Client) Inspect(ctx context.Context, id string) (*ContainerInfo, error) {
+	var out ContainerInfo
+	if err := c.json(ctx, http.MethodGet, "/containers/"+id+"/json", nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Logs returns the last tail lines of stdout and stderr, interleaved.
+func (c *Client) Logs(ctx context.Context, id string, tail int) (string, error) {
+	resp, err := c.do(ctx, http.MethodGet, "/containers/"+id+"/logs", url.Values{
+		"stdout": {"1"}, "stderr": {"1"}, "tail": {fmt.Sprint(tail)}, "timestamps": {"1"},
+	}, nil)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	return demux(resp.Body)
+}
+
+// demux strips Docker's 8-byte stream headers from non-TTY log output.
+func demux(r io.Reader) (string, error) {
+	br := bufio.NewReader(r)
+	var out strings.Builder
+	hdr := make([]byte, 8)
+	for {
+		if _, err := io.ReadFull(br, hdr); err == io.EOF {
+			return out.String(), nil
+		} else if err != nil {
+			return out.String(), nil
+		}
+		if hdr[0] > 2 || hdr[1] != 0 {
+			// Not multiplexed (TTY container): the rest is raw text.
+			out.Write(hdr)
+			rest, _ := io.ReadAll(br)
+			out.Write(rest)
+			return out.String(), nil
+		}
+		n := binary.BigEndian.Uint32(hdr[4:])
+		if _, err := io.CopyN(&out, br, int64(n)); err != nil {
+			return out.String(), nil
+		}
+	}
+}
+
+// EnsureNetwork creates a bridge network if it doesn't exist.
+func (c *Client) EnsureNetwork(ctx context.Context, name string) error {
+	err := c.json(ctx, http.MethodGet, "/networks/"+name, nil, nil, nil)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	return c.json(ctx, http.MethodPost, "/networks/create", nil, map[string]any{
+		"Name":   name,
+		"Driver": "bridge",
+		"Labels": map[string]string{ManagedLabel: "true"},
+	}, nil)
+}
