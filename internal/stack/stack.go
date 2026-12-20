@@ -69,6 +69,9 @@ type Manager struct {
 
 	// HealthTimeout is how long a service gets to become healthy after a change.
 	HealthTimeout time.Duration
+
+	// Self is Honeycomb's own container ID or name, when it runs in Docker.
+	Self string
 }
 
 func New(d Docker, st *settings.Store, p Paths) *Manager {

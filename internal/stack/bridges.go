@@ -402,6 +402,10 @@ func (m *Manager) enableBridge(ctx context.Context, prev, next settings.Settings
 	if !prev.SetupComplete {
 		return errors.New("finish installing Honeycomb first")
 	}
+	// Normally done at start; retried here in case Docker wasn't reachable then.
+	if err := m.ConnectSelf(ctx); err != nil {
+		log("Warning: Honeycomb couldn't join the %s network (%v), so logins from this page won't reach the bridge", Network, err)
+	}
 	image := bridgeImage(b, t)
 	if err := m.ensureImage(ctx, image, log); err != nil {
 		return err
@@ -514,9 +518,11 @@ func (m *Manager) refreshBridges(ctx context.Context, s settings.Settings, log f
 	return nil
 }
 
-// ConnectSelf attaches Honeycomb's own container to the Honeycomb network,
-// so it can reach the bridges' provisioning APIs by container name.
-func (m *Manager) ConnectSelf(ctx context.Context, container string) error {
+// ConnectSelf attaches Honeycomb's own container (m.Self) to the Honeycomb
+// network, so it can reach the bridges' provisioning APIs by container
+// name. It's a no-op when already attached or not running in Docker.
+func (m *Manager) ConnectSelf(ctx context.Context) error {
+	container := m.Self
 	if container == "" {
 		return nil
 	}

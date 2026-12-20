@@ -80,12 +80,22 @@ func run() error {
 	// container name. This happens before listening: attaching a network
 	// re-plumbs the container's published port, which briefly drops
 	// connections.
-	if self := selfContainer(); self != "" {
-		netCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		if err := mgr.ConnectSelf(netCtx, self); err != nil {
-			log.Printf("Warning: couldn't join the %s network (%v); bridge logins from the UI won't work.", stack.Network, err)
+	// The socket proxy may still be starting, so keep trying for a while.
+	mgr.Self = selfContainer()
+	if mgr.Self != "" {
+		var err error
+		for deadline := time.Now().Add(30 * time.Second); ; {
+			netCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			err = mgr.ConnectSelf(netCtx)
+			cancel()
+			if err == nil || time.Now().After(deadline) || ctx.Err() != nil {
+				break
+			}
+			time.Sleep(time.Second)
 		}
-		cancel()
+		if err != nil {
+			log.Printf("Warning: couldn't join the %s network yet (%v). Honeycomb tries again when you add a bridge.", stack.Network, err)
+		}
 	}
 
 	go func() {
