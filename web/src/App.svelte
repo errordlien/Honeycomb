@@ -1,0 +1,100 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { get, post, type State } from './lib/api';
+  import Login from './pages/Login.svelte';
+  import Setup from './pages/Setup.svelte';
+  import Dashboard from './pages/Dashboard.svelte';
+  import SettingsPage from './pages/Settings.svelte';
+  import Advanced from './pages/Advanced.svelte';
+  import Proxy from './pages/Proxy.svelte';
+
+  let info = $state<State | null>(null);
+  let loadError = $state('');
+  let route = $state(location.hash.slice(1) || 'dashboard');
+
+  const nav = [
+    { id: 'dashboard', label: 'Dashboard' },
+    { id: 'settings', label: 'Settings' },
+    { id: 'proxy', label: 'Proxy & checks' },
+    { id: 'advanced', label: 'Advanced' },
+  ];
+
+  async function refresh() {
+    try {
+      info = await get<State>('/api/state');
+      loadError = '';
+    } catch (e) {
+      loadError = (e as Error).message;
+    }
+  }
+
+  async function logout() {
+    await post('/api/logout');
+    await refresh();
+  }
+
+  onMount(() => {
+    refresh();
+    const onHash = () => (route = location.hash.slice(1) || 'dashboard');
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  });
+</script>
+
+<div class="shell">
+  <header>
+    <a class="brand" href="#dashboard">
+      <img src="/honeycomb.svg" alt="" width="32" height="32" />
+      <span>Honeycomb</span>
+    </a>
+    {#if info?.authenticated && info.setupComplete}
+      <nav>
+        {#each nav as item}
+          <a href={'#' + item.id} class={{ active: route === item.id }}>{item.label}</a>
+        {/each}
+      </nav>
+    {/if}
+    <div class="grow"></div>
+    {#if info?.authenticated}
+      <button onclick={logout}>Sign out</button>
+    {/if}
+  </header>
+
+  <main>
+    {#if loadError}
+      <div class="notice bad">Can't reach Honeycomb: {loadError}</div>
+    {:else if !info}
+      <p class="muted">Loading…</p>
+    {:else if !info.hasAdmin || (info.authenticated && !info.setupComplete)}
+      <Setup {info} onchange={refresh} />
+    {:else if !info.authenticated}
+      <Login onchange={refresh} />
+    {:else if route === 'settings'}
+      <SettingsPage />
+    {:else if route === 'proxy'}
+      <Proxy />
+    {:else if route === 'advanced'}
+      <Advanced />
+    {:else}
+      <Dashboard />
+    {/if}
+  </main>
+
+  <footer class="muted">
+    Honeycomb {info?.version ?? ''} · part of Hive ·
+    <a href="https://github.com/errordlien/Honeycomb">source (AGPL-3.0)</a>
+  </footer>
+</div>
+
+<style>
+  .shell { max-width: 1100px; margin: 0 auto; padding: 0 20px; }
+  header { display: flex; align-items: center; gap: 24px; padding: 18px 0; border-bottom: 1px solid var(--line); margin-bottom: 24px; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; font-weight: 700; font-size: 1.15rem; }
+  .brand img { border-radius: 8px; }
+  nav { display: flex; gap: 4px; flex-wrap: wrap; }
+  nav a { color: var(--muted); text-decoration: none; padding: 6px 12px; border-radius: 8px; }
+  nav a:hover { color: var(--text); }
+  nav a.active { color: var(--text); background: var(--ink-3); }
+  main { min-height: 70vh; }
+  footer { padding: 24px 0; font-size: 13px; }
+</style>

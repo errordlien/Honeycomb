@@ -1,0 +1,408 @@
+// Package api is the HTTP JSON API behind the web UI.
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/errordlien/honeycomb/internal/auth"
+	"github.com/errordlien/honeycomb/internal/checks"
+	"github.com/errordlien/honeycomb/internal/jobs"
+	"github.com/errordlien/honeycomb/internal/proxy"
+	"github.com/errordlien/honeycomb/internal/settings"
+	"github.com/errordlien/honeycomb/internal/stack"
+)
+
+// Version is set at build time.
+var Version = "dev"
+
+type Server struct {
+	Auth     *auth.Auth
+	Settings *settings.Store
+	Stack    *stack.Manager
+	Jobs     *jobs.Runner
+	UI       fs.FS
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/state", s.state)
+	mux.HandleFunc("POST /api/setup/admin", s.setupAdmin)
+	mux.HandleFunc("POST /api/login", s.login)
+	mux.HandleFunc("POST /api/logout", s.logout)
+
+	mux.Handle("GET /api/settings", s.authed(s.getSettings))
+	mux.Handle("PUT /api/settings", s.authed(s.putSettings))
+	mux.Handle("POST /api/install", s.authed(s.install))
+	mux.Handle("GET /api/jobs/{id}", s.authed(s.job))
+
+	mux.Handle("GET /api/services", s.authed(s.services))
+	mux.Handle("GET /api/services/{svc}/logs", s.authed(s.logs))
+	mux.Handle("POST /api/services/{svc}/restart", s.authed(s.restart))
+
+	mux.Handle("GET /api/config/{svc}", s.authed(s.getConfig))
+	mux.Handle("POST /api/config/{svc}/validate", s.authed(s.validate))
+	mux.Handle("POST /api/config/{svc}/apply", s.authed(s.apply))
+	mux.Handle("GET /api/config/{svc}/history", s.authed(s.history))
+	mux.Handle("GET /api/config/{svc}/history/{id}", s.authed(s.snapshot))
+	mux.Handle("POST /api/config/{svc}/history/{id}/revert", s.authed(s.revert))
+
+	mux.Handle("GET /api/proxy/{kind}", s.authed(s.proxy))
+	mux.Handle("POST /api/checks", s.authed(s.checks))
+
+	// Public: the delegation files, for proxies that can't serve a fixed body.
+	mux.HandleFunc("GET /.well-known/matrix/server", s.wellKnown(proxy.WellKnownServer))
+	mux.HandleFunc("GET /.well-known/matrix/client", s.wellKnown(proxy.WellKnownClient))
+
+	mux.Handle("/", s.ui())
+	return securityHeaders(mux)
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "same-origin")
+		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:")
+		// Writes must be JSON, which browsers can't send cross-site without
+		// a CORS preflight that this server never approves.
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && strings.HasPrefix(r.URL.Path, "/api/") {
+			if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+				writeErr(w, http.StatusUnsupportedMediaType, errors.New("send JSON"))
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) authed(fn http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.Auth.Authenticated(r) {
+			writeErr(w, http.StatusUnauthorized, errors.New("sign in first"))
+			return
+		}
+		fn(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, code int, err error) {
+	writeJSON(w, code, map[string]string{"error": err.Error()})
+}
+
+func readJSON(r *http.Request, v any) error {
+	dec := json.NewDecoder(io.LimitReader(r.Body, 2<<20))
+	return dec.Decode(v)
+}
+
+func remoteAddr(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// --- auth & setup ------------------------------------------------------------
+
+func (s *Server) state(w http.ResponseWriter, r *http.Request) {
+	st := s.Settings.Get()
+	out := map[string]any{
+		"version":       Version,
+		"hasAdmin":      s.Auth.HasAdmin(),
+		"authenticated": s.Auth.Authenticated(r),
+		"setupComplete": st.SetupComplete,
+	}
+	if s.Auth.Authenticated(r) {
+		if j, ok := s.Jobs.Active(); ok {
+			out["activeJob"] = j
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) setupAdmin(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Token, Password string }
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if s.Auth.HasAdmin() {
+		writeErr(w, http.StatusConflict, errors.New("an admin password is already set; sign in instead"))
+		return
+	}
+	key := remoteAddr(r) + "#setup"
+	if s.Auth.Throttled(key) {
+		writeErr(w, http.StatusTooManyRequests, auth.ErrTooMany)
+		return
+	}
+	if !s.Auth.CheckSetupToken(req.Token) {
+		s.Auth.Fail(key)
+		writeErr(w, http.StatusForbidden, errors.New("that setup token is wrong. Find it in the Honeycomb container's log"))
+		return
+	}
+	if err := s.Auth.SetPassword(req.Password); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	s.Auth.IssueSession(w, r)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Password string }
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.Auth.CheckPassword(remoteAddr(r), req.Password); err != nil {
+		code := http.StatusUnauthorized
+		if errors.Is(err, auth.ErrTooMany) {
+			code = http.StatusTooManyRequests
+		}
+		writeErr(w, code, err)
+		return
+	}
+	s.Auth.IssueSession(w, r)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	s.Auth.ClearSession(w)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// --- settings & install --------------------------------------------------------
+
+func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.Settings.Get())
+}
+
+func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
+	cur := s.Settings.Get()
+	next := cur
+	if err := readJSON(r, &next); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	// Fields the UI never sees stay as they are.
+	next.Version, next.SetupComplete, next.Admin, next.Secrets = cur.Version, cur.SetupComplete, cur.Admin, cur.Secrets
+	next.Postgres.Password = cur.Postgres.Password
+	if err := next.Validate(); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if !cur.SetupComplete {
+		saved, err := s.Settings.Update(func(st *settings.Settings) error { *st = next; return nil })
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"settings": saved})
+		return
+	}
+	s.startJob(w, "Apply settings", func(ctx context.Context, log func(string, ...any)) error {
+		return s.Stack.ApplySettings(ctx, next, log)
+	})
+}
+
+func (s *Server) install(w http.ResponseWriter, r *http.Request) {
+	if s.Settings.Get().SetupComplete {
+		writeErr(w, http.StatusConflict, errors.New("Honeycomb is already installed"))
+		return
+	}
+	s.startJob(w, "Install Honeycomb", s.Stack.Install)
+}
+
+func (s *Server) startJob(w http.ResponseWriter, title string, fn func(context.Context, func(string, ...any)) error) {
+	j, err := s.Jobs.Start(title, fn)
+	if err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"job": j})
+}
+
+func (s *Server) job(w http.ResponseWriter, r *http.Request) {
+	j, ok := s.Jobs.Get(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, errors.New("no such job"))
+		return
+	}
+	writeJSON(w, http.StatusOK, j)
+}
+
+// --- services ----------------------------------------------------------------
+
+func (s *Server) services(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	writeJSON(w, http.StatusOK, map[string]any{"services": s.Stack.Status(ctx)})
+}
+
+func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
+	tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
+	if tail <= 0 || tail > 5000 {
+		tail = 300
+	}
+	out, err := s.Stack.Logs(r.Context(), r.PathValue("svc"), tail)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"logs": out})
+}
+
+func (s *Server) restart(w http.ResponseWriter, r *http.Request) {
+	svc := r.PathValue("svc")
+	s.startJob(w, "Restart "+svc, func(ctx context.Context, log func(string, ...any)) error {
+		return s.Stack.Restart(ctx, svc, log)
+	})
+}
+
+// --- Advanced config ---------------------------------------------------------
+
+func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
+	svc := r.PathValue("svc")
+	st := s.Settings.Get()
+	eff, o, err := s.Stack.Effective(svc, st)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	paths := o.Paths()
+	if paths == nil {
+		paths = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"yaml": string(eff), "overridden": paths})
+}
+
+func (s *Server) validate(w http.ResponseWriter, r *http.Request) {
+	var req struct{ YAML string }
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
+	writeJSON(w, http.StatusOK, s.Stack.Validate(ctx, r.PathValue("svc"), []byte(req.YAML)))
+}
+
+func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
+	var req struct{ YAML, Reason string }
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	svc := r.PathValue("svc")
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		reason = "Edited in Advanced"
+	}
+	s.startJob(w, "Apply "+svc+" config", func(ctx context.Context, log func(string, ...any)) error {
+		return s.Stack.Apply(ctx, svc, []byte(req.YAML), reason, log)
+	})
+}
+
+func (s *Server) history(w http.ResponseWriter, r *http.Request) {
+	h, err := s.Stack.History(r.PathValue("svc"))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"history": h})
+}
+
+func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
+	cfg, err := s.Stack.SnapshotConfig(r.PathValue("svc"), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"yaml": string(cfg)})
+}
+
+func (s *Server) revert(w http.ResponseWriter, r *http.Request) {
+	svc, id := r.PathValue("svc"), r.PathValue("id")
+	s.startJob(w, "Revert "+svc+" config", func(ctx context.Context, log func(string, ...any)) error {
+		return s.Stack.Revert(ctx, svc, id, log)
+	})
+}
+
+// --- proxy & checks ----------------------------------------------------------
+
+func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+	cfg, err := proxy.Generate(r.PathValue("kind"), s.Settings.Get())
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, cfg)
+}
+
+func (s *Server) checks(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	writeJSON(w, http.StatusOK, map[string]any{"results": checks.Run(ctx, s.Settings.Get())})
+}
+
+func (s *Server) wellKnown(body func(settings.Settings) string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		st := s.Settings.Get()
+		if !st.SetupComplete {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		io.WriteString(w, body(st))
+	}
+}
+
+// --- UI ------------------------------------------------------------------------
+
+// ui serves the built web app, falling back to index.html for client routes.
+func (s *Server) ui() http.Handler {
+	files := http.FileServerFS(s.UI)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			writeErr(w, http.StatusNotFound, errors.New("no such endpoint"))
+			return
+		}
+		p := strings.TrimPrefix(r.URL.Path, "/")
+		if p != "" {
+			if _, err := fs.Stat(s.UI, p); err == nil {
+				if strings.HasPrefix(p, "assets/") {
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				}
+				files.ServeHTTP(w, r)
+				return
+			}
+		}
+		index, err := fs.ReadFile(s.UI, "index.html")
+		if err != nil {
+			http.Error(w, "The web UI wasn't built into this binary. Run `npm run build` in web/ first.", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Write(index)
+	})
+}

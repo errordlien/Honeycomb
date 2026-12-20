@@ -1,0 +1,121 @@
+// Thin wrapper over the Honeycomb JSON API.
+
+export class ApiError extends Error {
+  constructor(message: string, public status: number) {
+    super(message);
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    credentials: 'same-origin',
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiError(data.error ?? `HTTP ${res.status}`, res.status);
+  return data as T;
+}
+
+export const get = <T>(path: string) => request<T>('GET', path);
+export const post = <T>(path: string, body: unknown = {}) => request<T>('POST', path, body);
+export const put = <T>(path: string, body: unknown) => request<T>('PUT', path, body);
+
+export interface State {
+  version: string;
+  hasAdmin: boolean;
+  authenticated: boolean;
+  setupComplete: boolean;
+  activeJob?: Job;
+}
+
+export interface Settings {
+  setupComplete: boolean;
+  serverName: string;
+  publicBaseUrl: string;
+  registration: { open: boolean; requireToken: boolean };
+  synapse: {
+    image: string;
+    hostPort: number;
+    maxUploadMb: number;
+    federation: boolean;
+    urlPreviews: boolean;
+    presence: boolean;
+    scheduledSend: boolean;
+    adminContact: string;
+  };
+  postgres: { image: string };
+  proxy: { kind: string; upstream: string };
+  host: { uid: number; gid: number };
+}
+
+export interface Job {
+  id: string;
+  title: string;
+  state: 'running' | 'succeeded' | 'failed';
+  lines: string[] | null;
+  error?: string;
+}
+
+export interface ServiceStatus {
+  name: string;
+  title: string;
+  editable: boolean;
+  exists: boolean;
+  state: string;
+  health: string;
+  image: string;
+  startedAt: string;
+}
+
+export interface CheckResult {
+  ok: boolean;
+  errors: string[];
+  warnings: string[];
+  overridden: string[];
+  output?: string;
+}
+
+export interface Snapshot {
+  id: string;
+  time: string;
+  reason: string;
+}
+
+export interface ProxyConfig {
+  kind: string;
+  filename: string;
+  text: string;
+  notes: string;
+}
+
+export interface Check {
+  name: string;
+  ok: boolean;
+  detail: string;
+  fix?: string;
+}
+
+/** Polls a job until it finishes, calling onUpdate with each snapshot. */
+export async function followJob(id: string, onUpdate: (j: Job) => void): Promise<Job> {
+  for (;;) {
+    const j = await get<Job>(`/api/jobs/${id}`);
+    onUpdate(j);
+    if (j.state !== 'running') return j;
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+}
+
+/** Which simple settings map to which homeserver.yaml key, so the UI can
+ * say when an Advanced override is winning over a form field. */
+export const settingKeys: Record<string, string> = {
+  maxUploadMb: 'max_upload_size',
+  urlPreviews: 'url_preview_enabled',
+  presence: 'presence.enabled',
+  scheduledSend: 'max_event_delay_duration',
+  adminContact: 'admin_contact',
+  open: 'enable_registration',
+  requireToken: 'registration_requires_token',
+  federation: 'listeners',
+};
