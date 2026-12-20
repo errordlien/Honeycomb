@@ -76,6 +76,28 @@ func run() error {
 	}
 	cancel()
 
+	// Join the services' network so the bridges' login APIs are reachable by
+	// container name. This happens before listening: attaching a network
+	// re-plumbs the container's published port, which briefly drops
+	// connections.
+	// The socket proxy may still be starting, so keep trying for a while.
+	mgr.Self = selfContainer()
+	if mgr.Self != "" {
+		var err error
+		for deadline := time.Now().Add(30 * time.Second); ; {
+			netCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			err = mgr.ConnectSelf(netCtx)
+			cancel()
+			if err == nil || time.Now().After(deadline) || ctx.Err() != nil {
+				break
+			}
+			time.Sleep(time.Second)
+		}
+		if err != nil {
+			log.Printf("Warning: couldn't join the %s network yet (%v). Honeycomb tries again when you add a bridge.", stack.Network, err)
+		}
+	}
+
 	go func() {
 		if err := mgr.Reconcile(ctx, func(f string, args ...any) { log.Printf(f, args...) }); err != nil {
 			log.Printf("Startup check of services failed: %v", err)
@@ -104,4 +126,17 @@ func run() error {
 		return fmt.Errorf("web server: %w", err)
 	}
 	return nil
+}
+
+// selfContainer is Honeycomb's own container ID or name: HONEYCOMB_CONTAINER
+// if set, otherwise the hostname Docker gives a container (its short ID).
+func selfContainer() string {
+	if c := os.Getenv("HONEYCOMB_CONTAINER"); c != "" {
+		return c
+	}
+	if _, err := os.Stat("/.dockerenv"); err != nil {
+		return "" // not running in Docker
+	}
+	h, _ := os.Hostname()
+	return h
 }

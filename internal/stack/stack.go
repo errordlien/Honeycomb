@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/errordlien/honeycomb/internal/bridges"
 	"github.com/errordlien/honeycomb/internal/docker"
 	"github.com/errordlien/honeycomb/internal/render"
 	"github.com/errordlien/honeycomb/internal/settings"
@@ -68,6 +69,9 @@ type Manager struct {
 
 	// HealthTimeout is how long a service gets to become healthy after a change.
 	HealthTimeout time.Duration
+
+	// Self is Honeycomb's own container ID or name, when it runs in Docker.
+	Self string
 }
 
 func New(d Docker, st *settings.Store, p Paths) *Manager {
@@ -81,7 +85,8 @@ type Service struct {
 	Editable bool   `json:"editable"`
 }
 
-// Services lists what M1 manages. Bridges, MAS and Sygnal join later.
+// Services lists the core services. Bridges are added per instance, see
+// AllServices. MAS and Sygnal join later.
 var Services = []Service{
 	{Name: "postgres", Title: "PostgreSQL database"},
 	{Name: "synapse", Title: "Synapse homeserver", Editable: true},
@@ -146,18 +151,55 @@ func (m *Manager) writeOverrides(svc string, o yamlx.Overrides) error {
 	return settings.WriteFileAtomic(m.overridesPath(svc), data, 0o600)
 }
 
-// Base returns the config Honeycomb generates for svc from settings alone.
-func Base(svc string, s settings.Settings) (map[string]any, error) {
-	switch svc {
-	case "synapse":
+// AllServices lists the core services followed by every bridge instance.
+func AllServices(s settings.Settings) []Service {
+	out := append([]Service{}, Services...)
+	for _, b := range s.Bridges {
+		title := b.Type
+		if t, ok := bridges.Lookup(b.Type); ok {
+			title = t.Title
+		}
+		if b.ID != b.Type {
+			title += " (" + b.ID + ")"
+		}
+		out = append(out, Service{Name: BridgeService(b.ID), Title: title + " bridge", Editable: true})
+	}
+	return out
+}
+
+// Base returns the config Honeycomb generates for svc from settings alone
+// (and, for bridges, the bridge's own example config).
+func (m *Manager) Base(svc string, s settings.Settings) (map[string]any, error) {
+	if svc == "synapse" {
 		return render.SynapseBase(s), nil
+	}
+	if _, ok := bridgeID(svc); ok {
+		b, t, err := bridgeOf(svc, s)
+		if err != nil {
+			return nil, err
+		}
+		example, err := m.bridgeExample(bridgeImage(b, t))
+		if err != nil {
+			return nil, err
+		}
+		// The instance named after its type keeps the bridge's default user
+		// prefix (whatsapp_...); others are prefixed with their own name.
+		return bridges.Base(example, s, b, b.ID == b.Type), nil
 	}
 	return nil, fmt.Errorf("%s has no editable config", svc)
 }
 
+const bridgeHeader = `# Managed by Honeycomb. Edit this in Honeycomb's Advanced view; edits made
+# here directly are replaced on the next change. The keys that connect the
+# bridge to Synapse and to Honeycomb can't be changed.
+`
+
 func header(svc string) string {
 	if svc == "synapse" {
 		return render.SynapseHeader
+	}
+	if _, ok := bridgeID(svc); ok {
+		return bridgeHeader
 	}
 	return ""
 }
@@ -165,7 +207,7 @@ func header(svc string) string {
 // Effective is the YAML the service actually runs with: generated config
 // plus the user's overrides.
 func (m *Manager) Effective(svc string, s settings.Settings) ([]byte, yamlx.Overrides, error) {
-	base, err := Base(svc, s)
+	base, err := m.Base(svc, s)
 	if err != nil {
 		return nil, yamlx.Overrides{}, err
 	}
@@ -181,7 +223,18 @@ func (m *Manager) Effective(svc string, s settings.Settings) ([]byte, yamlx.Over
 }
 
 func (m *Manager) configPath(svc string) string {
+	if id, ok := bridgeID(svc); ok {
+		return filepath.Join(m.bridgeDir(id), "config.yaml")
+	}
 	return m.paths.local(svc, "homeserver.yaml")
+}
+
+// writeFiles writes a service's config (and, for Synapse, everything next to it).
+func (m *Manager) writeFiles(svc string, s settings.Settings, config []byte) error {
+	if _, ok := bridgeID(svc); ok {
+		return m.writeBridgeFiles(svc, s, config)
+	}
+	return m.writeSynapseFiles(s, config)
 }
 
 // writeSynapseFiles writes everything Synapse needs next to its config and
@@ -202,6 +255,9 @@ func (m *Manager) writeSynapseFiles(s settings.Settings, config []byte) error {
 		}
 	}
 	if err := settings.WriteFileAtomic(filepath.Join(dir, "log.config"), []byte(render.SynapseLogConfigYAML), 0o640); err != nil {
+		return err
+	}
+	if err := m.writeRegistrations(s); err != nil {
 		return err
 	}
 	if err := settings.WriteFileAtomic(filepath.Join(dir, "homeserver.yaml"), config, 0o640); err != nil {
@@ -231,6 +287,9 @@ func chownTree(dir string, uid, gid int) error {
 // --- Containers --------------------------------------------------------------
 
 func (m *Manager) spec(svc string, s settings.Settings, configHash string) docker.ContainerSpec {
+	if _, ok := bridgeID(svc); ok {
+		return m.bridgeSpec(svc, s, configHash)
+	}
 	labels := map[string]string{docker.ManagedLabel: "true", docker.ServiceLabel: svc}
 	switch svc {
 	case "postgres":
@@ -453,8 +512,20 @@ func (m *Manager) Reconcile(ctx context.Context, log func(string, ...any)) error
 	if err != nil {
 		return err
 	}
-	_, err = m.ensureContainer(ctx, m.spec("synapse", s, hashBytes(cfg)), log)
-	return err
+	if _, err = m.ensureContainer(ctx, m.spec("synapse", s, hashBytes(cfg)), log); err != nil {
+		return err
+	}
+	for _, b := range s.EnabledBridges() {
+		svc := BridgeService(b.ID)
+		cfg, err := os.ReadFile(m.configPath(svc))
+		if err == nil {
+			_, err = m.ensureContainer(ctx, m.spec(svc, s, hashBytes(cfg)), log)
+		}
+		if err != nil {
+			log("Bridge %s: %v", b.ID, err)
+		}
+	}
+	return nil
 }
 
 func (m *Manager) withLogs(ctx context.Context, svc string, err error) error {

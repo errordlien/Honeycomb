@@ -19,6 +19,12 @@ cleanup() {
     echo "::group::honeycomb logs"; docker logs honeycomb-it 2>&1 | tail -100 || true; echo "::endgroup::"
     echo "::group::synapse logs"; docker logs honeycomb-synapse 2>&1 | tail -100 || true; echo "::endgroup::"
   fi
+  if [ $status -ne 0 ]; then
+    for c in $(docker ps -a --format '{{.Names}}' | grep '^honeycomb-bridge-' || true); do
+      echo "::group::$c logs"; docker logs "$c" 2>&1 | tail -60 || true; echo "::endgroup::"
+    done
+  fi
+  docker rm -f $(docker ps -aq --filter label=net.hive.honeycomb.managed) >/dev/null 2>&1 || true
   docker rm -f honeycomb-it honeycomb-it-proxy honeycomb-synapse honeycomb-postgres >/dev/null 2>&1 || true
   docker network rm "$NET" honeycomb >/dev/null 2>&1 || true
   exit $status
@@ -93,6 +99,74 @@ grep -q 'host: honeycomb-postgres' "$DATA/synapse/homeserver.yaml" 2>/dev/null |
 step "History has both changes"
 n=$(api "$B/api/config/synapse/history" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["history"]))')
 [ "$n" -ge 2 ] || fail "expected 2+ history entries, got $n"
+
+# --- Bridges ------------------------------------------------------------------
+# Needs dock.mau.dev/mautrix/whatsapp (pulled by Honeycomb, or pre-pulled).
+if [ "${SKIP_BRIDGES:-0}" != 1 ]; then
+  ok() { [ "$(echo "$1" | tail -1)" = succeeded ]; }
+
+  step "Setting the admin Matrix ID (Synapse restarts)"
+  result=$(api -X PUT "$B/api/settings" -d '{"adminUser":"@admin:honeycomb.test"}' | job_wait)
+  echo "$result"; ok "$result" || fail "settings apply failed"
+
+  step "Adding the WhatsApp bridge"
+  result=$(api -X POST "$B/api/bridges" -d '{"type":"whatsapp"}' | job_wait)
+  echo "$result"; ok "$result" || fail "adding the bridge failed"
+  api "$B/api/bridges" | python3 -c '
+import json,sys
+b={x["id"]:x for x in json.load(sys.stdin)["bridges"]}["whatsapp"]
+assert b["enabled"] and b["health"]=="healthy", b
+assert b["prefix"]=="whatsapp_" and b["botUser"]=="@whatsappbot:honeycomb.test", b
+' || fail "bridge not healthy"
+  grep -q "/data/appservices/whatsapp.yaml" "$DATA/synapse/homeserver.yaml" 2>/dev/null || sudo grep -q "/data/appservices/whatsapp.yaml" "$DATA/synapse/homeserver.yaml" || fail "registration not in homeserver.yaml"
+
+  step "Login flows come back through Honeycomb's login proxy"
+  api "$B/api/bridges/whatsapp/provision/v3/login/flows" | grep -q '"flows"' || fail "no login flows"
+  api "$B/api/bridges/whatsapp/provision/v3/whoami" | grep -q '"login_flows"' || fail "whoami failed"
+  api "$B/api/bridges/whatsapp/provision/v1/bridge" | grep -q 'not a login route' || fail "proxy forwarded a non-login route"
+
+  BCFG=$(api "$B/api/config/bridge-whatsapp" | python3 -c 'import json,sys; print(json.load(sys.stdin)["yaml"])')
+
+  step "Bridge guard rails"
+  RENAMED=$(echo "$BCFG" | sed 's/^  username_template: .*/  username_template: wa_{{.}}/')
+  [ "$RENAMED" != "$BCFG" ] || fail "RENAMED: the test edit matched nothing"
+  api -X POST "$B/api/config/bridge-whatsapp/validate" -d "$(payload "$RENAMED" x)" | grep -q 'username_template must stay' || fail "prefix change allowed"
+
+  step "Applying a bridge override"
+  GOODB=$(echo "$BCFG" | sed "s/^  command_prefix: .*/  command_prefix: '!whatsapp'/")
+  [ "$GOODB" != "$BCFG" ] || fail "GOODB: the test edit matched nothing"
+  result=$(api -X POST "$B/api/config/bridge-whatsapp/apply" -d "$(payload "$GOODB" 'longer prefix')" | job_wait)
+  echo "$result"; ok "$result" || fail "bridge apply failed"
+
+  step "A bridge config that breaks the bridge is rolled back"
+  BROKENB=$(echo "$GOODB" | sed 's/@honeycomb-postgres\//@no-such-db\//')
+  [ "$BROKENB" != "$GOODB" ] || fail "BROKENB: the test edit matched nothing"
+  result=$(api -X POST "$B/api/config/bridge-whatsapp/apply" -d "$(payload "$BROKENB" 'break it')" | job_wait)
+  echo "$result"
+  [ "$(echo "$result" | tail -1)" = failed ] || fail "broken bridge config should fail"
+  echo "$result" | grep -q "Rolled back" || fail "no bridge rollback"
+  api "$B/api/bridges" | grep -q '"health":"healthy"' || fail "bridge down after rollback"
+
+  step "A second WhatsApp instance gets its own user prefix"
+  result=$(api -X POST "$B/api/bridges" -d '{"type":"whatsapp","id":"whatsappwork"}' | job_wait)
+  echo "$result"; ok "$result" || fail "second instance failed"
+  api "$B/api/bridges" | python3 -c '
+import json,sys
+b={x["id"]:x for x in json.load(sys.stdin)["bridges"]}["whatsappwork"]
+assert b["health"]=="healthy" and b["prefix"]=="whatsappwork_", b
+' || fail "second instance wrong"
+
+  step "Removing it, with its data"
+  result=$(api -X POST "$B/api/bridges/whatsappwork/remove" -d '{"deleteData":true}' | job_wait)
+  echo "$result"; ok "$result" || fail "remove failed"
+  docker inspect honeycomb-bridge-whatsappwork >/dev/null 2>&1 && fail "container still there"
+  grep -q "whatsappwork" "$DATA/synapse/homeserver.yaml" 2>/dev/null && fail "registration still listed"
+
+  step "Turning the first bridge off and on"
+  result=$(api -X POST "$B/api/bridges/whatsapp/disable" -d '{}' | job_wait); ok "$result" || fail "disable failed"
+  result=$(api -X POST "$B/api/bridges/whatsapp/enable" -d '{}' | job_wait); ok "$result" || fail "enable failed"
+  curl -fsS "http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/versions" >/dev/null || fail "Synapse down"
+fi
 
 echo
 echo "All integration checks passed."

@@ -363,3 +363,13 @@ func (c *Client) EnsureNetwork(ctx context.Context, name string) error {
 		"Labels": map[string]string{ManagedLabel: "true"},
 	}, nil)
 }
+
+// ConnectNetwork attaches a running container to a network. It succeeds
+// when the container is already attached.
+func (c *Client) ConnectNetwork(ctx context.Context, network, container string) error {
+	err := c.json(ctx, http.MethodPost, "/networks/"+network+"/connect", nil, map[string]any{"Container": container}, nil)
+	if err != nil && strings.Contains(err.Error(), "already exists") {
+		return nil
+	}
+	return err
+}

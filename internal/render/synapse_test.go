@@ -1,6 +1,7 @@
 package render
 
 import (
+	"fmt"
 	"regexp"
 	"testing"
 
@@ -74,5 +75,19 @@ func TestSigningKeyFormat(t *testing.T) {
 	}
 	if !regexp.MustCompile(`^ed25519 a_[a-z0-9]{4} [A-Za-z0-9+/]{43}\n$`).MatchString(k) {
 		t.Fatalf("unexpected key format %q", k)
+	}
+}
+
+func TestAppserviceFilesFollowEnabledBridges(t *testing.T) {
+	s := *settings.Defaults()
+	s.ServerName = "example.com"
+	if _, ok := SynapseBase(s)["app_service_config_files"]; ok {
+		t.Fatal("app_service_config_files set without bridges")
+	}
+	s.Bridges = []settings.Bridge{{ID: "whatsapp", Type: "whatsapp", Enabled: true}, {ID: "signal", Type: "signal"}}
+	got := SynapseBase(s)["app_service_config_files"]
+	want := []any{"/data/appservices/doublepuppet.yaml", "/data/appservices/whatsapp.yaml"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("app_service_config_files = %v, want %v", got, want)
 	}
 }

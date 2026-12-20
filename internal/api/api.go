@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net"
@@ -55,6 +56,14 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/config/{svc}/history/{id}", s.authed(s.snapshot))
 	mux.Handle("POST /api/config/{svc}/history/{id}/revert", s.authed(s.revert))
 
+	mux.Handle("GET /api/bridges", s.authed(s.listBridges))
+	mux.Handle("POST /api/bridges", s.authed(s.addBridge))
+	mux.Handle("POST /api/bridges/{id}/enable", s.authed(s.enableBridge(true)))
+	mux.Handle("POST /api/bridges/{id}/disable", s.authed(s.enableBridge(false)))
+	mux.Handle("POST /api/bridges/{id}/remove", s.authed(s.removeBridge))
+	mux.Handle("GET /api/bridges/{id}/provision/{path...}", s.authed(s.provision))
+	mux.Handle("POST /api/bridges/{id}/provision/{path...}", s.authed(s.provision))
+
 	mux.Handle("GET /api/proxy/{kind}", s.authed(s.proxy))
 	mux.Handle("POST /api/checks", s.authed(s.checks))
 
@@ -89,6 +98,11 @@ func (s *Server) authed(fn http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.Auth.Authenticated(r) {
 			writeErr(w, http.StatusUnauthorized, errors.New("sign in first"))
+			return
+		}
+		// Service names end up in file paths; only known ones get through.
+		if svc := r.PathValue("svc"); svc != "" && !s.Stack.Known(svc) {
+			writeErr(w, http.StatusNotFound, fmt.Errorf("unknown service %q", svc))
 			return
 		}
 		fn(w, r)
@@ -204,6 +218,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	// Fields the UI never sees stay as they are.
 	next.Version, next.SetupComplete, next.Admin, next.Secrets = cur.Version, cur.SetupComplete, cur.Admin, cur.Secrets
 	next.Postgres.Password = cur.Postgres.Password
+	next.Bridges, next.DoublePuppet = cur.Bridges, cur.DoublePuppet
 	if err := next.Validate(); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return

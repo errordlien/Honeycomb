@@ -24,6 +24,8 @@ const (
 	PostgresUser       = "synapse"
 	PostgresDatabase   = "synapse"
 	ScheduledSendLimit = "30d"
+	// AppserviceDir holds bridge registrations, under Synapse's /data.
+	AppserviceDir = "appservices"
 )
 
 // SynapseBase is the homeserver.yaml Honeycomb generates before any
@@ -98,6 +100,9 @@ func SynapseBase(s settings.Settings) map[string]any {
 	if s.Synapse.AdminContact != "" {
 		cfg["admin_contact"] = s.Synapse.AdminContact
 	}
+	if files := AppserviceFiles(s); len(files) > 0 {
+		cfg["app_service_config_files"] = files
+	}
 	return cfg
 }
 
@@ -154,4 +159,18 @@ func previewBlacklist() []any {
 		"224.0.0.0/4", "::1/128", "fe80::/10", "fc00::/7", "2001:db8::/32",
 		"ff00::/8", "fec0::/10",
 	}
+}
+
+// AppserviceFiles lists the registration files of the enabled bridges, plus
+// the shared double-puppet appservice when any bridge is enabled.
+func AppserviceFiles(s settings.Settings) []any {
+	enabled := s.EnabledBridges()
+	if len(enabled) == 0 {
+		return nil
+	}
+	files := []any{"/data/" + AppserviceDir + "/doublepuppet.yaml"}
+	for _, b := range enabled {
+		files = append(files, "/data/"+AppserviceDir+"/"+b.ID+".yaml")
+	}
+	return files
 }
