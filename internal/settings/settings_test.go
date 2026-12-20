@@ -1,0 +1,61 @@
+package settings
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestValidate(t *testing.T) {
+	s := Defaults()
+	if s.Validate() == nil {
+		t.Fatal("empty server name should fail")
+	}
+	s.ServerName, s.PublicBaseURL = "tuparker.com", "https://matrix.tuparker.com/"
+	if err := s.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	s.PublicBaseURL = "http://matrix.tuparker.com/"
+	if s.Validate() == nil {
+		t.Error("plain http public address should fail")
+	}
+	s.PublicBaseURL = "https://matrix.tuparker.com/"
+	s.ServerName = "localhost"
+	if s.Validate() == nil {
+		t.Error("a server name without a dot should fail")
+	}
+}
+
+func TestDelegated(t *testing.T) {
+	s := Settings{ServerName: "tuparker.com", PublicBaseURL: "https://matrix.tuparker.com/"}
+	if !s.Delegated() {
+		t.Error("matrix. subdomain is delegated")
+	}
+	s.PublicBaseURL = "https://TUPARKER.com/"
+	if s.Delegated() {
+		t.Error("same host is not delegated")
+	}
+}
+
+func TestStorePersistsAndKeepsSecrets(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := st.Get().Secrets.MacaroonKey
+	if _, err := st.Update(func(s *Settings) error { s.ServerName = "tuparker.com"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(dir, "honeycomb.yaml"))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("settings file should be private: %v %v", info, err)
+	}
+	again, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Get().ServerName != "tuparker.com" || again.Get().Secrets.MacaroonKey != first {
+		t.Fatal("settings or secrets not persisted")
+	}
+}
