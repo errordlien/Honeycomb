@@ -1,0 +1,22 @@
+# Caddy
+
+Honeycomb generates a Caddyfile block on **Proxy & checks**. For `tuparker.com` with Synapse at `matrix.tuparker.com` it looks like this:
+
+```caddyfile
+tuparker.com {
+	header /.well-known/matrix/* Content-Type application/json
+	header /.well-known/matrix/* Access-Control-Allow-Origin *
+	respond /.well-known/matrix/server `{"m.server":"matrix.tuparker.com:443"}`
+	respond /.well-known/matrix/client `{"m.homeserver":{"base_url":"https://matrix.tuparker.com"}}`
+}
+
+matrix.tuparker.com {
+	reverse_proxy /_matrix/* 192.168.1.10:8008
+	reverse_proxy /_synapse/client/* 192.168.1.10:8008
+}
+```
+
+- If you already have a `tuparker.com` site block (for a website), add the four `.well-known` lines to it instead of creating a second block.
+- Caddy gets TLS certificates on its own. Federation runs on 443 through the delegation, so you don't need to open port 8448.
+- `192.168.1.10:8008` is the machine running Honeycomb and the Synapse port from Settings. If Caddy runs in Docker on the same host, you can instead put it on the `honeycomb` network and use `honeycomb-synapse:8008`, then set the Synapse port to 0.
+- Reload with `caddy reload` (or restart the Caddy container), then run the checks in Honeycomb.
