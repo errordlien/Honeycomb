@@ -1,0 +1,59 @@
+# Honeycomb with a Docker socket proxy.
+#
+#   HONEYCOMB_DATA=/mnt/user/appdata/honeycomb docker compose up -d
+#
+# Then open http://<this machine>:8080 and enter the setup token from
+# `docker compose logs honeycomb`.
+#
+# HONEYCOMB_DATA must be the same absolute path on the host and in
+# HONEYCOMB_HOST_DATA_DIR: Honeycomb starts Synapse and PostgreSQL as sibling
+# containers, and the host's Docker needs host paths for their volumes.
+
+services:
+  socket-proxy:
+    image: linuxserver/socket-proxy:latest
+    restart: unless-stopped
+    environment:
+      # Only what Honeycomb needs: manage containers, images and networks.
+      CONTAINERS: 1
+      IMAGES: 1
+      NETWORKS: 1
+      POST: 1
+      ALLOW_START: 1
+      ALLOW_STOP: 1
+      ALLOW_RESTARTS: 1
+      ALLOW_LOGS: 1
+      EXEC: 0
+      VOLUMES: 0
+      BUILD: 0
+      SECRETS: 0
+      SERVICES: 0
+      SWARM: 0
+      SYSTEM: 0
+      # Set to 1 if the proxy exits with "Address family not supported".
+      DISABLE_IPV6: ${DISABLE_IPV6:-0}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    read_only: true
+    tmpfs:
+      - /run
+    networks: [control]
+
+  honeycomb:
+    image: ghcr.io/errordlien/honeycomb:latest
+    restart: unless-stopped
+    depends_on: [socket-proxy]
+    environment:
+      DOCKER_HOST: tcp://socket-proxy:2375
+      HONEYCOMB_HOST_DATA_DIR: ${HONEYCOMB_DATA:-/mnt/user/appdata/honeycomb}
+      TZ: ${TZ:-Australia/Brisbane}
+    volumes:
+      - ${HONEYCOMB_DATA:-/mnt/user/appdata/honeycomb}:/data
+    ports:
+      - "8080:8080"
+    networks: [control]
+
+networks:
+  # The socket proxy is only reachable from Honeycomb.
+  control:
+    internal: false
