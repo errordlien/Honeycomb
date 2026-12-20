@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { followJob, get, post, put, type BridgeInstance, type BridgesInfo, type Job, type Settings } from '../lib/api';
   import JobLog from '../lib/JobLog.svelte';
+  import BridgeLogin from '../lib/BridgeLogin.svelte';
 
   let info = $state<BridgesInfo | null>(null);
   let serverName = $state('');
@@ -12,6 +13,7 @@
   let logs = $state('');
   let adding = $state<{ type: string; id: string } | null>(null);
   let removing = $state<{ id: string; deleteData: boolean } | null>(null);
+  let loginFor = $state('');
 
   let busy = $derived(job?.state === 'running');
   let typeTitle = (id: string) => info?.catalog.find((t) => t.id === id)?.title ?? id;
@@ -145,10 +147,18 @@
       {:else}
         <button onclick={() => run(`/api/bridges/${b.id}/enable`)} disabled={busy}>Turn on</button>
       {/if}
+      {#if b.enabled && b.health === 'healthy'}
+        <button class={loginFor === b.id ? '' : 'primary'} onclick={() => (loginFor = loginFor === b.id ? '' : b.id)} disabled={!info?.adminUser}>
+          {loginFor === b.id ? 'Close' : 'Accounts'}
+        </button>
+      {/if}
       <button onclick={() => showLogs(b.id)}>{logsFor === b.id ? 'Hide logs' : 'Logs'}</button>
       {#if b.editable && b.enabled}<a class="button" href={'#advanced/bridge-' + b.id}>Advanced</a>{/if}
       <button class="danger" onclick={() => (removing = { id: b.id, deleteData: false })} disabled={busy}>Remove</button>
     </div>
+    {#if loginFor === b.id}
+      <BridgeLogin bridge={b.id} hint={info?.catalog.find((t) => t.id === b.type)?.loginHint ?? ''} />
+    {/if}
     {#if logsFor === b.id}<pre class="logs">{logs}</pre>{/if}
     {#if removing?.id === b.id}
       <div class="notice bad confirm">
