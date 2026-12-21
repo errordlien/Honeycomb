@@ -6,6 +6,7 @@ package proxy
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/errordlien/honeycomb/internal/settings"
@@ -54,6 +55,36 @@ func HoneycombUpstream(s settings.Settings) string {
 	return host + ":8080"
 }
 
+// MASCompatPattern matches the old-style login routes MAS takes over from
+// Synapse once sign-in moves to MAS.
+const MASCompatPattern = `^/_matrix/client/[^/]+/(login|logout|refresh)`
+
+// MASHost is the host part of the sign-in address, or "" when MAS isn't set up.
+func MASHost(s settings.Settings) string {
+	if s.Auth.PublicURL == "" {
+		return ""
+	}
+	u, err := url.Parse(s.Auth.PublicURL)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
+}
+
+// MASUpstream is where the proxy reaches MAS.
+func MASUpstream(s settings.Settings) string {
+	if s.Auth.HostPort == 0 {
+		return "honeycomb-mas:8080"
+	}
+	host := "YOUR-SERVER-IP"
+	if s.Proxy.Upstream != "" {
+		if h, _, ok := strings.Cut(s.Proxy.Upstream, ":"); ok {
+			host = h
+		}
+	}
+	return fmt.Sprintf("%s:%d", host, s.Auth.HostPort)
+}
+
 // Generate returns config for kind (caddy, nginx or traefik).
 func Generate(kind string, s settings.Settings) (Config, error) {
 	switch kind {
@@ -86,9 +117,26 @@ func caddy(s settings.Settings) Config {
 }
 `, serverHost(s), WellKnownServer(s), WellKnownClient(s))
 	}
+	mas := MASHost(s)
+	if mas != "" {
+		fmt.Fprintf(&b, `
+# Sign-in (Matrix Authentication Service)
+%[1]s {
+	reverse_proxy %[2]s
+}
+`, mas, MASUpstream(s))
+	}
 	fmt.Fprintf(&b, `
 %[1]s {
-	reverse_proxy /_matrix/* %[2]s
+`, s.PublicHost())
+	if mas != "" {
+		fmt.Fprintf(&b, `	@mas path_regexp %[1]s
+	handle @mas {
+		reverse_proxy %[2]s
+	}
+`, MASCompatPattern, MASUpstream(s))
+	}
+	fmt.Fprintf(&b, `	reverse_proxy /_matrix/* %[2]s
 	reverse_proxy /_synapse/client/* %[2]s
 `, s.PublicHost(), up)
 	if !s.Delegated() {
@@ -142,7 +190,21 @@ server {
 	if !s.Delegated() {
 		extra = wellKnown
 	}
-	fmt.Fprintf(&b, `
+	mas := MASHost(s)
+	masLocation := ""
+	if mas != "" {
+		masLocation = fmt.Sprintf(`
+    # Logins go to MAS. This must come before the /_matrix location.
+    location ~ %s {
+        proxy_pass http://%s;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Host $host;
+        proxy_http_version 1.1;
+    }
+`, MASCompatPattern, MASUpstream(s))
+		fmt.Fprintf(&b, `
+# Sign-in (Matrix Authentication Service)
 server {
     listen 443 ssl;
     listen [::]:443 ssl;
@@ -151,6 +213,25 @@ server {
     ssl_certificate     /etc/ssl/%[1]s/fullchain.pem;
     ssl_certificate_key /etc/ssl/%[1]s/privkey.pem;
 
+    location / {
+        proxy_pass http://%[2]s;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Host $host;
+        proxy_http_version 1.1;
+    }
+}
+`, mas, MASUpstream(s))
+	}
+	fmt.Fprintf(&b, `
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name %[1]s;
+    ssl_certificate     /etc/ssl/%[1]s/fullchain.pem;
+    ssl_certificate_key /etc/ssl/%[1]s/privkey.pem;
+%[5]s
     location ~ ^(/_matrix|/_synapse/client) {
         proxy_pass http://%[2]s;
         proxy_set_header X-Forwarded-For $remote_addr;
@@ -160,7 +241,7 @@ server {
         client_max_body_size %[3]s;
     }
 %[4]s}
-`, s.PublicHost(), up, maxBody, extra)
+`, s.PublicHost(), up, maxBody, extra, masLocation)
 	return Config{
 		Kind:     "nginx",
 		Filename: "honeycomb.conf",
@@ -189,6 +270,23 @@ func traefik(s settings.Settings) Config {
       tls:
         certResolver: letsencrypt
 `, serverHost(s))
+	mas := MASHost(s)
+	if mas != "" {
+		fmt.Fprintf(&b, `    honeycomb-mas:
+      rule: "Host(`+"`%[1]s`"+`)"
+      entryPoints: [websecure]
+      service: honeycomb-mas
+      tls:
+        certResolver: letsencrypt
+    honeycomb-mas-login:
+      rule: "Host(`+"`%[2]s`"+`) && PathRegexp(`+"`%[3]s`"+`)"
+      priority: 1000
+      entryPoints: [websecure]
+      service: honeycomb-mas
+      tls:
+        certResolver: letsencrypt
+`, mas, s.PublicHost(), MASCompatPattern)
+	}
 	fmt.Fprintf(&b, `  services:
     honeycomb-synapse:
       loadBalancer:
@@ -199,6 +297,13 @@ func traefik(s settings.Settings) Config {
         servers:
           - url: "http://%s"
 `, up, HoneycombUpstream(s))
+	if mas != "" {
+		fmt.Fprintf(&b, `    honeycomb-mas:
+      loadBalancer:
+        servers:
+          - url: "http://%s"
+`, MASUpstream(s))
+	}
 	return Config{
 		Kind:     "traefik",
 		Filename: "honeycomb.yml",

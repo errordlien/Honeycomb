@@ -20,6 +20,7 @@ cleanup() {
   if [ $status -ne 0 ]; then
     echo "::group::honeycomb logs"; docker logs honeycomb-it 2>&1 | tail -100 || true; echo "::endgroup::"
     echo "::group::synapse logs"; docker logs honeycomb-synapse 2>&1 | tail -100 || true; echo "::endgroup::"
+    echo "::group::mas logs"; docker logs honeycomb-mas 2>&1 | tail -60 || true; echo "::endgroup::"
   fi
   if [ $status -ne 0 ]; then
     for c in $(docker ps -a --format '{{.Names}}' | grep '^honeycomb-bridge-' || true); do
@@ -27,7 +28,7 @@ cleanup() {
     done
   fi
   docker rm -f $(docker ps -aq --filter label=net.hive.honeycomb.managed) >/dev/null 2>&1 || true
-  docker rm -f honeycomb-it honeycomb-it-proxy honeycomb-synapse honeycomb-postgres >/dev/null 2>&1 || true
+  docker rm -f honeycomb-it honeycomb-it-proxy honeycomb-synapse honeycomb-postgres honeycomb-mas >/dev/null 2>&1 || true
   docker network rm "$NET" honeycomb >/dev/null 2>&1 || true
   exit $status
 }
@@ -183,6 +184,61 @@ assert b["health"]=="healthy" and b["prefix"]=="whatsappwork_", b
   result=$(api -X POST "$B/api/bridges/whatsapp/disable" -d '{}' | job_wait); ok "$result" || fail "disable failed"
   result=$(api -X POST "$B/api/bridges/whatsapp/enable" -d '{}' | job_wait); ok "$result" || fail "enable failed"
   curl -fsS "http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/versions" >/dev/null || fail "Synapse down"
+fi
+
+if [ "${SKIP_MAS:-0}" != 1 ]; then
+  MAS_PORT=${HC_MAS_PORT:-18090}
+  okj() { [ "$(echo "$1" | tail -1)" = succeeded ]; }
+  login() { curl -sS -H 'Content-Type: application/json' -X POST "$1/_matrix/client/v3/login" -d "{\"type\":\"m.login.password\",\"identifier\":{\"type\":\"m.id.user\",\"user\":\"alice\"},\"password\":\"$2\"}"; }
+  token() { python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])'; }
+  whoami() { curl -sS -H "Authorization: Bearer $1" "http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/v3/account/whoami"; }
+
+  step "A Synapse account signed in before the move to MAS"
+  docker exec honeycomb-synapse register_new_matrix_user -u alice -p alice-password-1 -a -c /data/homeserver.yaml http://localhost:8008 >/dev/null
+  OLD=$(login "http://127.0.0.1:$SYNAPSE_PORT" alice-password-1 | token)
+  whoami "$OLD" | grep -q '@alice:honeycomb.test' || fail "no Synapse session before MAS"
+
+  step "Moving sign-in to MAS (accounts are copied with syn2mas)"
+  AUTH="{\"publicUrl\":\"https://auth.honeycomb.test/\",\"passwords\":true,\"hostPort\":$MAS_PORT,\"providers\":[]}"
+  result=$(api -X POST "$B/api/auth/enable" -d "$AUTH" | job_wait)
+  echo "$result"; okj "$result" || fail "moving to MAS failed"
+  api "$B/api/services" | python3 -c '
+import json,sys
+m={x["name"]:x for x in json.load(sys.stdin)["services"]}["mas"]
+assert m["state"]=="running" and m["health"]=="healthy", m
+' || fail "MAS not healthy on the dashboard"
+
+  step "The old session survives, and passwords now go through MAS"
+  whoami "$OLD" | grep -q '@alice:honeycomb.test' || fail "old session lost in the move"
+  NEW=$(login "http://127.0.0.1:$MAS_PORT" alice-password-1 | token)
+  whoami "$NEW" | grep -q '@alice:honeycomb.test' || fail "password login through MAS failed"
+  curl -fsS "http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/v1/auth_metadata" | grep -q '"issuer":"https://auth.honeycomb.test/"' || fail "Synapse doesn't point clients at MAS"
+  if [ "${SKIP_BRIDGES:-0}" != 1 ]; then
+    api "$B/api/bridges" | grep -q '"health":"healthy"' || fail "bridge unhealthy under MAS"
+  fi
+
+  step "Adding and removing a sign-in provider"
+  WITH=$(echo "$AUTH" | sed 's#"providers":\[\]#"providers":[{"enabled":true,"name":"Authentik","issuer":"https://sso.honeycomb.test/application/o/matrix/","clientId":"matrix","clientSecret":"s3cret"}]#')
+  result=$(api -X PUT "$B/api/auth" -d "$WITH" | job_wait); okj "$result" || fail "adding a provider failed"
+  curl -fsS "http://127.0.0.1:$MAS_PORT/login" | grep -q Authentik || fail "provider not on MAS's sign-in page"
+  api "$B/api/auth" | grep -q '"clientSecret"' && fail "client secret sent to the browser"
+  result=$(api -X PUT "$B/api/auth" -d "$AUTH" | job_wait); okj "$result" || fail "removing the provider failed"
+  curl -fsS "http://127.0.0.1:$MAS_PORT/login" | grep -q Authentik && fail "removed provider still offered"
+
+  step "MAS guard rails and rollback"
+  MCFG=$(api "$B/api/config/mas" | python3 -c 'import json,sys; print(json.load(sys.stdin)["yaml"])')
+  BADM=$(echo "$MCFG" | sed 's/^  secret: .*/  secret: changed/')
+  [ "$BADM" != "$MCFG" ] || fail "BADM: the test edit matched nothing"
+  api -X POST "$B/api/config/mas/validate" -d "$(payload "$BADM" x)" | grep -q 'matrix must stay' || fail "MAS secret change allowed"
+  BROKENM="$MCFG
+policy:
+  wasm_module: /nonexistent/policy.wasm"
+  result=$(api -X POST "$B/api/config/mas/apply" -d "$(payload "$BROKENM" 'break MAS')" | job_wait)
+  echo "$result"
+  [ "$(echo "$result" | tail -1)" = failed ] || fail "broken MAS config should fail"
+  echo "$result" | grep -q "Rolled back" || fail "no MAS rollback"
+  NEW=$(login "http://127.0.0.1:$MAS_PORT" alice-password-1 | token)
+  whoami "$NEW" | grep -q '@alice:honeycomb.test' || fail "MAS login broken after rollback"
 fi
 
 echo

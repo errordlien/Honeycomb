@@ -21,6 +21,8 @@ import (
 const (
 	DefaultSynapseImage  = "matrixdotorg/synapse:v1.167.1"
 	DefaultPostgresImage = "postgres:17-alpine"
+	DefaultMASImage      = "ghcr.io/element-hq/matrix-authentication-service:1.31.1"
+	DefaultMASHostPort   = 8090
 )
 
 // Settings is persisted as honeycomb.yaml in the data directory.
@@ -43,6 +45,8 @@ type Settings struct {
 	Postgres     Postgres     `yaml:"postgres" json:"postgres"`
 	Proxy        Proxy        `yaml:"proxy" json:"proxy"`
 	Host         Host         `yaml:"host" json:"host"`
+	// Auth is sign-in through Matrix Authentication Service (MAS).
+	Auth Auth `yaml:"auth" json:"-"`
 
 	// Bridges are the bridge instances, in the order they were added.
 	Bridges []Bridge `yaml:"bridges" json:"-"`
@@ -124,6 +128,73 @@ type Registration struct {
 	RequireToken bool `yaml:"require_token" json:"requireToken"`
 }
 
+// Auth hands every login to MAS, which signs people in with a local
+// password or an outside OpenID Connect provider such as Authentik.
+type Auth struct {
+	// Enabled is one-way: once accounts live in MAS, Synapse can't take
+	// them back.
+	Enabled bool `yaml:"enabled" json:"enabled"`
+	// PublicURL is where browsers reach MAS, e.g. https://auth.example.com/.
+	PublicURL string `yaml:"public_url" json:"publicUrl"`
+	Image     string `yaml:"image" json:"image"`
+	// HostPort publishes MAS on the host for the reverse proxy.
+	HostPort int `yaml:"host_port" json:"hostPort"`
+	// Passwords lets people sign in with a password kept in MAS. Off means
+	// outside providers only.
+	Passwords bool       `yaml:"passwords" json:"passwords"`
+	Providers []Provider `yaml:"providers" json:"providers"`
+	// HoneycombURL is the address of this web UI, used as the redirect
+	// address when admins sign in to Honeycomb through MAS.
+	HoneycombURL string `yaml:"honeycomb_url" json:"honeycombUrl"`
+
+	Secrets MASSecrets `yaml:"secrets" json:"-"`
+}
+
+// Provider is an outside OpenID Connect provider people can sign in with.
+type Provider struct {
+	// ID is a ULID. MAS uses it in the callback address, so it never changes.
+	ID      string `yaml:"id" json:"id"`
+	Enabled bool   `yaml:"enabled" json:"enabled"`
+	Name    string `yaml:"name" json:"name"`
+	// Brand picks the button icon in MAS: authentik isn't one, so only
+	// apple, google, facebook, github, gitlab, twitter or discord matter.
+	Brand        string `yaml:"brand,omitempty" json:"brand"`
+	Issuer       string `yaml:"issuer" json:"issuer"`
+	ClientID     string `yaml:"client_id" json:"clientId"`
+	ClientSecret string `yaml:"client_secret" json:"-"`
+	// AuthMethod is client_secret_basic, client_secret_post or none.
+	AuthMethod string `yaml:"auth_method" json:"authMethod"`
+	Scope      string `yaml:"scope" json:"scope"`
+	// UsernameClaim is the claim that becomes the Matrix username.
+	UsernameClaim string `yaml:"username_claim" json:"usernameClaim"`
+	// LinkExisting signs a provider account into an existing Matrix account
+	// with the same username. Only safe when the provider controls usernames.
+	LinkExisting bool `yaml:"link_existing" json:"linkExisting"`
+	// SynapseIdpID is the idp_id this provider had in Synapse's own
+	// oidc_providers, so accounts linked there stay linked after migration.
+	SynapseIdpID string `yaml:"synapse_idp_id,omitempty" json:"synapseIdpId"`
+}
+
+type MASSecrets struct {
+	Encryption   string   `yaml:"encryption"`
+	Keys         []string `yaml:"keys"`
+	MatrixSecret string   `yaml:"matrix_secret"`
+	DBPassword   string   `yaml:"db_password"`
+	// Honeycomb's own OAuth client in MAS, for admin sign-in.
+	ClientID     string `yaml:"client_id"`
+	ClientSecret string `yaml:"client_secret"`
+}
+
+// Provider returns the provider with the given ID.
+func (a *Auth) Provider(id string) (*Provider, bool) {
+	for i := range a.Providers {
+		if a.Providers[i].ID == id {
+			return &a.Providers[i], true
+		}
+	}
+	return nil, false
+}
+
 type Synapse struct {
 	Image string `yaml:"image" json:"image"`
 	// HostPort publishes Synapse's HTTP listener on the host for the reverse
@@ -188,6 +259,7 @@ func Defaults() *Settings {
 		DoublePuppet: NewAppserviceSecrets(),
 		Proxy:        Proxy{Kind: "caddy"},
 		Host:         Host{UID: 99, GID: 100},
+		Auth:         Auth{Image: DefaultMASImage, HostPort: DefaultMASHostPort, Passwords: true},
 		Secrets: Secrets{
 			MacaroonKey:        RandomString(48),
 			FormSecret:         RandomString(48),
@@ -232,12 +304,86 @@ func (s *Settings) Validate() error {
 	} else if s.AdminUser != "" && !strings.HasPrefix(s.AdminUser, "@") {
 		errs = append(errs, fmt.Errorf("your Matrix ID %q should start with @", s.AdminUser))
 	}
+	errs = append(errs, s.Auth.validate()...)
 	switch s.Proxy.Kind {
 	case "caddy", "nginx", "traefik", "none":
 	default:
 		errs = append(errs, fmt.Errorf("unknown proxy %q", s.Proxy.Kind))
 	}
 	return errors.Join(errs...)
+}
+
+func (a Auth) validate() []error {
+	var errs []error
+	if a.PublicURL != "" {
+		if u, err := url.Parse(a.PublicURL); err != nil || u.Scheme != "https" || u.Host == "" || (u.Path != "" && u.Path != "/") {
+			errs = append(errs, fmt.Errorf("sign-in address %q should look like https://auth.example.com/", a.PublicURL))
+		}
+	} else if a.Enabled {
+		errs = append(errs, errors.New("sign-in address is required"))
+	}
+	if a.HoneycombURL != "" {
+		if u, err := url.Parse(a.HoneycombURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			errs = append(errs, fmt.Errorf("Honeycomb address %q should look like https://honeycomb.example.com/", a.HoneycombURL))
+		}
+	}
+	if a.HostPort < 0 || a.HostPort > 65535 {
+		errs = append(errs, errors.New("sign-in host port must be between 0 and 65535"))
+	}
+	enabled := 0
+	for _, p := range a.Providers {
+		if p.Enabled {
+			enabled++
+		}
+		if err := p.Validate(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if a.Enabled && !a.Passwords && enabled == 0 {
+		errs = append(errs, errors.New("turn on passwords or at least one provider, or nobody can sign in"))
+	}
+	return errs
+}
+
+var claimRe = regexp.MustCompile(`^[a-zA-Z0-9_.:-]+$`)
+
+// Validate checks a provider's fields.
+func (p Provider) Validate() error {
+	var errs []error
+	if !IsULID(p.ID) {
+		errs = append(errs, fmt.Errorf("provider id %q isn't a ULID", p.ID))
+	}
+	if strings.TrimSpace(p.Name) == "" {
+		errs = append(errs, errors.New("give the provider a name; it's shown on the sign-in button"))
+	}
+	if u, err := url.Parse(p.Issuer); err != nil || u.Scheme != "https" || u.Host == "" {
+		errs = append(errs, fmt.Errorf("issuer %q should be the provider's https address, e.g. https://auth.example.com/application/o/matrix/", p.Issuer))
+	}
+	if p.ClientID == "" {
+		errs = append(errs, errors.New("client ID is required"))
+	}
+	switch p.AuthMethod {
+	case "client_secret_basic", "client_secret_post":
+		if p.ClientSecret == "" {
+			errs = append(errs, errors.New("client secret is required for "+p.AuthMethod))
+		}
+	case "none":
+	default:
+		errs = append(errs, fmt.Errorf("unknown client authentication %q", p.AuthMethod))
+	}
+	if !strings.Contains(" "+p.Scope+" ", " openid ") {
+		errs = append(errs, errors.New("scope must include openid"))
+	}
+	if !claimRe.MatchString(p.UsernameClaim) {
+		errs = append(errs, fmt.Errorf("username claim %q should be a claim name like preferred_username", p.UsernameClaim))
+	}
+	if p.SynapseIdpID != "" && !claimRe.MatchString(p.SynapseIdpID) {
+		errs = append(errs, fmt.Errorf("Synapse provider id %q has unexpected characters", p.SynapseIdpID))
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("provider %s: %w", p.Name, err)
+	}
+	return nil
 }
 
 // PublicHost is the host part of PublicBaseURL.

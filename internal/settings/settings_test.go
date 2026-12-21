@@ -59,3 +59,33 @@ func TestStorePersistsAndKeepsSecrets(t *testing.T) {
 		t.Fatal("settings or secrets not persisted")
 	}
 }
+
+func TestULID(t *testing.T) {
+	a, b := NewULID(), NewULID()
+	if !IsULID(a) || !IsULID(b) || a == b {
+		t.Fatalf("bad ULIDs %q %q", a, b)
+	}
+	if IsULID("not-a-ulid") || IsULID("8ZZZZZZZZZZZZZZZZZZZZZZZZZ") {
+		t.Error("accepted a bad ULID")
+	}
+}
+
+func TestProviderValidate(t *testing.T) {
+	p := Provider{ID: NewULID(), Name: "Authentik", Issuer: "https://auth.tuparker.com/application/o/matrix/",
+		ClientID: "abc", ClientSecret: "s", AuthMethod: "client_secret_basic", Scope: "openid profile email", UsernameClaim: "preferred_username"}
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	p.Scope = "profile"
+	if p.Validate() == nil {
+		t.Error("scope without openid accepted")
+	}
+	p.Scope, p.ClientSecret = "openid", ""
+	if p.Validate() == nil {
+		t.Error("missing secret accepted")
+	}
+	p.AuthMethod = "none"
+	if err := p.Validate(); err != nil {
+		t.Errorf("public client refused: %v", err)
+	}
+}

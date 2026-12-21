@@ -81,7 +81,16 @@ func SynapseBase(s settings.Settings) map[string]any {
 		"presence":                    map[string]any{"enabled": s.Synapse.Presence},
 		"url_preview_enabled":         s.Synapse.URLPreviews,
 	}
-	if s.Registration.Open && !s.Registration.RequireToken {
+	if s.Auth.Enabled {
+		// MAS owns accounts, passwords and sign-up from here on.
+		delete(cfg, "enable_registration")
+		delete(cfg, "registration_requires_token")
+		cfg["matrix_authentication_service"] = map[string]any{
+			"enabled":  true,
+			"endpoint": MASEndpoint(),
+			"secret":   s.Auth.Secrets.MatrixSecret,
+		}
+	} else if s.Registration.Open && !s.Registration.RequireToken {
 		// Synapse refuses to start with open sign-up and no verification
 		// unless told explicitly. The UI warns about spam before this.
 		cfg["enable_registration_without_verification"] = true

@@ -66,6 +66,11 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/bridges/{id}/provision/{path...}", s.authed(s.provision))
 	mux.Handle("POST /api/bridges/{id}/provision/{path...}", s.authed(s.provision))
 
+	mux.Handle("GET /api/auth", s.authed(s.getAuth))
+	mux.Handle("PUT /api/auth", s.authed(s.putAuth))
+	mux.Handle("POST /api/auth/enable", s.authed(s.enableAuth))
+	mux.Handle("POST /api/auth/test-provider", s.authed(s.testProvider))
+
 	mux.Handle("GET /api/proxy/{kind}", s.authed(s.proxy))
 	mux.Handle("POST /api/checks", s.authed(s.checks))
 
@@ -220,7 +225,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	// Fields the UI never sees stay as they are.
 	next.Version, next.SetupComplete, next.Admin, next.Secrets = cur.Version, cur.SetupComplete, cur.Admin, cur.Secrets
 	next.Postgres.Password = cur.Postgres.Password
-	next.Bridges, next.DoublePuppet = cur.Bridges, cur.DoublePuppet
+	next.Bridges, next.DoublePuppet, next.Auth = cur.Bridges, cur.DoublePuppet, cur.Auth
 	if err := next.Validate(); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
