@@ -94,6 +94,18 @@ func TestMASAdminLogin(t *testing.T) {
 	if rec := callback(nil, state, "good-code"); rec.Code == 200 || session(rec) {
 		t.Error("missing cookie accepted")
 	}
+	// The local root admin password works with MAS unreachable.
+	mas.Close()
+	req := httptest.NewRequest("POST", "/api/login", strings.NewReader(`{"password":"a-long-enough-password"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 || !session(rec) {
+		t.Fatalf("admin password refused while MAS is down: %d %s", rec.Code, rec.Body)
+	}
+
+	mas = httptest.NewServer(mas.Config.Handler)
+	defer mas.Close()
 	username = "alice"
 	c, state = login()
 	if rec := callback(c, state, "good-code"); rec.Code != http.StatusForbidden || session(rec) {
