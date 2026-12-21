@@ -8,6 +8,7 @@
   import Advanced from './pages/Advanced.svelte';
   import Proxy from './pages/Proxy.svelte';
   import Bridges from './pages/Bridges.svelte';
+  import SignIn from './pages/SignIn.svelte';
 
   let info = $state<State | null>(null);
   let loadError = $state('');
@@ -19,6 +20,7 @@
   const nav = [
     { id: 'dashboard', label: 'Dashboard' },
     { id: 'bridges', label: 'Bridges' },
+    { id: 'signin', label: 'Sign-in' },
     { id: 'settings', label: 'Settings' },
     { id: 'proxy', label: 'Proxy & checks' },
     { id: 'advanced', label: 'Advanced' },
@@ -76,6 +78,8 @@
       <Login onchange={refresh} />
     {:else if page === 'bridges'}
       <Bridges />
+    {:else if page === 'signin'}
+      <SignIn />
     {:else if page === 'settings'}
       <SettingsPage />
     {:else if page === 'proxy'}

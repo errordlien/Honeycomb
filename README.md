@@ -68,6 +68,18 @@ The **Bridges** page adds, turns on and off, and removes bridges. Each runs as i
 - Bridge bots get Honeycomb's own avatars, uploaded to your server, instead of fetching mautrix's defaults from maunium.net.
 - Each bridge has its own page in **Advanced** with the full `config.yaml`, history and automatic rollback. The keys that link it to Synapse and Honeycomb, and the contact prefix, are locked.
 
+## Sign-in
+
+The **Sign-in** page moves sign-in from Synapse to [Matrix Authentication Service](https://element-hq.github.io/matrix-authentication-service/) (MAS). People then sign in with a password kept in MAS, with an outside OpenID Connect provider such as Authentik, Google or GitHub, or both. Nectar and Element X sign in through it, and everyone can see and sign out their devices at the sign-in address.
+
+![Sign-in](docs/images/signin.png)
+
+- Pick the **sign-in address**, its own hostname such as `https://auth.example.com/`. Point it at your server and add the lines from the **Proxy** page first: the sign-in host, plus the old-style login routes (`/_matrix/client/*/login`, `logout`, `refresh`) on your Matrix host.
+- **Providers**: add one, copy the redirect address it shows into the provider (in Authentik, an OAuth2/OpenID provider and application), then paste the issuer, client ID and secret. **Test the issuer** checks the provider from your server and catches the usual mistakes, like a missing trailing slash or a provider that only signs with HS256.
+- **Move sign-in to MAS** copies every account, password and signed-in device from Synapse, so nobody has to sign in again. Synapse stops for about a minute. If anything fails, Synapse starts again as it was. It's one-way: once accounts live in MAS, Synapse can't take them back.
+- After that, provider and password changes restart MAS with the usual checks and rollback, and MAS has its own page in **Advanced**.
+- Open sign-up and invite tokens on the **Settings** page apply to password accounts in MAS. People who sign in through a provider get an account the first time.
+
 ## Development
 
 ```sh
@@ -78,7 +90,7 @@ HONEYCOMB_DATA_DIR=/tmp/hc HONEYCOMB_HOST_DATA_DIR=/tmp/hc go run ./cmd/honeycom
 
 For UI work, run `npm run dev` in `web/` (it proxies `/api` to `127.0.0.1:8080`).
 
-`tests/integration.sh <image>` does a real install behind the socket proxy, then checks validation, apply and rollback, and adds, edits, rolls back and removes a WhatsApp bridge (`SKIP_BRIDGES=1` skips that part). CI runs it on every pull request. `HC_KEEP=1` leaves a passing run up on port 18080 (admin password `integration-test-pw`) to try the UI against.
+`tests/integration.sh <image>` does a real install behind the socket proxy, then checks validation, apply and rollback, and adds, edits, rolls back and removes a WhatsApp bridge (`SKIP_BRIDGES=1` skips that part), then moves sign-in to MAS and checks that sessions and passwords survive (`SKIP_MAS=1` skips that). CI runs it on every pull request. `HC_KEEP=1` leaves a passing run up on port 18080 (admin password `integration-test-pw`) to try the UI against.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it fits together.
 
