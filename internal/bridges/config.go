@@ -57,6 +57,10 @@ func Base(example map[string]any, s settings.Settings, b settings.Bridge, primar
 	set("appservice.id", b.ID)
 	set("appservice.as_token", b.Secrets.ASToken)
 	set("appservice.hs_token", b.Secrets.HSToken)
+	if b.BotAvatar != "" {
+		set("appservice.bot.avatar", b.BotAvatar)
+		setIfPresent("network.note_to_self_avatar", b.BotAvatar)
+	}
 	if !primary {
 		set("appservice.username_template", b.ID+"_{{.}}")
 		set("appservice.bot.username", b.ID+"bot")

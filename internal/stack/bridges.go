@@ -437,6 +437,19 @@ func (m *Manager) enableBridge(ctx context.Context, prev, next settings.Settings
 		return err
 	}
 
+	// Synapse now knows the appservice, so its media upload works.
+	if saved, changed, aerr := m.ensureBotAvatar(ctx, next, id); aerr != nil {
+		log("Couldn't upload the bot's avatar (%v); the bot will have no picture", aerr)
+	} else if changed {
+		next = saved
+		if cfg, _, err = m.Effective(svc, next); err != nil {
+			return err
+		}
+		if err := m.writeBridgeFiles(svc, next, cfg); err != nil {
+			return err
+		}
+	}
+
 	_, err = m.ensureContainer(ctx, m.bridgeSpec(svc, next, hashBytes(cfg)), log)
 	if err == nil {
 		err = m.waitHealthy(ctx, containerName(svc), log)
@@ -494,19 +507,7 @@ func (m *Manager) removeContainer(ctx context.Context, svc string, log func(stri
 func (m *Manager) refreshBridges(ctx context.Context, s settings.Settings, log func(string, ...any)) error {
 	var failed []string
 	for _, b := range s.EnabledBridges() {
-		svc := BridgeService(b.ID)
-		cfg, _, err := m.Effective(svc, s)
-		if err == nil {
-			err = m.writeBridgeFiles(svc, s, cfg)
-		}
-		var started bool
-		if err == nil {
-			started, err = m.ensureContainer(ctx, m.bridgeSpec(svc, s, hashBytes(cfg)), log)
-		}
-		if err == nil && started {
-			err = m.waitHealthy(ctx, containerName(svc), log)
-		}
-		if err != nil {
+		if err := m.refreshBridge(ctx, s, b.ID, log); err != nil {
 			log("Bridge %s: %v", b.ID, err)
 			failed = append(failed, b.ID)
 		}

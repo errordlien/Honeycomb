@@ -127,6 +127,21 @@ assert b["prefix"]=="whatsapp_" and b["botUser"]=="@whatsappbot:honeycomb.test",
   api "$B/api/bridges/whatsapp/provision/v3/whoami" | grep -q '"login_flows"' || fail "whoami failed"
   api "$B/api/bridges/whatsapp/provision/v1/bridge" | grep -q 'not a login route' || fail "proxy forwarded a non-login route"
 
+  step "The bot avatar is uploaded locally, not fetched from maunium.net"
+  api "$B/api/config/bridge-whatsapp" | grep -q 'avatar: mxc://honeycomb.test/' || fail "bot avatar isn't local"
+
+  step "Simple settings form"
+  api "$B/api/bridges/whatsapp/settings" | python3 -c '
+import json,sys
+r=json.load(sys.stdin); paths={o["path"] for o in r["options"]}
+assert {"backfill.enabled","network.history_sync.request_full_sync"} <= paths, paths
+assert r["values"]["backfill.enabled"] is True, r["values"]
+' || fail "settings form wrong"
+  api -X POST "$B/api/bridges/whatsapp/settings" -d '{"values":{"backfill.enabled":"yes"}}' | job_wait | tail -1 | grep -q failed || fail "bad value accepted"
+  result=$(api -X POST "$B/api/bridges/whatsapp/settings" -d '{"values":{"backfill.max_initial_messages":120,"network.call_start_notices":false}}' | job_wait)
+  echo "$result"; ok "$result" || fail "settings form apply failed"
+  api "$B/api/bridges/whatsapp/settings" | grep -q '"backfill.max_initial_messages":120' || fail "setting not saved"
+
   BCFG=$(api "$B/api/config/bridge-whatsapp" | python3 -c 'import json,sys; print(json.load(sys.stdin)["yaml"])')
 
   step "Bridge guard rails"

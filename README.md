@@ -64,6 +64,8 @@ The **Bridges** page adds, turns on and off, and removes bridges. Each runs as i
 - **Add** registers the bridge with Synapse (Synapse restarts), starts it and waits for it to report ready. If it doesn't, Synapse goes back to how it was.
 - Bridges come set up the way Nectar expects: phone numbers on contacts so people merge across networks, encryption on, backfill on, and double puppeting so messages you send from the phone apps show as you.
 - You can run two of the same kind, like the Messenger and Instagram pair, or a work and a personal WhatsApp. Name the second one (say `whatsappwork`) and its contacts get their own prefix (`@whatsappwork_…`).
+- **Settings** on each bridge is a simple form for what people change: how much history to bring in, encryption for new chats, a space per account, contact name format, and each network's own options (WhatsApp history sync and status updates, Signal contact photos, and so on). It saves through the same checks and rollback as Advanced, as overrides.
+- Bridge bots get Honeycomb's own avatars, uploaded to your server, instead of fetching mautrix's defaults from maunium.net.
 - Each bridge has its own page in **Advanced** with the full `config.yaml`, history and automatic rollback. The keys that link it to Synapse and Honeycomb, and the contact prefix, are locked.
 
 ## Development
