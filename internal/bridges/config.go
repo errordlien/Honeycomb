@@ -89,6 +89,10 @@ func Base(example map[string]any, s settings.Settings, b settings.Bridge, primar
 	set("encryption.default", true)
 	set("encryption.require", false)
 	set("encryption.pickle_key", b.Secrets.PickleKey)
+	// MSC4190 makes the bridge create its encryption devices through the
+	// appservice API. It's required once MAS handles sign-in and works
+	// without it too (Synapse 1.141+), so it's always on.
+	setIfPresent("encryption.msc4190", true)
 
 	// Nectar's preset: contact merging matches people across networks by
 	// phone number, which only works when bridges publish it on ghosts.
@@ -206,6 +210,9 @@ func Guard(s settings.Settings, b settings.Bridge, cfg map[string]any) (errs, wa
 	}
 	if v, _ := getPath(cfg, "encryption.allow"); v == false {
 		warnings = append(warnings, "Encryption is off; bridged chats will be unencrypted on your server.")
+	}
+	if v, ok := getPath(cfg, "encryption.msc4190"); ok && v == false && s.Auth.Enabled {
+		errs = append(errs, "encryption.msc4190 must stay on while sign-in goes through MAS, or the bridge can't create its encryption device.")
 	}
 	return errs, warnings
 }

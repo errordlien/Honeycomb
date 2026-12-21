@@ -248,3 +248,18 @@ func Marshal(v any) ([]byte, error) {
 	}
 	return []byte(b.String()), nil
 }
+
+// Get returns the value at a dotted path, and whether it exists.
+func Get(m map[string]any, path string) (any, bool) {
+	var cur any = m
+	for _, k := range splitPath(path) {
+		mm, ok := cur.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		if cur, ok = mm[k]; !ok {
+			return nil, false
+		}
+	}
+	return cur, true
+}

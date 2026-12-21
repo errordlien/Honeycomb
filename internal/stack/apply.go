@@ -61,7 +61,24 @@ func (m *Manager) check(ctx context.Context, svc string, s settings.Settings, co
 		}
 		return res
 	}
+	if svc == MASService {
+		guardMAS(base, tree, &res)
+		if len(res.Errors) > 0 {
+			return res
+		}
+		out, err := m.runMASCheck(ctx, s, content)
+		res.Output = out
+		if err != nil {
+			res.Errors = append(res.Errors, err.Error())
+			return res
+		}
+		res.OK = true
+		return res
+	}
 	guardSynapse(s, tree, &res)
+	if !yamlx.Equal(tree["matrix_authentication_service"], base["matrix_authentication_service"]) {
+		res.Errors = append(res.Errors, "matrix_authentication_service must stay as Honeycomb sets it; it's how Synapse hands sign-in to MAS.")
+	}
 	if !yamlx.Equal(tree["app_service_config_files"], base["app_service_config_files"]) {
 		res.Warnings = append(res.Warnings, "app_service_config_files is managed on the Bridges page, so your edit to it will be replaced.")
 	}
@@ -335,6 +352,18 @@ func (m *Manager) ApplySettings(ctx context.Context, next settings.Settings, log
 	if err := m.apply(ctx, "synapse", next, &prev, cfg, "Settings changed", log); err != nil {
 		return err
 	}
+	// MAS follows the sign-up settings.
+	if next.Auth.Enabled {
+		masCfg, _, err := m.Effective(MASService, next)
+		if err != nil {
+			return err
+		}
+		if cur, _ := os.ReadFile(m.configPath(MASService)); string(cur) != string(masCfg) {
+			if err := m.apply(ctx, MASService, next, nil, masCfg, "Settings changed", log); err != nil {
+				return err
+			}
+		}
+	}
 	// Bridges read the server settings too (admin user, permissions).
 	return m.refreshBridges(ctx, next, log)
 }
@@ -395,6 +424,11 @@ func (m *Manager) apply(ctx context.Context, svc string, s settings.Settings, pr
 	if err := m.writeFiles(svc, s, normalised); err != nil {
 		return err
 	}
+	if svc == MASService {
+		if err := m.syncMAS(ctx, s, log); err != nil {
+			log("Warning: %v", err)
+		}
+	}
 	log("Restarting %s", svc)
 	_, err = m.ensureContainer(ctx, m.spec(svc, s, hashBytes(normalised)), log)
 	if err == nil {
@@ -423,6 +457,9 @@ func (m *Manager) apply(ctx context.Context, svc string, s settings.Settings, pr
 	}
 	if rerr := m.writeFiles(svc, restoreSettings, prevConfig); rerr != nil {
 		return fmt.Errorf("%w; rollback failed: %v", failure, rerr)
+	}
+	if svc == MASService {
+		_ = m.syncMAS(ctx, restoreSettings, log)
 	}
 	if _, rerr := m.ensureContainer(ctx, m.spec(svc, restoreSettings, hashBytes(prevConfig)), log); rerr != nil {
 		return fmt.Errorf("%w; rollback failed: %v", failure, rerr)
@@ -454,6 +491,12 @@ func (m *Manager) Revert(ctx context.Context, svc, id string, log func(string, .
 				// Bridges are added and removed on their own page, not by
 				// restoring an old config.
 				old.Bridges, old.DoublePuppet = s.Bridges, s.DoublePuppet
+				// Sign-in providers only come back with MAS's own history;
+				// MAS can't be turned off by restoring an old config.
+				if svc != MASService {
+					old.Auth = s.Auth
+				}
+				old.Auth.Enabled, old.Auth.Secrets = s.Auth.Enabled, s.Auth.Secrets
 				cur := s
 				prev, s = &cur, old
 			}
@@ -483,6 +526,12 @@ func (m *Manager) Status(ctx context.Context) []ServiceStatus {
 			st.Exists = true
 			st.State = info.State.Status
 			st.Health = info.HealthStatus()
+			if u := m.probeURL(containerName(svc.Name)); u != "" && info.State.Running {
+				st.Health = "healthy"
+				if probe(ctx, u) != nil {
+					st.Health = "unhealthy"
+				}
+			}
 			st.Image = info.Config.Image
 			st.StartedAt = info.State.StartedAt
 		} else if !errors.Is(err, docker.ErrNotFound) {

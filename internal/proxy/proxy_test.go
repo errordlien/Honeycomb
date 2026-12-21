@@ -56,3 +56,28 @@ func TestNginxKeepsRawPath(t *testing.T) {
 		t.Error("proxy_pass must not have a URI part, or nginx rewrites Matrix paths")
 	}
 }
+
+func TestMASRoutes(t *testing.T) {
+	s := settings.Settings{ServerName: "tuparker.com", PublicBaseURL: "https://matrix.tuparker.com/", Proxy: settings.Proxy{Upstream: "192.168.1.10:8008"}}
+	s.Auth.PublicURL, s.Auth.HostPort = "https://auth.tuparker.com/", 8090
+	for _, kind := range []string{"caddy", "nginx", "traefik"} {
+		c, err := Generate(kind, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"auth.tuparker.com", "192.168.1.10:8090", "(login|logout|refresh)"} {
+			if !strings.Contains(c.Text, want) {
+				t.Errorf("%s config lacks %q:\n%s", kind, want, c.Text)
+			}
+		}
+	}
+	nginx, _ := Generate("nginx", s)
+	if strings.Index(nginx.Text, "(login|logout|refresh)") > strings.Index(nginx.Text, "location ~ ^(/_matrix") {
+		t.Error("nginx: the MAS location must come before the general Matrix one")
+	}
+	s.Auth.PublicURL = ""
+	c, _ := Generate("caddy", s)
+	if strings.Contains(c.Text, "8090") {
+		t.Error("MAS routes shown before MAS is set up")
+	}
+}

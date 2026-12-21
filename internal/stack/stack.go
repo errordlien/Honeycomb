@@ -154,6 +154,9 @@ func (m *Manager) writeOverrides(svc string, o yamlx.Overrides) error {
 // AllServices lists the core services followed by every bridge instance.
 func AllServices(s settings.Settings) []Service {
 	out := append([]Service{}, Services...)
+	if s.Auth.Enabled {
+		out = append(out, Service{Name: MASService, Title: "Sign-in (Matrix Authentication Service)", Editable: true})
+	}
 	for _, b := range s.Bridges {
 		title := b.Type
 		if t, ok := bridges.Lookup(b.Type); ok {
@@ -172,6 +175,12 @@ func AllServices(s settings.Settings) []Service {
 func (m *Manager) Base(svc string, s settings.Settings) (map[string]any, error) {
 	if svc == "synapse" {
 		return render.SynapseBase(s), nil
+	}
+	if svc == MASService {
+		if !s.Auth.HasMASSecrets() {
+			return nil, errors.New("sign-in through MAS isn't set up")
+		}
+		return render.MASBase(s), nil
 	}
 	if _, ok := bridgeID(svc); ok {
 		b, t, err := bridgeOf(svc, s)
@@ -197,6 +206,9 @@ const bridgeHeader = `# Managed by Honeycomb. Edit this in Honeycomb's Advanced 
 func header(svc string) string {
 	if svc == "synapse" {
 		return render.SynapseHeader
+	}
+	if svc == MASService {
+		return render.MASHeader
 	}
 	if _, ok := bridgeID(svc); ok {
 		return bridgeHeader
@@ -226,6 +238,9 @@ func (m *Manager) configPath(svc string) string {
 	if id, ok := bridgeID(svc); ok {
 		return filepath.Join(m.bridgeDir(id), "config.yaml")
 	}
+	if svc == MASService {
+		return filepath.Join(m.masDir(), "config.yaml")
+	}
 	return m.paths.local(svc, "homeserver.yaml")
 }
 
@@ -233,6 +248,9 @@ func (m *Manager) configPath(svc string) string {
 func (m *Manager) writeFiles(svc string, s settings.Settings, config []byte) error {
 	if _, ok := bridgeID(svc); ok {
 		return m.writeBridgeFiles(svc, s, config)
+	}
+	if svc == MASService {
+		return m.writeMASFiles(s, config)
 	}
 	return m.writeSynapseFiles(s, config)
 }
@@ -289,6 +307,9 @@ func chownTree(dir string, uid, gid int) error {
 func (m *Manager) spec(svc string, s settings.Settings, configHash string) docker.ContainerSpec {
 	if _, ok := bridgeID(svc); ok {
 		return m.bridgeSpec(svc, s, configHash)
+	}
+	if svc == MASService {
+		return m.masSpec(s, configHash)
 	}
 	labels := map[string]string{docker.ManagedLabel: "true", docker.ServiceLabel: svc}
 	switch svc {
@@ -408,6 +429,7 @@ func (m *Manager) ensureImage(ctx context.Context, ref string, log func(string, 
 func (m *Manager) waitHealthy(ctx context.Context, name string, log func(string, ...any)) error {
 	deadline := time.Now().Add(m.HealthTimeout)
 	log("Waiting for %s to report healthy", name)
+	probeURL := m.probeURL(name)
 	for {
 		info, err := m.docker.Inspect(ctx, name)
 		if err != nil {
@@ -415,15 +437,20 @@ func (m *Manager) waitHealthy(ctx context.Context, name string, log func(string,
 		}
 		h := info.HealthStatus()
 		switch {
-		case h == "healthy", h == "" && info.State.Running:
+		case info.State.Restarting:
+			return fmt.Errorf("%s keeps restarting", name)
+		case h == "healthy", h == "" && info.State.Running && probeURL == "":
 			log("%s is healthy", name)
 			return nil
+		case h == "" && info.State.Running:
+			if err := probe(ctx, probeURL); err == nil {
+				log("%s is healthy", name)
+				return nil
+			}
 		case h == "unhealthy":
 			return fmt.Errorf("%s reported unhealthy", name)
 		case !info.State.Running && !info.State.Restarting:
 			return fmt.Errorf("%s stopped (exit code %d)", name, info.State.ExitCode)
-		case info.State.Restarting:
-			return fmt.Errorf("%s keeps restarting", name)
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("%s didn't become healthy within %s", name, m.HealthTimeout)
@@ -507,6 +534,16 @@ func (m *Manager) Reconcile(ctx context.Context, log func(string, ...any)) error
 	}
 	if _, err := m.ensureContainer(ctx, m.spec("postgres", s, ""), log); err != nil {
 		return err
+	}
+	if s.Auth.Enabled {
+		// Synapse asks MAS about every token, so MAS goes first.
+		cfg, err := os.ReadFile(m.configPath(MASService))
+		if err == nil {
+			_, err = m.ensureContainer(ctx, m.masSpec(s, hashBytes(cfg)), log)
+		}
+		if err != nil {
+			log("MAS: %v", err)
+		}
 	}
 	cfg, err := os.ReadFile(m.configPath("synapse"))
 	if err != nil {
