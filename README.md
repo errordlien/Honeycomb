@@ -79,7 +79,8 @@ The **Sign-in** page moves sign-in from Synapse to [Matrix Authentication Servic
 - **Move sign-in to MAS** copies every account, password and signed-in device from Synapse, so nobody has to sign in again. Synapse stops for about a minute. If anything fails, Synapse starts again as it was. It's one-way: once accounts live in MAS, Synapse can't take them back.
 - After that, provider and password changes restart MAS with the usual checks and rollback, and MAS has its own page in **Advanced**.
 - Open sign-up and invite tokens on the **Settings** page apply to password accounts in MAS. People who sign in through a provider get an account the first time.
-- **Signing in to Honeycomb**: set Honeycomb's own address on the Sign-in page and you can sign in to this admin UI with your Matrix account (the one set on the Bridges page) instead of the admin password. The password keeps working in case MAS is down.
+- **Signing in to Honeycomb**: set Honeycomb's own address on the Sign-in page and you can sign in to this admin UI with your Matrix account (the one set on the Bridges page) as well as with the admin password.
+- **The root admin password is permanent.** It's a local login checked by Honeycomb itself, never through MAS, Synapse or a provider, so it keeps working when any of them is down. Signing in through MAS is an extra way in, not a replacement, and there's no setting that turns the password off.
 
 ## Development
 

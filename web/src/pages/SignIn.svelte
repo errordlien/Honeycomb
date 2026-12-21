@@ -250,8 +250,9 @@
     <h2>Signing in to Honeycomb</h2>
     <p class="muted">
       Once sign-in goes through MAS, you can sign in to this admin page with your Matrix account
-      {settings.adminUser ? `(${settings.adminUser})` : '(set it on the Bridges page)'} instead of the admin password. The
-      password keeps working, in case MAS is down.
+      {settings.adminUser ? `(${settings.adminUser})` : '(set it on the Bridges page)'} as well as with the admin password.
+      The admin password is a permanent local login: it never goes through MAS or a provider, so you can always get in
+      to fix things, even when they're down.
     </p>
     <label>
       <span>Honeycomb's address</span>

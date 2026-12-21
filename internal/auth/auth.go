@@ -1,6 +1,10 @@
-// Package auth protects the Honeycomb UI. Until MAS lands (M3), there is a
-// single admin password set during setup. Before that, a one-time setup
-// token printed in the container log proves the visitor owns the server.
+// Package auth protects the Honeycomb UI with the local root admin
+// password set during setup. It is permanent and never depends on MAS,
+// Synapse or an outside provider, so the server can always be fixed even
+// when they're down. Before it exists, a one-time setup token printed in
+// the container log proves the visitor owns the server. Signing in with a
+// Matrix account through MAS (api/masauth.go) is an extra way in, not a
+// replacement.
 package auth
 
 import (

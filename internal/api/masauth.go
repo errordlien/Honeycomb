@@ -20,8 +20,8 @@ import (
 
 // Admins can sign in to Honeycomb with their Matrix account through MAS,
 // as a normal OAuth 2.0 authorization code flow with PKCE. Honeycomb is a
-// confidential client in MAS's config. The admin password keeps working
-// as a fallback for when MAS is down.
+// confidential client in MAS's config. This is an extra way in: the local
+// root admin password (package auth) always works and never depends on MAS.
 
 const oauthCookie = "honeycomb_oauth"
 
