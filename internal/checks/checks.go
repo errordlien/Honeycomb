@@ -68,6 +68,13 @@ func Run(ctx context.Context, s settings.Settings) []Result {
 	}
 	out = append(out, r)
 
+	if s.Auth.Enabled {
+		out = append(out, masChecks(ctx, client, s, base)...)
+	}
+	if s.Push.Enabled {
+		out = append(out, pushCheck(ctx, client, base))
+	}
+
 	if s.Synapse.Federation {
 		r = Result{Name: "Federation"}
 		var wks struct {
@@ -133,4 +140,72 @@ func last(v []string) string {
 		return "none"
 	}
 	return v[len(v)-1]
+}
+
+func masChecks(ctx context.Context, client *http.Client, s settings.Settings, base string) []Result {
+	issuer := s.Auth.PublicURL
+	r := Result{Name: "Sign-in at " + issuer}
+	var disco struct {
+		Issuer string `json:"issuer"`
+	}
+	if err := getJSON(ctx, client, strings.TrimSuffix(issuer, "/")+"/.well-known/openid-configuration", &disco); err != nil {
+		r.Detail = err.Error()
+		r.Fix = "Point " + issuer + " at this server and add the sign-in block from the Proxy page."
+	} else if disco.Issuer != issuer {
+		r.Detail = fmt.Sprintf("MAS calls itself %q.", disco.Issuer)
+		r.Fix = "The sign-in address on the Sign-in page must match the address people use."
+	} else {
+		r.OK = true
+		r.Detail = "MAS answers."
+	}
+	out := []Result{r}
+
+	r = Result{Name: "Password logins reach MAS"}
+	var flows struct {
+		Flows []map[string]any `json:"flows"`
+	}
+	if err := getJSON(ctx, client, base+"/_matrix/client/v3/login", &flows); err != nil {
+		r.Detail = err.Error()
+	} else {
+		for _, f := range flows.Flows {
+			if _, ok := f["org.matrix.msc3824.delegated_oidc_compatibility"]; ok {
+				r.OK = true
+			}
+		}
+		if r.OK {
+			r.Detail = "/_matrix/client/v3/login is served by MAS."
+		} else {
+			r.Detail = "/_matrix/client/v3/login is still answered by Synapse."
+		}
+	}
+	if !r.OK {
+		r.Fix = "Add the login, logout and refresh routes from the Proxy page to your Matrix host, ahead of the general /_matrix route. Older apps sign in through them."
+	}
+	return append(out, r)
+}
+
+// pushCheck sends Sygnal an empty notification through the proxy. Sygnal
+// answers that with a 400 "No devices in notification", without calling
+// Google, so it proves the route without sending anything.
+func pushCheck(ctx context.Context, client *http.Client, base string) Result {
+	url := base + "/_matrix/push/v1/notify"
+	r := Result{Name: "Push gateway at " + url}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(`{"notification":{"devices":[]}}`))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		r.Detail = err.Error()
+		r.Fix = "Add the /_matrix/push/ route from the Proxy page."
+		return r
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode == http.StatusBadRequest && strings.Contains(string(body), "No devices") {
+		r.OK = true
+		r.Detail = "Sygnal answers through your proxy."
+		return r
+	}
+	r.Detail = fmt.Sprintf("HTTP %d from %s (server %q), not Sygnal.", resp.StatusCode, url, resp.Header.Get("Server"))
+	r.Fix = "Your proxy sends /_matrix/push/ somewhere else, usually Synapse. Add the push route from the Proxy page ahead of the general /_matrix route."
+	return r
 }

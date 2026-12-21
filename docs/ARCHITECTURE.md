@@ -79,6 +79,15 @@ Any failure before step 5 starts Synapse again unchanged and removes the MAS con
 
 Later changes go through `apply` for `mas`. After writing the config, `mas-cli config sync --prune` removes providers that were deleted, because MAS only adds them on start. Bridges always set `encryption.msc4190`, which MAS needs for their encryption devices.
 
+## Push (Sygnal)
+
+Sygnal is the service `sygnal` (container `honeycomb-sygnal`, `matrixdotorg/sygnal`), config `sygnal/sygnal.yaml` from `render.SygnalBase`: one `gcm` app (`app.nectar.android.fcm` by default) on FCM's v1 API, with `service_account_file` pointing at the uploaded key. The config always carries a `log.setup` dictConfig, without which Sygnal crashes at start.
+
+- The key is checked (a `service_account` with project, email and private key), written to `sygnal/service_account.json` (`0600`), and only its project ID and email are kept in settings. The key file's hash is part of the container spec, so a new key restarts Sygnal; if it then fails, the old key comes back.
+- The image's own health check calls `curl`, which the 0.17.0 image doesn't have, so Honeycomb replaces it with a Python one.
+- The test button posts a notification for a made-up pushkey straight to Sygnal. Sygnal must get a Google token and call FCM, which rejects the device: a `200` with the pushkey in `rejected` proves the key, project and API. `502` means FCM refused the key; other errors mean Sygnal couldn't get a token.
+- The outside check posts `{"notification":{"devices":[]}}` through the proxy. Only Sygnal answers that with `400 No devices in notification`, without calling Google.
+
 ## Labels
 
 Everything Honeycomb creates carries `net.hive.honeycomb.managed=true`. It refuses to replace a container with the same name that lacks this label, so it can't clobber something you set up by hand.

@@ -28,7 +28,7 @@ cleanup() {
     done
   fi
   docker rm -f $(docker ps -aq --filter label=net.hive.honeycomb.managed) >/dev/null 2>&1 || true
-  docker rm -f honeycomb-it honeycomb-it-proxy honeycomb-synapse honeycomb-postgres honeycomb-mas >/dev/null 2>&1 || true
+  docker rm -f honeycomb-it honeycomb-it-proxy honeycomb-synapse honeycomb-postgres honeycomb-mas honeycomb-sygnal >/dev/null 2>&1 || true
   docker network rm "$NET" honeycomb >/dev/null 2>&1 || true
   exit $status
 }
@@ -240,6 +240,31 @@ policy:
   NEW=$(login "http://127.0.0.1:$MAS_PORT" alice-password-1 | token)
   whoami "$NEW" | grep -q '@alice:honeycomb.test' || fail "MAS login broken after rollback"
 fi
+
+step "Push: Firebase key, Sygnal and the test button"
+KEYDIR=$(mktemp -d)
+openssl genrsa -out "$KEYDIR/k.pem" 2048 2>/dev/null
+python3 - "$KEYDIR/k.pem" > "$KEYDIR/key.json" <<'PY'
+import json, sys
+key = open(sys.argv[1]).read()
+sa = {"type": "service_account", "project_id": "honeycomb-it", "private_key_id": "x", "private_key": key,
+      "client_email": "sygnal@honeycomb-it.iam.gserviceaccount.com", "client_id": "1", "token_uri": "https://oauth2.googleapis.com/token"}
+print(json.dumps({"key": json.dumps(sa)}))
+PY
+api -X POST "$B/api/push/key" -d '{"key":"{\"type\":\"authorized_user\"}"}' | grep -q "isn't a service account key" || fail "wrong key type accepted"
+result=$(api -X POST "$B/api/push/key" -d @"$KEYDIR/key.json" | job_wait); echo "$result"
+[ "$(echo "$result" | tail -1)" = succeeded ] || fail "key upload failed"
+api "$B/api/push" | grep -q '"projectId":"honeycomb-it"' || fail "project not read from the key"
+api "$B/api/push" | grep -q "PRIVATE KEY" && fail "key sent back to the browser"
+result=$(api -X POST "$B/api/push/enable" -d '{}' | job_wait); echo "$result"
+[ "$(echo "$result" | tail -1)" = succeeded ] || fail "Sygnal didn't start"
+api "$B/api/push" | grep -q '"health":"healthy"' || fail "Sygnal not healthy"
+# The made-up key can't get a Google token, but the test must reach Sygnal.
+api -X POST "$B/api/push/test" -d '{}' | grep -q 'Sygnal answered' || fail "test push didn't reach Sygnal"
+api "$B/api/proxy/caddy" | grep -q "/_matrix/push/" || fail "no push route in the Caddyfile"
+result=$(api -X POST "$B/api/push/disable" -d '{}' | job_wait)
+[ "$(echo "$result" | tail -1)" = succeeded ] || fail "turning push off failed"
+docker inspect honeycomb-sygnal >/dev/null 2>&1 && fail "Sygnal still running"
 
 echo
 echo "All integration checks passed."

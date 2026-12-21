@@ -85,6 +85,23 @@ func MASUpstream(s settings.Settings) string {
 	return fmt.Sprintf("%s:%d", host, s.Auth.HostPort)
 }
 
+// PushEnabled reports whether the proxy should route push to Sygnal.
+func PushEnabled(s settings.Settings) bool { return s.Push.Enabled }
+
+// SygnalUpstream is where the proxy reaches Sygnal.
+func SygnalUpstream(s settings.Settings) string {
+	if s.Push.HostPort == 0 {
+		return "honeycomb-sygnal:5000"
+	}
+	host := "YOUR-SERVER-IP"
+	if s.Proxy.Upstream != "" {
+		if h, _, ok := strings.Cut(s.Proxy.Upstream, ":"); ok {
+			host = h
+		}
+	}
+	return fmt.Sprintf("%s:%d", host, s.Push.HostPort)
+}
+
 // Generate returns config for kind (caddy, nginx or traefik).
 func Generate(kind string, s settings.Settings) (Config, error) {
 	switch kind {
@@ -135,6 +152,9 @@ func caddy(s settings.Settings) Config {
 		reverse_proxy %[2]s
 	}
 `, MASCompatPattern, MASUpstream(s))
+	}
+	if PushEnabled(s) {
+		fmt.Fprintf(&b, "\treverse_proxy /_matrix/push/* %s\n", SygnalUpstream(s))
 	}
 	fmt.Fprintf(&b, `	reverse_proxy /_matrix/* %[2]s
 	reverse_proxy /_synapse/client/* %[2]s
@@ -190,6 +210,17 @@ server {
 	if !s.Delegated() {
 		extra = wellKnown
 	}
+	pushLocation := ""
+	if PushEnabled(s) {
+		pushLocation = fmt.Sprintf(`
+    # Push notifications for Nectar go to Sygnal.
+    location ^~ /_matrix/push/ {
+        proxy_pass http://%s;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header Host $host;
+    }
+`, SygnalUpstream(s))
+	}
 	mas := MASHost(s)
 	masLocation := ""
 	if mas != "" {
@@ -241,7 +272,7 @@ server {
         client_max_body_size %[3]s;
     }
 %[4]s}
-`, s.PublicHost(), up, maxBody, extra, masLocation)
+`, s.PublicHost(), up, maxBody, extra, masLocation+pushLocation)
 	return Config{
 		Kind:     "nginx",
 		Filename: "honeycomb.conf",
@@ -287,6 +318,16 @@ func traefik(s settings.Settings) Config {
         certResolver: letsencrypt
 `, mas, s.PublicHost(), MASCompatPattern)
 	}
+	if PushEnabled(s) {
+		fmt.Fprintf(&b, `    honeycomb-push:
+      rule: "Host(`+"`%s`"+`) && PathPrefix(`+"`/_matrix/push/`"+`)"
+      priority: 1000
+      entryPoints: [websecure]
+      service: honeycomb-sygnal
+      tls:
+        certResolver: letsencrypt
+`, s.PublicHost())
+	}
 	fmt.Fprintf(&b, `  services:
     honeycomb-synapse:
       loadBalancer:
@@ -297,6 +338,13 @@ func traefik(s settings.Settings) Config {
         servers:
           - url: "http://%s"
 `, up, HoneycombUpstream(s))
+	if PushEnabled(s) {
+		fmt.Fprintf(&b, `    honeycomb-sygnal:
+      loadBalancer:
+        servers:
+          - url: "http://%s"
+`, SygnalUpstream(s))
+	}
 	if mas != "" {
 		fmt.Fprintf(&b, `    honeycomb-mas:
       loadBalancer:
