@@ -184,7 +184,9 @@ func checkProvider(ctx context.Context, issuer, authMethod string) ProviderCheck
 	if doc.AuthEndpoint == "" || doc.TokenEndpoint == "" || doc.JWKS == "" {
 		res.Errors = append(res.Errors, "The discovery document is missing the authorization, token or JWKS address.")
 	}
-	if len(doc.IDTokenAlgs) > 0 && !slices.ContainsFunc(doc.IDTokenAlgs, func(a string) bool { return strings.HasPrefix(a, "RS") || strings.HasPrefix(a, "ES") || strings.HasPrefix(a, "PS") }) {
+	if len(doc.IDTokenAlgs) > 0 && !slices.ContainsFunc(doc.IDTokenAlgs, func(a string) bool {
+		return strings.HasPrefix(a, "RS") || strings.HasPrefix(a, "ES") || strings.HasPrefix(a, "PS")
+	}) {
 		res.Errors = append(res.Errors, "The provider only signs ID tokens with a shared secret (HS256). Give it an RSA or EC signing key; in Authentik that's the provider's Signing Key.")
 	}
 	if authMethod != "" && len(doc.AuthMethods) > 0 && !slices.Contains(doc.AuthMethods, authMethod) {
@@ -200,4 +202,3 @@ func checkProvider(ctx context.Context, issuer, authMethod string) ProviderCheck
 	res.OK = len(res.Errors) == 0
 	return res
 }
-
