@@ -27,6 +27,7 @@ export interface State {
   hasAdmin: boolean;
   authenticated: boolean;
   setupComplete: boolean;
+  masLogin: boolean;
   activeJob?: Job;
 }
 

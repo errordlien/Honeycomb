@@ -166,3 +166,7 @@ func (a *Auth) Authenticated(r *http.Request) bool {
 	n, err := strconv.ParseInt(exp, 10, 64)
 	return err == nil && time.Now().Unix() < n
 }
+
+// Sign returns an HMAC of msg under the session key, for short-lived
+// values like the OAuth state cookie.
+func (a *Auth) Sign(msg string) string { return a.sign(msg) }
