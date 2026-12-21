@@ -61,6 +61,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/bridges/{id}/enable", s.authed(s.enableBridge(true)))
 	mux.Handle("POST /api/bridges/{id}/disable", s.authed(s.enableBridge(false)))
 	mux.Handle("POST /api/bridges/{id}/remove", s.authed(s.removeBridge))
+	mux.Handle("GET /api/bridges/{id}/settings", s.authed(s.bridgeOptions))
+	mux.Handle("POST /api/bridges/{id}/settings", s.authed(s.applyBridgeOptions))
 	mux.Handle("GET /api/bridges/{id}/provision/{path...}", s.authed(s.provision))
 	mux.Handle("POST /api/bridges/{id}/provision/{path...}", s.authed(s.provision))
 

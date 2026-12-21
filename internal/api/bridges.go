@@ -79,6 +79,27 @@ func (s *Server) removeBridge(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) bridgeOptions(w http.ResponseWriter, r *http.Request) {
+	opts, values, err := s.Stack.BridgeOptions(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"options": opts, "values": values})
+}
+
+func (s *Server) applyBridgeOptions(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Values map[string]any }
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	id := r.PathValue("id")
+	s.startJob(w, "Save "+id+" settings", func(ctx context.Context, log func(string, ...any)) error {
+		return s.Stack.ApplyBridgeOptions(ctx, id, req.Values, log)
+	})
+}
+
 // provisionRoutes are the parts of a bridge's provisioning API the UI uses
 // for logins. Anything else is refused.
 var provisionRoutes = []struct {

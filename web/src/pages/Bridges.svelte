@@ -3,6 +3,7 @@
   import { followJob, get, post, put, type BridgeInstance, type BridgesInfo, type Job, type Settings } from '../lib/api';
   import JobLog from '../lib/JobLog.svelte';
   import BridgeLogin from '../lib/BridgeLogin.svelte';
+  import BridgeSettings from '../lib/BridgeSettings.svelte';
 
   let info = $state<BridgesInfo | null>(null);
   let serverName = $state('');
@@ -14,6 +15,7 @@
   let adding = $state<{ type: string; id: string } | null>(null);
   let removing = $state<{ id: string; deleteData: boolean } | null>(null);
   let loginFor = $state('');
+  let settingsFor = $state('');
 
   let busy = $derived(job?.state === 'running');
   let typeTitle = (id: string) => info?.catalog.find((t) => t.id === id)?.title ?? id;
@@ -152,10 +154,16 @@
           {loginFor === b.id ? 'Close' : 'Accounts'}
         </button>
       {/if}
+      {#if b.enabled && b.editable}
+        <button onclick={() => (settingsFor = settingsFor === b.id ? '' : b.id)}>{settingsFor === b.id ? 'Close settings' : 'Settings'}</button>
+      {/if}
       <button onclick={() => showLogs(b.id)}>{logsFor === b.id ? 'Hide logs' : 'Logs'}</button>
       {#if b.editable && b.enabled}<a class="button" href={'#advanced/bridge-' + b.id}>Advanced</a>{/if}
       <button class="danger" onclick={() => (removing = { id: b.id, deleteData: false })} disabled={busy}>Remove</button>
     </div>
+    {#if settingsFor === b.id}
+      <BridgeSettings bridge={b.id} />
+    {/if}
     {#if loginFor === b.id}
       <BridgeLogin bridge={b.id} hint={info?.catalog.find((t) => t.id === b.type)?.loginHint ?? ''} />
     {/if}

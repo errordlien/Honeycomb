@@ -525,6 +525,7 @@ func (m *Manager) Reconcile(ctx context.Context, log func(string, ...any)) error
 			log("Bridge %s: %v", b.ID, err)
 		}
 	}
+	m.backfillAvatars(ctx, log)
 	return nil
 }
 

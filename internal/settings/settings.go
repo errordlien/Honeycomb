@@ -62,6 +62,8 @@ type Bridge struct {
 	Enabled bool   `yaml:"enabled" json:"enabled"`
 	// Image overrides the catalogue's pinned image (advanced).
 	Image string `yaml:"image,omitempty" json:"image,omitempty"`
+	// BotAvatar is the mxc:// URI of the bot avatar Honeycomb uploaded.
+	BotAvatar string `yaml:"bot_avatar,omitempty" json:"-"`
 
 	Secrets BridgeSecrets `yaml:"secrets" json:"-"`
 }
