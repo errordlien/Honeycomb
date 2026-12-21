@@ -59,3 +59,4 @@ label.check span { margin: 0; }
 .pill.good { background: #1d3a2a; color: var(--good); }
 .pill.bad { background: #3d1d24; color: var(--bad); }
 .pill.warn { background: #3d331a; color: var(--warn); }
+label.check small { font-weight: 400; }

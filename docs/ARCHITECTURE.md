@@ -63,6 +63,22 @@ Double puppeting uses one shared appservice (`doublepuppet.yaml`, no URL) whose 
 
 Bridge logins go through Honeycomb: `/api/bridges/<id>/provision/v3/...` forwards only the login routes of the bridge's provisioning API, adds the shared secret and `user_id=<admin Matrix ID>`, and never sends the secret to the browser. Honeycomb joins the `honeycomb` network at start (`HONEYCOMB_CONTAINER`, or its hostname) to reach the bridges by name.
 
+## Sign-in (MAS)
+
+MAS is the service `mas` (container `honeycomb-mas`, image `ghcr.io/element-hq/matrix-authentication-service`), with its config at `mas/config.yaml`. Its base config comes from `render.MASBase`: listeners on 8080 (web: discovery, human, oauth, compat, graphql, assets) and 8081 (health), the `mas` database, the keys and secrets Honeycomb generated (`settings.auth.secrets`), the link to Synapse (`matrix:`), and the providers from settings.
+
+Turning it on (`Stack.EnableAuth`):
+
+1. Generate the encryption key, an RSA and a P-256 signing key, the secret shared with Synapse, a database password and Honeycomb's own OAuth client.
+2. Check the config with `mas-cli config check`, then recreate the `mas` database empty and run `mas-cli database migrate`.
+3. `mas-cli syn2mas check`, stop Synapse, `mas-cli syn2mas migrate`. This copies users, bcrypt password hashes (MAS keeps them as scheme version 1 and hashes new ones with argon2id), devices and access tokens.
+4. Start MAS and wait for `honeycomb-mas:8081/health`. The image is distroless, so Docker can't health-check it; Honeycomb polls the endpoint itself (`probeURL`).
+5. Re-apply Synapse with `matrix_authentication_service: {enabled, endpoint, secret}` and without its own registration settings, through the normal apply with rollback.
+
+Any failure before step 5 starts Synapse again unchanged and removes the MAS container; step 5 rolls back like any other apply.
+
+Later changes go through `apply` for `mas`. After writing the config, `mas-cli config sync --prune` removes providers that were deleted, because MAS only adds them on start. Bridges always set `encryption.msc4190`, which MAS needs for their encryption devices.
+
 ## Labels
 
 Everything Honeycomb creates carries `net.hive.honeycomb.managed=true`. It refuses to replace a container with the same name that lacks this label, so it can't clobber something you set up by hand.
@@ -70,5 +86,6 @@ Everything Honeycomb creates carries `net.hive.honeycomb.managed=true`. It refus
 ## Security notes
 
 - The socket proxy limits Docker API sections, not individual containers. Honeycomb itself only touches containers it labelled, but anything that can reach the proxy can manage any container on the host. Keep the proxy on a network only Honeycomb joins (the compose file does).
-- The admin password protects the UI until Matrix login through MAS replaces it in M3. Put the UI behind your LAN or VPN, not on the open internet.
+- The admin password protects the UI. Put the UI behind your LAN or VPN, not on the open internet.
+- Provider client secrets and MAS's keys stay in `honeycomb.yaml` and `mas/config.yaml` (both `0600`) and are never sent to the browser.
 - API writes require `Content-Type: application/json` and a `SameSite=Strict` session cookie, which blocks cross-site requests.

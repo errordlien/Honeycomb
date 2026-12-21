@@ -149,3 +149,31 @@ export interface BridgesInfo {
   suggest: Record<string, string>;
   adminUser: string;
 }
+
+export interface Provider {
+  id: string;
+  enabled: boolean;
+  name: string;
+  brand: string;
+  issuer: string;
+  clientId: string;
+  authMethod: string;
+  scope: string;
+  usernameClaim: string;
+  linkExisting: boolean;
+  synapseIdpId: string;
+}
+
+export interface AuthInfo {
+  enabled: boolean;
+  publicUrl: string;
+  image: string;
+  hostPort: number;
+  passwords: boolean;
+  providers: Provider[];
+  honeycombUrl: string;
+  state: string;
+  health: string;
+  redirectUrl: string;
+  hasSecret: Record<string, boolean>;
+}
