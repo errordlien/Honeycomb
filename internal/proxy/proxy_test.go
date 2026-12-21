@@ -81,3 +81,18 @@ func TestMASRoutes(t *testing.T) {
 		t.Error("MAS routes shown before MAS is set up")
 	}
 }
+
+func TestPushRoute(t *testing.T) {
+	s := settings.Settings{ServerName: "tuparker.com", PublicBaseURL: "https://matrix.tuparker.com/", Proxy: settings.Proxy{Upstream: "192.168.1.10:8008"}}
+	s.Push.Enabled, s.Push.HostPort = true, 5005
+	for _, kind := range []string{"caddy", "nginx", "traefik"} {
+		c, _ := Generate(kind, s)
+		if !strings.Contains(c.Text, "/_matrix/push/") || !strings.Contains(c.Text, "192.168.1.10:5005") {
+			t.Errorf("%s has no push route:\n%s", kind, c.Text)
+		}
+	}
+	nginx, _ := Generate("nginx", s)
+	if strings.Index(nginx.Text, "/_matrix/push/") > strings.Index(nginx.Text, "location ~ ^(/_matrix") {
+		t.Error("nginx: push location must come before the general Matrix one")
+	}
+}

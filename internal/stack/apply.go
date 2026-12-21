@@ -61,6 +61,13 @@ func (m *Manager) check(ctx context.Context, svc string, s settings.Settings, co
 		}
 		return res
 	}
+	if svc == SygnalService {
+		guardSygnal(s, base, tree, &res)
+		// Sygnal has no offline checker; a bad value fails its health
+		// check and rolls back.
+		res.OK = len(res.Errors) == 0
+		return res
+	}
 	if svc == MASService {
 		guardMAS(base, tree, &res)
 		if len(res.Errors) > 0 {
@@ -497,6 +504,7 @@ func (m *Manager) Revert(ctx context.Context, svc, id string, log func(string, .
 					old.Auth = s.Auth
 				}
 				old.Auth.Enabled, old.Auth.Secrets = s.Auth.Enabled, s.Auth.Secrets
+				old.Push = s.Push
 				cur := s
 				prev, s = &cur, old
 			}

@@ -23,6 +23,10 @@ const (
 	DefaultPostgresImage = "postgres:17-alpine"
 	DefaultMASImage      = "ghcr.io/element-hq/matrix-authentication-service:1.31.1"
 	DefaultMASHostPort   = 8090
+	DefaultSygnalImage   = "matrixdotorg/sygnal:v0.17.0"
+	DefaultSygnalPort    = 5005
+	// NectarPushAppID is the app ID Nectar registers its pusher with.
+	NectarPushAppID = "app.nectar.android.fcm"
 )
 
 // Settings is persisted as honeycomb.yaml in the data directory.
@@ -47,6 +51,8 @@ type Settings struct {
 	Host         Host         `yaml:"host" json:"host"`
 	// Auth is sign-in through Matrix Authentication Service (MAS).
 	Auth Auth `yaml:"auth" json:"-"`
+	// Push is Sygnal, the push gateway that wakes Nectar through Firebase.
+	Push Push `yaml:"push" json:"-"`
 
 	// Bridges are the bridge instances, in the order they were added.
 	Bridges []Bridge `yaml:"bridges" json:"-"`
@@ -148,6 +154,18 @@ type Auth struct {
 	HoneycombURL string `yaml:"honeycomb_url" json:"honeycombUrl"`
 
 	Secrets MASSecrets `yaml:"secrets" json:"-"`
+}
+
+// Push runs Sygnal. The Firebase service account key is a file next to
+// Sygnal's config; only what it says about itself is kept here.
+type Push struct {
+	Enabled  bool   `yaml:"enabled" json:"enabled"`
+	Image    string `yaml:"image" json:"image"`
+	HostPort int    `yaml:"host_port" json:"hostPort"`
+	AppID    string `yaml:"app_id" json:"appId"`
+	// ProjectID and ClientEmail come from the uploaded key.
+	ProjectID   string `yaml:"project_id" json:"projectId"`
+	ClientEmail string `yaml:"client_email" json:"clientEmail"`
 }
 
 // Provider is an outside OpenID Connect provider people can sign in with.
@@ -260,6 +278,7 @@ func Defaults() *Settings {
 		Proxy:        Proxy{Kind: "caddy"},
 		Host:         Host{UID: 99, GID: 100},
 		Auth:         Auth{Image: DefaultMASImage, HostPort: DefaultMASHostPort, Passwords: true},
+		Push:         Push{Image: DefaultSygnalImage, HostPort: DefaultSygnalPort, AppID: NectarPushAppID},
 		Secrets: Secrets{
 			MacaroonKey:        RandomString(48),
 			FormSecret:         RandomString(48),
@@ -305,6 +324,12 @@ func (s *Settings) Validate() error {
 		errs = append(errs, fmt.Errorf("your Matrix ID %q should start with @", s.AdminUser))
 	}
 	errs = append(errs, s.Auth.validate()...)
+	if s.Push.HostPort < 0 || s.Push.HostPort > 65535 {
+		errs = append(errs, errors.New("push host port must be between 0 and 65535"))
+	}
+	if !appIDRe.MatchString(s.Push.AppID) {
+		errs = append(errs, fmt.Errorf("push app ID %q should look like app.nectar.android.fcm", s.Push.AppID))
+	}
 	switch s.Proxy.Kind {
 	case "caddy", "nginx", "traefik", "none":
 	default:
@@ -344,6 +369,8 @@ func (a Auth) validate() []error {
 	}
 	return errs
 }
+
+var appIDRe = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,64}$`)
 
 var claimRe = regexp.MustCompile(`^[a-zA-Z0-9_.:-]+$`)
 

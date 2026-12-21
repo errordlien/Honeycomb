@@ -178,3 +178,22 @@ export interface AuthInfo {
   redirectUrl: string;
   hasSecret: Record<string, boolean>;
 }
+
+export interface PushInfo {
+  enabled: boolean;
+  image: string;
+  hostPort: number;
+  appId: string;
+  projectId: string;
+  clientEmail: string;
+  hasKey: boolean;
+  state: string;
+  health: string;
+}
+
+export interface PushTest {
+  ok: boolean;
+  detail: string;
+  fix?: string;
+  log?: string;
+}

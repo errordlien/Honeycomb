@@ -8,16 +8,18 @@ Honeycomb is a self-hosted Matrix server you run and configure entirely from a w
 
 ## Status
 
-This is **milestone 2**: everything from M1 (the controller, a fresh install of Synapse and PostgreSQL, simple settings, the Advanced YAML editor with validation and automatic rollback, reverse proxy configs) plus the mautrix bridges. See [the roadmap](#roadmap) for what comes next.
+This is **milestone 3**: everything from M1 (the controller, a fresh install of Synapse and PostgreSQL, simple settings, the Advanced YAML editor with validation and automatic rollback, reverse proxy configs) and M2 (the mautrix bridges), plus sign-in through Matrix Authentication Service with any OpenID Connect provider, and Sygnal push for Nectar. See [the roadmap](#roadmap) for what comes next.
 
 | Works now | Coming next |
 |---|---|
-| Fresh install wizard | Login through MAS with any OIDC provider, Sygnal push for Nectar (M3) |
-| Synapse + PostgreSQL, pinned and health-checked | Create users; CPU, memory and storage per service and per user (M4) |
-| Simple settings for the options that matter | Import an existing Synapse and its bridges (M5) |
-| Advanced view: edit the real YAML, validate, apply, roll back | Unraid template, backups, one-click updates (M6) |
-| Caddy, nginx and Traefik config, plus outside checks | Add bridge accounts from inside Nectar (M7) |
+| Fresh install wizard | Create users, a user portal; CPU, memory and storage per service and per user (M4) |
+| Synapse + PostgreSQL, pinned and health-checked | Import an existing Synapse and its bridges (M5) |
+| Simple settings for the options that matter | Unraid template, backups, one-click updates (M6) |
+| Advanced view: edit the real YAML, validate, apply, roll back | Add bridge accounts from inside Nectar (M7) |
+| Caddy, nginx and Traefik config, plus outside checks | |
 | Bridges: WhatsApp, Signal, Messenger, Instagram, LinkedIn, Google Messages, with logins in the browser | |
+| Sign-in through MAS: passwords and any OIDC provider (Authentik, Google, GitHub), accounts moved over from Synapse | |
+| Push for Nectar through Sygnal and Firebase, with a test button | |
 
 ## Install
 
@@ -81,6 +83,16 @@ The **Sign-in** page moves sign-in from Synapse to [Matrix Authentication Servic
 - Open sign-up and invite tokens on the **Settings** page apply to password accounts in MAS. People who sign in through a provider get an account the first time.
 - **Signing in to Honeycomb**: set Honeycomb's own address on the Sign-in page and you can sign in to this admin UI with your Matrix account (the one set on the Bridges page) instead of the admin password. The password keeps working in case MAS is down.
 
+## Push
+
+The **Push** page runs [Sygnal](https://github.com/matrix-org/sygnal), which wakes Nectar through Firebase Cloud Messaging so notifications arrive when the app is closed.
+
+![Push](docs/images/push.png)
+
+1. In the Firebase console, open the project Nectar was built with, then **Project settings → Service accounts → Generate new private key**, and upload that JSON file. It's saved next to Sygnal's config (`sygnal/service_account.json`, `0600`) and never shown or sent anywhere again.
+2. **Turn push on**, then add the `/_matrix/push/` route from the **Proxy** page. Nectar sends pushes to `/_matrix/push/v1/notify` on your Matrix address.
+3. **Send a test push** sends one for a made-up device. Google has to accept the key and Firebase has to answer, so it proves everything short of a real phone. The **Proxy & checks** page also checks the route from outside.
+
 ## Development
 
 ```sh
@@ -91,15 +103,15 @@ HONEYCOMB_DATA_DIR=/tmp/hc HONEYCOMB_HOST_DATA_DIR=/tmp/hc go run ./cmd/honeycom
 
 For UI work, run `npm run dev` in `web/` (it proxies `/api` to `127.0.0.1:8080`).
 
-`tests/integration.sh <image>` does a real install behind the socket proxy, then checks validation, apply and rollback, and adds, edits, rolls back and removes a WhatsApp bridge (`SKIP_BRIDGES=1` skips that part), then moves sign-in to MAS and checks that sessions and passwords survive (`SKIP_MAS=1` skips that). CI runs it on every pull request. `HC_KEEP=1` leaves a passing run up on port 18080 (admin password `integration-test-pw`) to try the UI against.
+`tests/integration.sh <image>` does a real install behind the socket proxy, then checks validation, apply and rollback, and adds, edits, rolls back and removes a WhatsApp bridge (`SKIP_BRIDGES=1` skips that part), then moves sign-in to MAS and checks that sessions and passwords survive (`SKIP_MAS=1` skips that), and finally sets up push with a made-up Firebase key. CI runs it on every pull request. `HC_KEEP=1` leaves a passing run up on port 18080 (admin password `integration-test-pw`) to try the UI against.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it fits together.
 
 ## Roadmap
 
 1. **M1** Core and fresh install
-2. **M2** Bridges, with Nectar's settings preset and browser logins (this release)
-3. **M3** MAS login with any OIDC provider, and Sygnal push
+2. **M2** Bridges, with Nectar's settings preset and browser logins
+3. **M3** MAS login with any OIDC provider, and Sygnal push (this release)
 4. **M4** Users and usage: create users, CPU, memory and storage per service and per user, bridges per user
 5. **M5** Import and migrate an existing Synapse and its bridges
 6. **M6** Ready for others: Unraid template, backups, updates, docs
