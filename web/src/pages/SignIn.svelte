@@ -11,6 +11,7 @@
   let publicUrl = $state('');
   let hostPort = $state(8090);
   let passwords = $state(true);
+  let honeycombUrl = $state('');
   let providers = $state<Row[]>([]);
   let job = $state<Job | null>(null);
   let error = $state('');
@@ -25,6 +26,7 @@
       publicUrl = info.publicUrl || (settings.serverName ? `https://auth.${settings.serverName}/` : '');
       hostPort = info.hostPort;
       passwords = info.passwords;
+      honeycombUrl = info.honeycombUrl;
       providers = info.providers.map((p) => ({ ...p, clientSecret: '', test: null }));
       error = '';
     } catch (e) {
@@ -55,6 +57,7 @@
       publicUrl,
       hostPort: Number(hostPort),
       passwords,
+      honeycombUrl,
       providers: providers.map(({ test: _t, ...p }) => p),
     };
   }
@@ -241,6 +244,27 @@
         {/if}
       </div>
     {/each}
+  </div>
+
+  <div class="card">
+    <h2>Signing in to Honeycomb</h2>
+    <p class="muted">
+      Once sign-in goes through MAS, you can sign in to this admin page with your Matrix account
+      {settings.adminUser ? `(${settings.adminUser})` : '(set it on the Bridges page)'} as well as with the admin password.
+      The admin password is a permanent local login: it never goes through MAS or a provider, so you can always get in
+      to fix things, even when they're down.
+    </p>
+    <label>
+      <span>Honeycomb's address</span>
+      <input type="url" bind:value={honeycombUrl} placeholder={location.origin + '/'} spellcheck="false" />
+      <small>
+        The address you open this page at. MAS only sends you back to this exact address. Leave it empty to only use the
+        admin password.
+      </small>
+    </label>
+    {#if !honeycombUrl}
+      <button onclick={() => (honeycombUrl = location.origin + '/')}>Use {location.origin}/</button>
+    {/if}
   </div>
 
   <div class="card">

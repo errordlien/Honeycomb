@@ -75,7 +75,7 @@
     {:else if !info.hasAdmin || (info.authenticated && !info.setupComplete)}
       <Setup {info} onchange={refresh} />
     {:else if !info.authenticated}
-      <Login onchange={refresh} />
+      <Login onchange={refresh} masLogin={info.masLogin} />
     {:else if page === 'bridges'}
       <Bridges />
     {:else if page === 'signin'}

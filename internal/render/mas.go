@@ -95,6 +95,8 @@ func MASBase(s settings.Settings) map[string]any {
 		cfg["clients"] = []any{map[string]any{
 			"client_id":          a.Secrets.ClientID,
 			"client_auth_method": "client_secret_basic",
+			"client_name":        "Honeycomb",
+			"client_uri":         ensureSlash(a.HoneycombURL),
 			"client_secret":      a.Secrets.ClientSecret,
 			"redirect_uris":      []any{ensureSlash(a.HoneycombURL) + HoneycombRedirectPath},
 		}}

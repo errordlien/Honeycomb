@@ -39,6 +39,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/setup/admin", s.setupAdmin)
 	mux.HandleFunc("POST /api/login", s.login)
 	mux.HandleFunc("POST /api/logout", s.logout)
+	mux.HandleFunc("GET /api/auth/login", s.masLogin)
+	mux.HandleFunc("GET /api/auth/callback", s.masCallback)
 
 	mux.Handle("GET /api/settings", s.authed(s.getSettings))
 	mux.Handle("PUT /api/settings", s.authed(s.putSettings))
@@ -149,6 +151,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		"hasAdmin":      s.Auth.HasAdmin(),
 		"authenticated": s.Auth.Authenticated(r),
 		"setupComplete": st.SetupComplete,
+		"masLogin":      masLoginReady(st),
 	}
 	if s.Auth.Authenticated(r) {
 		if j, ok := s.Jobs.Active(); ok {
