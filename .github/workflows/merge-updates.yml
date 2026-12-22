@@ -15,7 +15,7 @@ permissions:
   contents: write
   pull-requests: write
   issues: write
-  actions: write  # start ci.yml on main
+  actions: write  # re-run failed tests, start ci.yml on main
 
 concurrency:
   # Per branch: GitHub drops all but the newest waiting run of a group.
@@ -44,6 +44,15 @@ jobs:
             const run = context.payload.workflow_run;
             const BOT = 'dependabot[bot]';
 
+            // Many failures are a download site having a bad minute, so failed
+            // jobs get one more go. That finishes as a new run of this workflow.
+            const retried = async () => {
+              if (run.run_attempt > 1) return false;
+              await github.rest.actions.reRunWorkflowFailedJobs({ owner, repo, run_id: run.id });
+              core.notice('Running the failed tests once more.');
+              return true;
+            };
+
             const { data: prs } = await github.rest.pulls.list({
               owner, repo, state: 'open', base: 'main', head: `${owner}:${run.head_branch}`,
             });
@@ -67,6 +76,7 @@ jobs:
               else await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body });
             };
 
+            if (run.conclusion !== 'success' && await retried()) return;
             if (run.conclusion !== 'success') {
               return say(`Not merged: [the tests ${run.conclusion === 'cancelled' ? 'were stopped or ran out of time' : "didn't pass"}](${run.html_url}). The version we have now stays until this is fixed or a newer one passes.`);
             }
@@ -134,6 +144,9 @@ jobs:
             // A newer run on main replaced this one.
             const { data: main } = await github.rest.repos.getBranch({ owner, repo, branch: 'main' });
             if (main.commit.sha !== run.head_sha) return;
+            if (run.run_attempt === 1) {
+              return github.rest.actions.reRunWorkflowFailedJobs({ owner, repo, run_id: run.id });
+            }
             // Nobody is told when a run that a workflow started fails.
             const title = 'main fails its tests after an update';
             const open = await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: 'open', creator: 'github-actions[bot]', per_page: 100 });
