@@ -135,10 +135,7 @@ jobs:
           docker tag ghcr.io/errordlien/honeycomb:latest honeycomb:old
       - name: Build main's image
         if: steps.changed.outputs.yes && github.event_name == 'pull_request'
-        run: |
-          sed -i 's/synapse:v1\.167\.1/synapse:v1.166.0/; s/service:1\.31\.1/service:1.31.0/; s/sygnal:v0\.17\.0/sygnal:v0.16.0/; s/server:v1\.14\.1/server:v1.14.0/' ../old/internal/settings/settings.go
-          sed -i '/instagram/!s/v26\.12/v26.11/; /ig-v26.11/s/v26.11/v26.12/' ../old/internal/bridges/catalog.go
-          docker buildx build -q --load -t honeycomb:old ../old
+        run: docker buildx build -q --load -t honeycomb:old ../old
       - name: Build this pull request's image
         if: steps.changed.outputs.yes
         run: docker buildx build -q --load -t honeycomb:test .
