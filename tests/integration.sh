@@ -143,7 +143,7 @@ echo "$USERS" | grep -q '"@bob:honeycomb.test"' || fail "bob not listed"
 echo "$USERS" | grep -q 'honeycomb-service' && fail "service account listed"
 INV=$(api -X POST "$B/api/invites" -d '{"days":7}'); echo "$INV"
 code=$(echo "$INV" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
-api "$B/api/invites" | grep -q "$code" || fail "invite not listed"
+api "$B/api/invites" | grep -q -- "$code" || fail "invite not listed"
 api -X POST "$B/api/invites/$code/delete" -d '{}' | grep -q '"ok":true' || fail "invite not removed"
 result=$(api -X POST "$B/api/users/%40bob%3Ahoneycomb.test/change" -d '{"action":"deactivate"}' | job_wait)
 [ "$(echo "$result" | tail -1)" = succeeded ] || fail "deactivating failed"
@@ -188,7 +188,7 @@ ROOM=$(mx -X POST "http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/v3/createRoom" 
 mx -X PUT "http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/v3/rooms/$ROOM/send/m.room.message/t1" -d '{"msgtype":"m.text","body":"Laksa on Friday?"}' | grep -q event_id || fail "dave can't send"
 KEY=$(dapi -X POST "$B/api/me/ai/keys" -d '{"name":"Claude","canSend":true}' | jq_py 'd["key"]')
 dapi "$B/api/me/ai" | grep -q '"connected":true' || fail "AI access isn't connected"
-dapi "$B/api/me/ai" | grep -q "$KEY" && fail "the key is shown again"
+dapi "$B/api/me/ai" | grep -q -- "$KEY" && fail "the key is shown again"
 aitool "$KEY" list_chats '{}' | grep -q "Dinner plans" || fail "chat not listed"
 aitool "$KEY" read_messages "{\"chat_id\":\"$ROOM\"}" | grep -q "Laksa on Friday" || fail "message not read"
 aitool "$KEY" send_message "{\"chat_id\":\"$ROOM\",\"text\":\"Friday works\"}" | grep -q '"isError":true' && fail "sending failed"
@@ -490,7 +490,7 @@ docker logs honeycomb-it 2>&1 | grep -q "is $DATA2 on the host" || fail "host da
 rm -f "$JAR"
 TOKEN=$(docker logs honeycomb-it 2>&1 | sed -n 's/.*Setup token: //p' | head -1)
 api -X POST "$B/api/setup/admin" -d "{\"token\":\"$TOKEN\",\"password\":\"temporary-pw-123\"}" | grep -q '"ok":true' || fail "admin setup on the fresh Honeycomb failed"
-api -X POST "$B/api/restore/list" -d "{\"folder\":\"$DATA/backups\"}" | grep -q "$NAME" || fail "backup not found from the setup page"
+api -X POST "$B/api/restore/list" -d "{\"folder\":\"$DATA/backups\"}" | grep -q -- "$NAME" || fail "backup not found from the setup page"
 result=$(api -X POST "$B/api/restore" -d "{\"folder\":\"$DATA/backups\",\"name\":\"$NAME\",\"password\":\"not-the-password\"}" | job_wait)
 echo "$result" | grep -q "backup password is wrong" || fail "a wrong backup password: $result"
 RJOB=$(api -X POST "$B/api/restore" -d "{\"folder\":\"$DATA/backups\",\"name\":\"$NAME\",\"password\":\"backup-password-1\"}")
