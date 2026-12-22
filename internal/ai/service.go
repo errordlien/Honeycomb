@@ -141,8 +141,8 @@ func (s *Service) newSession(ctx context.Context, user string) error {
 	return nil
 }
 
-// endSession signs the device out and deletes its keys. The keys go even if
-// signing out fails, so the server can't read encrypted chats any more.
+// endSession signs the device out and deletes its keys. Signing out can
+// happen later if the server doesn't answer now.
 func (s *Service) endSession(ctx context.Context, user string) error {
 	s.dropApproval(user)
 	s.closeAccount(user)
@@ -150,23 +150,34 @@ func (s *Service) endSession(ctx context.Context, user string) error {
 	if err := os.RemoveAll(s.userDir(user)); err != nil {
 		return err
 	}
-	if readErr != nil {
-		return nil
-	}
-	if err := s.backend.EndAISession(ctx, sess.Token); err != nil {
-		return fmt.Errorf("the message keys are deleted, but signing out failed. Sign the \"Honeycomb AI access\" device out yourself: %w", err)
+	if readErr == nil {
+		s.signOut(ctx, sess)
 	}
 	return nil
 }
 
+// closeAccount locks user's encrypted chats again.
 func (s *Service) closeAccount(user string) {
+	s.closeIf(user, func(*account) bool { return true })
+}
+
+func (s *Service) closeIf(user string, when func(*account) bool) {
 	s.mu.Lock()
 	a := s.accounts[user]
-	delete(s.accounts, user)
-	s.mu.Unlock()
-	if a != nil {
-		a.close()
+	if a == nil || !when(a) {
+		s.mu.Unlock()
+		return
 	}
+	delete(s.accounts, user) // so no request can start using it
+	s.mu.Unlock()
+	done := make(chan struct{})
+	go func() { a.using.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		// Some request is stuck; it gets an error instead.
+	}
+	a.close()
 }
 
 // idleAfter is how long encrypted chats stay open after the last request.
@@ -174,19 +185,20 @@ const idleAfter = 15 * time.Minute
 
 // account returns the session of the key's owner. Encrypted chats are open
 // in it only if they're unlocked for this key and the request brought it.
-func (s *Service) account(ctx context.Context, k Key) (*account, error) {
+// Callers call release when they're done with it.
+func (s *Service) account(ctx context.Context, k Key) (a *account, release func(), err error) {
 	if a := s.opened(k); a != nil {
-		return a, nil
+		return a, a.using.Done, nil
 	}
 	defer s.lockUser(k.User)()
 	if a := s.opened(k); a != nil {
-		return a, nil
+		return a, a.using.Done, nil
 	}
 	sess, err := s.readSession(k.User)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, errNotConnected
+		return nil, nil, errNotConnected
 	} else if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	locked := sess.Locked[k.ID]
 	if locked != nil {
@@ -195,26 +207,27 @@ func (s *Service) account(ctx context.Context, k Key) (*account, error) {
 			locked = nil
 		}
 	}
-	a, err := newAccount(sess, s.backend.SynapseURL())
+	a, err = newAccount(sess, s.backend.SynapseURL())
 	if err != nil || locked == nil {
-		return a, err
+		return a, func() {}, err
 	}
 	s.closeAccount(k.User)
 	if err := a.openCrypto(ctx, s.cryptoPath(k.User, sess.DeviceID)); err != nil {
 		a.close()
-		return nil, err
+		return nil, nil, err
 	}
 	a.startSync(nil)
 	a.catchUp(ctx)
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	a.used = time.Now()
+	a.using.Add(1)
 	s.accounts[k.User] = a
-	s.mu.Unlock()
-	return a, nil
+	return a, a.using.Done, nil
 }
 
 // opened returns the owner's session if encrypted chats are open in it and
-// this key may use them.
+// this key may use them. The caller has to release it.
 func (s *Service) opened(k Key) *account {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -223,6 +236,7 @@ func (s *Service) opened(k Key) *account {
 		return nil
 	}
 	a.used = time.Now()
+	a.using.Add(1)
 	return a
 }
 
@@ -259,9 +273,11 @@ func (s *Service) Refresh(ctx context.Context) {
 	s.mu.Unlock()
 	for _, u := range idle {
 		unlock := s.lockUser(u)
-		s.closeAccount(u)
+		// A request may have come in since.
+		s.closeIf(u, func(a *account) bool { return off || time.Since(a.used) > idleAfter })
 		unlock()
 	}
+	s.oauth.dropExpired()
 	if off {
 		for _, u := range pending {
 			s.dropApproval(u)
@@ -548,7 +564,7 @@ func (s *Service) newDevice(ctx context.Context, user string) (*account, error) 
 	}
 	if err == nil {
 		// So the device can still be signed out if Honeycomb stops halfway.
-		err = settings.WriteFileAtomic(s.tryPath(user, sess.DeviceID), []byte(sess.Token), 0o600)
+		err = s.noteSignOut(sess)
 	}
 	if err == nil {
 		err = a.loadCrypto(ctx, s.cryptoPath(user, sess.DeviceID))
@@ -568,55 +584,73 @@ func (s *Service) newDevice(ctx context.Context, user string) (*account, error) 
 func (s *Service) discard(a *account) {
 	a.close()
 	removeDB(s.cryptoPath(a.sess.User, a.sess.DeviceID))
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	if err := s.backend.EndAISession(ctx, a.sess.Token); err != nil {
-		// Refresh tries again.
-		log.Printf("AI access for %s: signing the unused device %s out: %v", a.sess.User, a.sess.DeviceID, err)
-		s.settled(a.sess, false)
-		return
-	}
-	s.settled(a.sess, true)
+	s.signOut(context.Background(), a.sess)
+	s.settled(a.sess)
 }
 
-func (s *Service) tryPath(user, device string) string {
-	return filepath.Join(s.userDir(user), "new-"+device)
-}
-
-// settled ends the setup of a device. done means there's nothing left to
-// sign out.
-func (s *Service) settled(sess session, done bool) {
-	if done {
-		os.Remove(s.tryPath(sess.User, sess.DeviceID))
-	}
+// settled ends the setup of a device.
+func (s *Service) settled(sess session) {
 	s.mu.Lock()
 	delete(s.trying, sess.DeviceID)
 	s.mu.Unlock()
 }
 
-// sweep signs out devices whose setup was cut off.
+func (s *Service) signOutPath(device string) string {
+	return filepath.Join(s.dir, "signout", device+".json")
+}
+
+// noteSignOut keeps a device's token until it's signed out, so that no
+// device is left behind on someone's account.
+func (s *Service) noteSignOut(sess session) error {
+	data, err := json.Marshal(session{User: sess.User, DeviceID: sess.DeviceID, Token: sess.Token})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(s.dir, "signout"), 0o700); err != nil {
+		return err
+	}
+	return settings.WriteFileAtomic(s.signOutPath(sess.DeviceID), data, 0o600)
+}
+
+// signOut signs a device out that isn't in use any more. If the server
+// doesn't answer, Refresh tries again.
+func (s *Service) signOut(ctx context.Context, sess session) {
+	if err := s.noteSignOut(sess); err != nil {
+		log.Printf("AI access for %s: %v", sess.User, err)
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if err := s.backend.EndAISession(ctx, sess.Token); err != nil {
+		log.Printf("AI access for %s: signing the device %s out, will try again: %v", sess.User, sess.DeviceID, err)
+		return
+	}
+	os.Remove(s.signOutPath(sess.DeviceID))
+}
+
+// sweep signs out what's left to sign out: devices the server didn't answer
+// for, and ones whose setup was cut off.
 func (s *Service) sweep(ctx context.Context) {
-	files, _ := filepath.Glob(filepath.Join(s.dir, "users", "*", "new-*"))
+	files, _ := filepath.Glob(s.signOutPath("*"))
 	for _, f := range files {
-		device := strings.TrimPrefix(filepath.Base(f), "new-")
-		s.mu.Lock()
-		busy := s.trying[device]
-		s.mu.Unlock()
-		token, err := os.ReadFile(f)
-		if busy || err != nil {
-			continue
-		}
 		var sess session
-		if data, err := os.ReadFile(filepath.Join(filepath.Dir(f), "session.json")); err == nil && json.Unmarshal(data, &sess) == nil && sess.DeviceID == device {
-			os.Remove(f) // it did get adopted
+		data, err := os.ReadFile(f)
+		if err != nil || json.Unmarshal(data, &sess) != nil {
 			continue
 		}
-		if err := s.backend.EndAISession(ctx, string(token)); err != nil {
-			log.Printf("AI access: signing the unused device %s out: %v", device, err)
+		s.mu.Lock()
+		busy := s.trying[sess.DeviceID]
+		s.mu.Unlock()
+		if busy {
 			continue
 		}
-		removeDB(filepath.Join(filepath.Dir(f), "crypto-"+device+".db"))
-		os.Remove(f)
+		unlock := s.lockUser(sess.User)
+		if cur, err := s.readSession(sess.User); err == nil && cur.DeviceID == sess.DeviceID {
+			os.Remove(f) // its setup did finish
+		} else {
+			removeDB(s.cryptoPath(sess.User, sess.DeviceID))
+			s.signOut(ctx, sess)
+		}
+		unlock()
 	}
 }
 
@@ -649,13 +683,12 @@ func (s *Service) adopt(ctx context.Context, a *account, backupKey []byte) error
 	if err := s.writeSession(sess); err != nil {
 		return err
 	}
-	s.settled(sess, true)
+	os.Remove(s.signOutPath(sess.DeviceID))
+	s.settled(sess)
 	s.closeAccount(sess.User)
 	if oldErr == nil {
 		removeDB(s.cryptoPath(old.User, old.DeviceID))
-		if err := s.backend.EndAISession(ctx, old.Token); err != nil {
-			log.Printf("AI access for %s: signing the replaced device %s out: %v", old.User, old.DeviceID, err)
-		}
+		s.signOut(ctx, old)
 	}
 	return nil
 }

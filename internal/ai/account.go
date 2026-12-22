@@ -41,7 +41,8 @@ type account struct {
 	// caught is closed once the message keys that waited on the server
 	// have come in.
 	caught chan struct{}
-	used   time.Time // guarded by Service.mu
+	used   time.Time      // guarded by Service.mu
+	using  sync.WaitGroup // requests at work; they join under Service.mu
 
 	sendMu sync.Mutex
 
@@ -174,7 +175,48 @@ func (a *account) openCrypto(ctx context.Context, path string) error {
 		}
 		a.backup = key
 	}
+	if err := a.shareFallback(ctx); err != nil {
+		log.Printf("AI access for %s: publishing a fallback key: %v", a.sess.User, err)
+	}
 	return nil
+}
+
+// shareFallback publishes a key other devices can use once the one-time keys
+// have run out. Those are only topped up while chats are open, and without a
+// key nobody could send this device their message keys. mautrix-go makes
+// these keys but doesn't publish them. Call it before the sync starts.
+func (a *account) shareFallback(ctx context.Context) error {
+	acc := a.mach.GetAccount()
+	olm, ok := acc.Internal.(interface {
+		GenFallbackKey() error
+		FallbackKeyUnpublished() map[string]id.Curve25519
+		MarkKeysAsPublished()
+	})
+	if !ok {
+		return errors.New("the crypto library has no fallback keys")
+	}
+	if err := olm.GenFallbackKey(); err != nil {
+		return err
+	}
+	keys := map[id.KeyID]*mautrix.OneTimeKey{}
+	for keyID, pub := range olm.FallbackKeyUnpublished() {
+		k := &mautrix.OneTimeKey{Key: pub, Fallback: ptr(true), IsSigned: true}
+		sig, err := acc.SignJSON(k)
+		if err != nil {
+			return err
+		}
+		k.Signatures = signatures.NewSingleSignature(a.cli.UserID, id.KeyAlgorithmEd25519, a.cli.DeviceID.String(), sig)
+		keys[id.NewKeyID(id.KeyAlgorithmSignedCurve25519, keyID)] = k
+	}
+	// Saved first, so a key others may use is never lost.
+	if err := a.store.PutAccount(ctx, acc); err != nil {
+		return err
+	}
+	if _, err := a.cli.MakeRequest(ctx, "POST", a.cli.BuildClientURL("v3", "keys", "upload"), map[string]any{"fallback_keys": keys}, nil); err != nil {
+		return err
+	}
+	olm.MarkKeysAsPublished()
+	return a.store.PutAccount(ctx, acc)
 }
 
 // checkRecoveryKey opens the person's secret storage with their recovery key.
@@ -216,6 +258,9 @@ func (a *account) verify(ctx context.Context, recoveryKey string) (backupKey []b
 		return nil, err
 	}
 	if err := a.mach.ShareKeys(ctx, -1); err != nil {
+		return nil, fmt.Errorf("publishing the device's keys: %w", err)
+	}
+	if err := a.shareFallback(ctx); err != nil {
 		return nil, fmt.Errorf("publishing the device's keys: %w", err)
 	}
 	if err := a.mach.SignOwnDevice(ctx, a.mach.OwnIdentity()); err != nil {

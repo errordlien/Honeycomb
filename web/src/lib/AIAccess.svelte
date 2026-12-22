@@ -217,6 +217,9 @@
                   your keys.
                 </p>
               {/if}
+              {#if ai.encrypted && !ai.history}
+                <p class="muted">Opening them again starts afresh. Without a key backup, assistants lose the messages they can read now.</p>
+              {/if}
               <button class="primary" onclick={() => run(() => post('/api/me/ai/approval'))} disabled={busy}>Approve from another device</button>
               <details>
                 <summary>Use your recovery key instead</summary>

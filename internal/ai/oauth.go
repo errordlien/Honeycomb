@@ -293,15 +293,21 @@ func (o *oauthServer) authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	code := settings.RandomString(43)
+	o.dropExpired()
 	o.mu.Lock()
+	o.codes[hash(code)] = authCode{keyID: key.ID, seed: key.seed, clientID: r.Form.Get("client_id"), app: c.Name, redirect: redirect, challenge: challenge, until: time.Now().Add(codeTTL)}
+	o.mu.Unlock()
+	answer(url.Values{"code": {code}})
+}
+
+func (o *oauthServer) dropExpired() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	for k, v := range o.codes {
 		if time.Now().After(v.until) {
 			delete(o.codes, k)
 		}
 	}
-	o.codes[hash(code)] = authCode{keyID: key.ID, seed: key.seed, clientID: r.Form.Get("client_id"), app: c.Name, redirect: redirect, challenge: challenge, until: time.Now().Add(codeTTL)}
-	o.mu.Unlock()
-	answer(url.Values{"code": {code}})
 }
 
 func (o *oauthServer) rightResource(res string) bool {

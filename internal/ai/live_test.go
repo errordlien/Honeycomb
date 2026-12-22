@@ -313,7 +313,12 @@ func TestLive(t *testing.T) {
 	defer srv.Close()
 	// open is the account a request with key gets.
 	open := func(t *testing.T, key string) *person {
-		return &person{account: must[*account](t)(svc.account(ctx, must[Key](t)(svc.store.lookup(key))))}
+		a, release, err := svc.account(ctx, must[Key](t)(svc.store.lookup(key)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+		return &person{account: a}
 	}
 	plain := alice.room(t, "Plain chat", false, bob)
 	secret := alice.room(t, "Secret chat", true, bob)
@@ -472,7 +477,10 @@ func TestLive(t *testing.T) {
 			t.Fatalf("stored session: %d locks, keys readable: %v", len(sess.Locked), sess.PickleKey != "")
 		}
 		k := svc.store.keysOf(alice.sess.User)[0] // as stored, without a request
-		a := must[*account](t)(svc.account(ctx, k))
+		a, _, err := svc.account(ctx, k)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if a.mach != nil {
 			t.Fatal("the message keys opened without the API key")
 		}
@@ -601,11 +609,22 @@ func TestLive(t *testing.T) {
 		if n := devices(); n != before {
 			t.Fatalf("%d devices, want the new one instead of the old one: %d", n, before)
 		}
-		left, _ := filepath.Glob(filepath.Join(svc.userDir(alice.sess.User), "*"))
-		for _, f := range left {
-			if strings.Contains(f, "new-") {
-				t.Errorf("left behind: %s", f)
-			}
+		if left, _ := filepath.Glob(svc.signOutPath("*")); len(left) > 0 {
+			t.Errorf("still to sign out: %s", left)
+		}
+		if svc.pending[alice.sess.User].a != nil {
+			t.Error("the finished approval still holds the chat keys")
+		}
+
+		// More devices write than there are one-time keys, while locked.
+		svc.closeAccount(alice.sess.User)
+		dev := id.DeviceID(must[session](t)(svc.readSession(alice.sess.User)).DeviceID)
+		for range 60 {
+			must[*mautrix.RespClaimKeys](t)(eve.cli.ClaimKeys(ctx, &mautrix.ReqClaimKeys{OneTimeKeys: mautrix.OneTimeKeysRequest{alice.cli.UserID: {dev: id.KeyAlgorithmSignedCurve25519}}}))
+		}
+		bob.say(t, secret, "after the one-time keys ran out")
+		if !readsSecret(t, key) {
+			t.Error("no key reached the device once its one-time keys ran out")
 		}
 	})
 
