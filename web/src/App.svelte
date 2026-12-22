@@ -88,7 +88,7 @@
     {:else if !info.authenticated && info.user}
       <Portal />
     {:else if !info.authenticated}
-      <Login onchange={refresh} masLogin={info.masLogin} portalMas={info.portalMas} />
+      <Login onchange={refresh} masLogin={info.masLogin} portalMas={info.portalMas} installed={info.setupComplete} />
     {:else if page === 'me'}
       <Portal admin />
     {:else if page === 'bridges'}

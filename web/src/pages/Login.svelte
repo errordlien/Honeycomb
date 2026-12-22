@@ -1,6 +1,11 @@
 <script lang="ts">
   import { post } from '../lib/api';
-  let { onchange, masLogin = false, portalMas = false }: { onchange: () => void; masLogin?: boolean; portalMas?: boolean } = $props();
+  let {
+    onchange,
+    masLogin = false,
+    portalMas = false,
+    installed = true,
+  }: { onchange: () => void; masLogin?: boolean; portalMas?: boolean; installed?: boolean } = $props();
   let password = $state('');
   let error = $state('');
   let busy = $state(false);
@@ -40,7 +45,9 @@
 </script>
 
 <div class="narrow">
-  {#if portalMas}
+  {#if !installed}
+    <!-- Nobody but the admin can sign in before the server exists. -->
+  {:else if portalMas}
     <div class="card">
       <h1>Sign in</h1>
       <a class="button primary wide" href="/api/auth/login">Sign in with your Matrix account</a>
@@ -60,7 +67,7 @@
   {/if}
 
   <form class="card" onsubmit={submit}>
-    <h2>Admin</h2>
+    <h2>{installed ? 'Admin' : 'Sign in to set up Honeycomb'}</h2>
     <label>
       <span>Admin password</span>
       <input type="password" bind:value={password} autocomplete="current-password" required />

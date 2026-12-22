@@ -95,6 +95,13 @@ Sygnal is the service `sygnal` (container `honeycomb-sygnal`, `matrixdotorg/sygn
 - Uploads per person come from `/_synapse/admin/v1/statistics/users/media`. Bridged accounts come from each enabled bridge's `user_login` table (bridgev2), read with one `psql -At` run that switches between databases.
 - Usage reads Docker's one-shot container stats (CPU as the docker CLI computes it, memory without the inactive page cache), walks each service's folder, and asks PostgreSQL for `pg_database_size`. Database sizes are inside PostgreSQL's own folder, so they aren't added to the total.
 
+## Importing an existing server
+
+- `internal/importer` is pure: it maps a parsed `homeserver.yaml` onto settings, secrets and Advanced overrides (with a reason for every key it replaces or drops), parses appservice registrations (bot and ghost prefix from the namespace regexes), tells bridge types apart (image name, then `network.mode`, then names), and diffs an old bridge config against the new version's generated example config so only settings the user changed, and the new version still has, are carried. Maps keyed by user names (like `bridge.permissions`) are carried whole.
+- `internal/stack/importer.go` does the work through throwaway containers, because only the host's Docker can see the old folders and the old network: the old container is inspected for its mounts and network; files are copied into `<data>/import` from read-only bind mounts; databases are read with `psql`/`pg_dump` from a container on the old network, and restored with `pg_restore --no-owner --no-acl` (`--role=bridge_<id>` for bridges, so tables belong to the bridge's role) from one on Honeycomb's network. The import folder is deleted afterwards.
+- `settings.Bridge` gained `AppserviceID`, `UsernameTemplate` and `BotUsername`. They're empty for bridges Honeycomb created, and keep an imported bridge's names in its config and its registration, so Synapse's existing ghosts, rooms and appservice state still match.
+- Import is only allowed before setup is complete, and it reruns the dry run before copying, so the run always matches what was shown. It refuses to copy while anything is connected to the old Synapse database.
+
 ## The user portal
 
 - A second cookie, `honeycomb_user` (`<expiry>.<base64 Matrix ID>.<HMAC>`, `SameSite=Strict`, signed with the same key as the admin session), marks someone signed in to their own page. `authed` only accepts the admin session, so the portal cookie reaches nothing but `/api/me/*`. `userAuthed` accepts either, acting as the admin's own Matrix ID for the admin.

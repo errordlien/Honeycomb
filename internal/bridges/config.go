@@ -54,7 +54,7 @@ func Base(example map[string]any, s settings.Settings, b settings.Bridge, primar
 	set("appservice.public_address", nil)
 	set("appservice.hostname", "0.0.0.0")
 	set("appservice.port", Port)
-	set("appservice.id", b.ID)
+	set("appservice.id", b.ASID())
 	set("appservice.as_token", b.Secrets.ASToken)
 	set("appservice.hs_token", b.Secrets.HSToken)
 	if b.BotAvatar != "" {
@@ -64,6 +64,12 @@ func Base(example map[string]any, s settings.Settings, b settings.Bridge, primar
 	if !primary {
 		set("appservice.username_template", b.ID+"_{{.}}")
 		set("appservice.bot.username", b.ID+"bot")
+	}
+	if b.UsernameTemplate != "" {
+		set("appservice.username_template", b.UsernameTemplate)
+	}
+	if b.BotUsername != "" {
+		set("appservice.bot.username", b.BotUsername)
 	}
 
 	set("database.type", "postgres")
@@ -150,7 +156,7 @@ func Registration(cfg map[string]any, s settings.Settings, b settings.Bridge) (m
 	}
 	domain := regexp.QuoteMeta(s.ServerName)
 	return map[string]any{
-		"id":               b.ID,
+		"id":               b.ASID(),
 		"url":              Address(b.ID),
 		"as_token":         b.Secrets.ASToken,
 		"hs_token":         b.Secrets.HSToken,
@@ -188,7 +194,7 @@ func DoublePuppetRegistration(s settings.Settings) map[string]any {
 func Guard(s settings.Settings, b settings.Bridge, cfg map[string]any) (errs, warnings []string) {
 	must := map[string]any{
 		"homeserver.domain":          s.ServerName,
-		"appservice.id":              b.ID,
+		"appservice.id":              b.ASID(),
 		"appservice.as_token":        b.Secrets.ASToken,
 		"appservice.hs_token":        b.Secrets.HSToken,
 		"appservice.port":            Port,
