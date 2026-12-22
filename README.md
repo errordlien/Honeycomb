@@ -193,6 +193,10 @@ Each Honeycomb release is tested with particular versions of Synapse, MAS, Sygna
 
 The page also tells you when a new Honeycomb release is out. It asks GitHub at most every six hours; set `HONEYCOMB_UPDATE_CHECK=off` to stop that.
 
+## Releases
+
+Honeycomb is pre-1.0: versions start at 0.0.1 and are marked as pre-releases. The `VERSION` file names the next release; when a commit on `main` carries a version that has no tag yet, CI publishes `ghcr.io/errordlien/honeycomb:v<version>` and creates the GitHub release and tag. Other `main` builds are published as `latest` and report themselves as `v<version>+<commit>`. The Unraid template follows `latest`; pin a version tag instead if you'd rather update only on releases.
+
 ## Development
 
 ```sh
