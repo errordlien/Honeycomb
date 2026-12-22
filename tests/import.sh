@@ -70,6 +70,9 @@ docker run --rm -v "$OLD/synapse:/data" -e SYNAPSE_SERVER_NAME=$SN -e SYNAPSE_RE
 
 # The bridge: its full example config, wired to the old Synapse.
 docker run --rm -v "$OLD/whatsapp:/data" --entrypoint /usr/bin/mautrix-whatsapp "$WA_IMAGE" -e -c /data/config.yaml >/dev/null
+# The bridge image may write as root; let this script edit and the bridge read.
+own() { sudo chown -R "$(id -u):$(id -g)" "$1" 2>/dev/null || true; chmod -R a+rwX "$1"; }
+own "$OLD/whatsapp"
 python3 - "$OLD" "${HC_SQLITE:-0}" <<'EOF'
 import sys, yaml
 old = sys.argv[1]
@@ -102,6 +105,7 @@ h["redis"] = {"enabled": False}
 yaml.safe_dump(h, open(p, "w"))
 EOF
 docker run --rm -v "$OLD/whatsapp:/data" --entrypoint /usr/bin/mautrix-whatsapp "$WA_IMAGE" -g -c /data/config.yaml -r /data/registration.yaml >/dev/null
+own "$OLD/whatsapp"
 cp "$OLD/whatsapp/registration.yaml" "$OLD/synapse/whatsapp-registration.yaml"
 sudo chown -R 991:991 "$OLD/synapse" 2>/dev/null || chown -R 991:991 "$OLD/synapse" 2>/dev/null || chmod -R a+rwX "$OLD/synapse"
 
