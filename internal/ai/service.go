@@ -124,16 +124,21 @@ func (s *Service) newSession(ctx context.Context, user string) error {
 	return nil
 }
 
-// endSession signs the device out and deletes its keys.
+// endSession signs the device out and deletes its keys. The keys go even if
+// signing out fails, so the server can't read encrypted chats any more.
 func (s *Service) endSession(ctx context.Context, user string) error {
 	s.closeAccount(user)
-	sess, err := s.readSession(user)
-	if err == nil {
-		if err := s.backend.EndAISession(ctx, sess.Token); err != nil {
-			return fmt.Errorf("signing the AI session out: %w", err)
-		}
+	sess, readErr := s.readSession(user)
+	if err := os.RemoveAll(s.userDir(user)); err != nil {
+		return err
 	}
-	return os.RemoveAll(s.userDir(user))
+	if readErr != nil {
+		return nil
+	}
+	if err := s.backend.EndAISession(ctx, sess.Token); err != nil {
+		return fmt.Errorf("the message keys are deleted, but signing out failed. Sign the \"Honeycomb AI access\" device out yourself: %w", err)
+	}
+	return nil
 }
 
 func (s *Service) closeAccount(user string) {

@@ -150,6 +150,44 @@ assert s["synapse"]["running"] and s["synapse"]["memBytes"]>0 and s["synapse"]["
 assert u["diskTotal"]>0, u
 ' || fail "usage figures missing"
 
+# --- AI access ----------------------------------------------------------------
+# aicurl <key> <curl args…>: a request to the public AI address.
+aicurl() { local key=$1; shift; curl -sS -H "Host: ai.honeycomb.test" -H "Authorization: Bearer $key" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' "$@"; }
+aitool() { aicurl "$1" -X POST "$B/mcp" -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$2\",\"arguments\":$3}}"; }
+aistatus() { curl -s -o /dev/null -w '%{http_code}' -H "Host: ai.honeycomb.test" "$@"; }
+
+step "AI access: turning it on"
+api -X POST "$B/api/users" -d '{"username":"dave","password":"dave-password-1"}' | job_wait | tail -1 | grep -q succeeded || fail "creating dave failed"
+DJAR="$DATA.dave-cookies"
+dapi() { curl -sS -b "$DJAR" -c "$DJAR" -H 'Content-Type: application/json' "$@"; }
+dapi -X POST "$B/api/me/login" -d '{"username":"dave","password":"dave-password-1"}' | grep -q '"user"' || fail "dave can't sign in to the portal"
+dapi -X POST "$B/api/me/ai/keys" -d '{"name":"early","canSend":true}' | grep -q "turned off" || fail "key made while AI access is off"
+dapi -X PUT "$B/api/ai" -d '{"enabled":true,"publicUrl":"https://ai.honeycomb.test/"}' | grep -q "sign in first" || fail "a portal user turned AI access on"
+api -X PUT "$B/api/ai" -d '{"enabled":true,"publicUrl":"https://matrix.honeycomb.test/"}' | grep -q "host of its own" || fail "AI access took the Matrix address"
+result=$(api -X PUT "$B/api/ai" -d '{"enabled":true,"publicUrl":"https://ai.honeycomb.test/"}' | job_wait); echo "$result"
+[ "$(echo "$result" | tail -1)" = succeeded ] || fail "turning AI access on failed"
+api "$B/api/proxy/caddy" | grep -q "ai.honeycomb.test" || fail "no AI block in the Caddyfile"
+
+step "AI access: the public address shows nothing of Honeycomb's own"
+for path in / /api/state /api/login /api/me; do
+  [ "$(aistatus "$B$path")" = 404 ] || fail "$path answered on the AI address"
+done
+[ "$(aistatus -X POST "$B/mcp")" = 401 ] || fail "MCP answered without a key"
+curl -fsS -H "Host: ai.honeycomb.test" "$B/.well-known/oauth-authorization-server" | grep -q '"registration_endpoint":"https://ai.honeycomb.test/oauth/register"' || fail "no OAuth metadata"
+
+step "AI access: dave's key reads and answers dave's chats"
+DTOK=$(ulogin "http://127.0.0.1:$SYNAPSE_PORT" dave dave-password-1 | jq_py 'd["access_token"]')
+mx() { curl -sS -H "Authorization: Bearer $DTOK" -H 'Content-Type: application/json' "$@"; }
+ROOM=$(mx -X POST "http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/v3/createRoom" -d '{"name":"Dinner plans"}' | jq_py 'd["room_id"]')
+mx -X PUT "http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/v3/rooms/$ROOM/send/m.room.message/t1" -d '{"msgtype":"m.text","body":"Laksa on Friday?"}' | grep -q event_id || fail "dave can't send"
+KEY=$(dapi -X POST "$B/api/me/ai/keys" -d '{"name":"Claude","canSend":true}' | jq_py 'd["key"]')
+dapi "$B/api/me/ai" | grep -q '"connected":true' || fail "AI access isn't connected"
+dapi "$B/api/me/ai" | grep -q "$KEY" && fail "the key is shown again"
+aitool "$KEY" list_chats '{}' | grep -q "Dinner plans" || fail "chat not listed"
+aitool "$KEY" read_messages "{\"chat_id\":\"$ROOM\"}" | grep -q "Laksa on Friday" || fail "message not read"
+aitool "$KEY" send_message "{\"chat_id\":\"$ROOM\",\"text\":\"Friday works\"}" | grep -q '"isError":true' && fail "sending failed"
+mx "http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/v3/rooms/$ROOM/messages?dir=b&limit=5" | grep -q "Friday works" || fail "the assistant's message didn't arrive"
+
 # --- Bridges ------------------------------------------------------------------
 # Needs dock.mau.dev/mautrix/whatsapp (pulled by Honeycomb, or pre-pulled).
 if [ "${SKIP_BRIDGES:-0}" != 1 ]; then
@@ -293,6 +331,14 @@ policy:
   echo "$result" | grep -q "Rolled back" || fail "no MAS rollback"
   NEW=$(login "http://127.0.0.1:$MAS_PORT" alice-password-1 | token)
   whoami "$NEW" | grep -q '@alice:honeycomb.test' || fail "MAS login broken after rollback"
+
+  step "AI access: keys made before MAS still work, and MAS issues new sessions"
+  aitool "$KEY" list_chats '{}' | grep -q "Dinner plans" || fail "dave's key stopped working after the move"
+  dapi -X POST "$B/api/me/ai/reconnect" -d '{}' | grep -q '"ok":true' || fail "MAS didn't issue a new AI session"
+  dapi "$B/api/me/ai" | grep -q '"connected":true' || fail "AI access isn't connected under MAS"
+  aitool "$KEY" read_messages "{\"chat_id\":\"$ROOM\"}" | grep -q "Laksa on Friday" || fail "message not read under MAS"
+  dapi -X POST "$B/api/me/ai/keys/$(dapi "$B/api/me/ai" | jq_py 'd["keys"][0]["id"]')/delete" -d '{}' | grep -q '"ok":true' || fail "deleting the key failed"
+  aitool "$KEY" list_chats '{}' | grep -q "Dinner plans" && fail "a deleted key still works"
 
   step "Users through MAS"
   result=$(api -X POST "$B/api/users" -d '{"username":"carol","password":"carol-password-1"}' | job_wait); echo "$result"

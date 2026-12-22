@@ -97,9 +97,14 @@ func (m *Manager) AISession(ctx context.Context, userID, deviceID string) (strin
 }
 
 // EndAISession signs an AI session out, which also removes its device. An
-// already dead session counts as done.
+// already dead session counts as done. Once sign-in is in MAS, Synapse no
+// longer has a logout route and MAS answers it.
 func (m *Manager) EndAISession(ctx context.Context, token string) error {
-	err := synapseCall(ctx, http.MethodPost, "/_matrix/client/v3/logout", token, map[string]any{}, nil)
+	base := synapseURL
+	if s := m.settings.Get(); s.Auth.Enabled {
+		base = strings.TrimSuffix(render.MASEndpoint(), "/")
+	}
+	err := matrixCall(ctx, base, http.MethodPost, "/_matrix/client/v3/logout", token, map[string]any{}, nil)
 	var se *synapseError
 	if errors.As(err, &se) && se.Status == http.StatusUnauthorized {
 		return nil

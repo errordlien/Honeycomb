@@ -121,3 +121,31 @@ func TestCallsRoutes(t *testing.T) {
 		t.Error("nginx: token service must strip the prefix and LiveKit needs WebSocket upgrades")
 	}
 }
+
+func TestAIRoutes(t *testing.T) {
+	s := cfg()
+	s.AI = settings.AI{PublicURL: "https://ai.example.com/"}
+	for _, kind := range []string{"caddy", "nginx", "traefik"} {
+		if c, _ := Generate(kind, s); strings.Contains(c.Text, "ai.example.com") {
+			t.Errorf("%s: AI host routed while AI access is off", kind)
+		}
+	}
+	s.AI.Enabled = true
+	// Only AI paths may reach Honeycomb on the public AI host.
+	want := map[string][]string{
+		"caddy":   {"ai.example.com {", "@ai path /mcp* /oauth/* /.well-known/oauth-protected-resource* /.well-known/oauth-authorization-server*", "respond 404"},
+		"nginx":   {"server_name ai.example.com;", `location ~ ^(/mcp|/oauth/|/\.well-known/oauth-protected-resource|/\.well-known/oauth-authorization-server) {`, "return 404;", "proxy_set_header Host ai.example.com;"},
+		"traefik": {"Host(`ai.example.com`) && (PathPrefix(`/mcp`) || PathPrefix(`/oauth/`)"},
+	}
+	for kind, lines := range want {
+		c, err := Generate(kind, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range lines {
+			if !strings.Contains(c.Text, l) {
+				t.Errorf("%s: missing %q in\n%s", kind, l, c.Text)
+			}
+		}
+	}
+}

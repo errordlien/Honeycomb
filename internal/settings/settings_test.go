@@ -113,3 +113,34 @@ func TestCallsValidate(t *testing.T) {
 		t.Error("media port clashing with the LiveKit host port accepted")
 	}
 }
+
+func TestAIValidate(t *testing.T) {
+	base := Settings{ServerName: "example.com", PublicBaseURL: "https://matrix.example.com/"}
+	base.Auth.PublicURL = "https://auth.example.com/"
+	for u, ok := range map[string]bool{
+		"https://ai.example.com/": true, "https://AI.example.com": true,
+		"": false, "http://ai.example.com/": false, "https://ai.example.com:8443/": false, "https://ai.example.com/mcp": false,
+		"https://example.com/": false, "https://Matrix.example.com/": false, "https://auth.example.com/": false,
+	} {
+		s := base
+		s.AI = AI{Enabled: true, PublicURL: u}
+		if errs := s.validateAI(); (len(errs) == 0) != ok {
+			t.Errorf("%q: %v", u, errs)
+		}
+	}
+}
+
+func TestNeedsDoublePuppet(t *testing.T) {
+	var s Settings
+	if s.NeedsDoublePuppet() {
+		t.Error("nothing needs it")
+	}
+	s.AI.Enabled = true
+	if !s.NeedsDoublePuppet() {
+		t.Error("AI access signs in through it before MAS")
+	}
+	s.Auth.Enabled = true
+	if s.NeedsDoublePuppet() {
+		t.Error("MAS issues AI sessions itself")
+	}
+}
