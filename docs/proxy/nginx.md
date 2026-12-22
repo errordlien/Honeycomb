@@ -27,3 +27,4 @@ The `tuparker.com` server block gets two `location =` blocks that return the `.w
 - `client_max_body_size` follows the upload limit in Settings. Raise both together.
 - Certificates: use certbot, acme.sh or Nginx Proxy Manager. If you use Nginx Proxy Manager, add a proxy host for `matrix.tuparker.com` pointing at the Synapse port, and paste the `.well-known` locations into the Advanced tab of the `tuparker.com` host.
 - Test with `nginx -t`, reload with `nginx -s reload`, then run the checks in Honeycomb.
+- With **AI access** on, the config gets a block for its address (such as `ai.tuparker.com`) that sends only `/mcp`, `/oauth/` and two `.well-known` paths to Honeycomb on port 8080. Keep its `proxy_set_header Host` line: Honeycomb needs that name to tell the AI address from its own pages.
