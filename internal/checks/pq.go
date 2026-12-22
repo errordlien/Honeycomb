@@ -53,8 +53,8 @@ func httpsAddrs(s settings.Settings) []string {
 	return out
 }
 
-// pqCheck connects to each address offering what Nectar and current browsers
-// offer, and reports whether the server picked a post-quantum key exchange.
+// pqCheck connects to each address offering post-quantum first, as browsers
+// do, and reports whether the server picked a post-quantum key exchange.
 // Without one everything still works, so it warns rather than fails.
 func pqCheck(ctx context.Context, addrs []string, kind string, roots *x509.CertPool) Result {
 	r := Result{Name: "Post-quantum connections"}
