@@ -42,6 +42,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/auth/login", s.masLogin)
 	mux.HandleFunc("GET /api/auth/callback", s.masCallback)
 
+	// The user portal: people signed in with their own Matrix account.
+	mux.HandleFunc("POST /api/me/login", s.portalLogin)
+	mux.Handle("GET /api/me", s.userAuthed(s.myAccount))
+	mux.Handle("POST /api/me/devices/{device}/remove", s.userAuthed(s.removeMyDevice))
+	mux.Handle("GET /api/me/bridges/{id}/provision/{path...}", s.userAuthed(s.myProvision))
+	mux.Handle("POST /api/me/bridges/{id}/provision/{path...}", s.userAuthed(s.myProvision))
+
 	mux.Handle("GET /api/settings", s.authed(s.getSettings))
 	mux.Handle("PUT /api/settings", s.authed(s.putSettings))
 	mux.Handle("POST /api/install", s.authed(s.install))
@@ -173,6 +180,8 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		"authenticated": s.Auth.Authenticated(r),
 		"setupComplete": st.SetupComplete,
 		"masLogin":      masLoginReady(st),
+		"user":          s.Auth.User(r),
+		"portalMas":     portalMASReady(st),
 	}
 	if s.Auth.Authenticated(r) {
 		if j, ok := s.Jobs.Active(); ok {
@@ -230,6 +239,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	s.Auth.ClearSession(w)
+	s.Auth.ClearUserSession(w)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

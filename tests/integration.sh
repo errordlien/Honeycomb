@@ -114,6 +114,20 @@ result=$(api -X POST "$B/api/users/%40bob%3Ahoneycomb.test/change" -d '{"action"
 [ "$(echo "$result" | tail -1)" = succeeded ] || fail "password change failed"
 ulogin "http://127.0.0.1:$SYNAPSE_PORT" bob bob-password-2 | grep -q access_token || fail "new password doesn't work"
 ulogin "http://127.0.0.1:$SYNAPSE_PORT" bob bob-password-1 | grep -q access_token && fail "old password still works"
+step "User portal: bob signs in with his Matrix password and sees only his own page"
+UJAR="$DATA.bob-cookies"
+uapi() { curl -sS -b "$UJAR" -c "$UJAR" -H 'Content-Type: application/json' "$@"; }
+uapi -X POST "$B/api/me/login" -d '{"username":"bob","password":"wrong-password"}' | grep -q "wrong username or password" || fail "wrong portal password accepted"
+uapi -X POST "$B/api/me/login" -d '{"username":"bob","password":"bob-password-2"}' | grep -q '"user":"@bob:honeycomb.test"' || fail "portal sign-in failed"
+uapi "$B/api/state" | grep -q '"user":"@bob:honeycomb.test"' || fail "portal session not recognised"
+uapi "$B/api/state" | grep -q '"authenticated":true' && fail "portal user got the admin side"
+uapi "$B/api/users" | grep -q "sign in first" || fail "portal user reached the admin API"
+ME=$(uapi "$B/api/me"); echo "$ME" | head -c 300; echo
+echo "$ME" | grep -q '"userId":"@bob:honeycomb.test"' || fail "portal page missing"
+echo "$ME" | grep -q 'Honeycomb sign-in check' && fail "the password check left a device behind"
+uapi -X POST "$B/api/logout" -d '{}' >/dev/null
+uapi "$B/api/me" | grep -q "sign in first" || fail "portal sign-out didn't work"
+
 USERS=$(api "$B/api/users"); echo "$USERS" | head -c 400; echo
 echo "$USERS" | grep -q '"@bob:honeycomb.test"' || fail "bob not listed"
 echo "$USERS" | grep -q 'honeycomb-service' && fail "service account listed"
@@ -154,6 +168,13 @@ assert b["prefix"]=="whatsapp_" and b["botUser"]=="@whatsappbot:honeycomb.test",
   step "Login flows come back through Honeycomb's login proxy"
   api "$B/api/bridges/whatsapp/provision/v3/login/flows" | grep -q '"flows"' || fail "no login flows"
   api "$B/api/bridges/whatsapp/provision/v3/whoami" | grep -q '"login_flows"' || fail "whoami failed"
+  step "A portal user logs in to the bridge as themselves"
+  api -X POST "$B/api/users" -d '{"username":"erin","password":"erin-password-1"}' | job_wait | tail -1 | grep -q succeeded || fail "creating erin failed"
+  EJAR="$DATA.erin-cookies"
+  curl -sS -b "$EJAR" -c "$EJAR" -H 'Content-Type: application/json' -X POST "$B/api/me/login" -d '{"username":"erin","password":"erin-password-1"}' | grep -q '"user"' || fail "erin can't sign in to the portal"
+  curl -sS -b "$EJAR" "$B/api/me" | grep -q '"id":"whatsapp"' || fail "bridge missing from erin's page"
+  curl -sS -b "$EJAR" "$B/api/me/bridges/whatsapp/provision/v3/whoami" | grep -q '"login_flows"' || fail "erin's whoami failed"
+  curl -sS -b "$EJAR" "$B/api/bridges/whatsapp/provision/v3/whoami" | grep -q "sign in first" || fail "portal user reached the admin login proxy"
   api "$B/api/bridges/whatsapp/provision/v1/bridge" | grep -q 'not a login route' || fail "proxy forwarded a non-login route"
 
   step "The bot avatar is uploaded locally, not fetched from maunium.net"

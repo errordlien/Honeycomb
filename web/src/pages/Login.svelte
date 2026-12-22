@@ -1,9 +1,13 @@
 <script lang="ts">
   import { post } from '../lib/api';
-  let { onchange, masLogin = false }: { onchange: () => void; masLogin?: boolean } = $props();
+  let { onchange, masLogin = false, portalMas = false }: { onchange: () => void; masLogin?: boolean; portalMas?: boolean } = $props();
   let password = $state('');
   let error = $state('');
   let busy = $state(false);
+
+  let username = $state('');
+  let userPassword = $state('');
+  let userError = $state('');
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
@@ -18,24 +22,56 @@
       busy = false;
     }
   }
+
+  async function submitUser(e: SubmitEvent) {
+    e.preventDefault();
+    busy = true;
+    userError = '';
+    try {
+      await post('/api/me/login', { username, password: userPassword });
+      location.hash = '#me';
+      onchange();
+    } catch (err) {
+      userError = (err as Error).message;
+    } finally {
+      busy = false;
+    }
+  }
 </script>
 
-<form class="card narrow" onsubmit={submit}>
-  <h1>Sign in</h1>
-  {#if masLogin}
-    <a class="button primary wide" href="/api/auth/login">Sign in with your Matrix account</a>
-    <p class="muted or">or use the admin password</p>
+<div class="narrow">
+  {#if portalMas}
+    <div class="card">
+      <h1>Sign in</h1>
+      <a class="button primary wide" href="/api/auth/login">Sign in with your Matrix account</a>
+      <p class="muted small">
+        {masLogin ? 'The admin gets the admin side; everyone else gets their own page to connect bridges.' : 'Connect your bridges and see your devices.'}
+      </p>
+    </div>
+  {:else}
+    <form class="card" onsubmit={submitUser}>
+      <h1>Sign in</h1>
+      <p class="muted small">With your Matrix account, to connect your bridges and see your devices.</p>
+      <label><span>Username</span><input type="text" bind:value={username} autocomplete="username" spellcheck="false" required /></label>
+      <label><span>Password</span><input type="password" bind:value={userPassword} autocomplete="current-password" required /></label>
+      {#if userError}<p class="error">{userError}</p>{/if}
+      <button class="primary" disabled={busy}>Sign in</button>
+    </form>
   {/if}
-  <label>
-    <span>Admin password</span>
-    <input type="password" bind:value={password} autocomplete="current-password" required />
-  </label>
-  {#if error}<p class="error">{error}</p>{/if}
-  <button class={masLogin ? '' : 'primary'} disabled={busy}>Sign in</button>
-</form>
+
+  <form class="card" onsubmit={submit}>
+    <h2>Admin</h2>
+    <label>
+      <span>Admin password</span>
+      <input type="password" bind:value={password} autocomplete="current-password" required />
+    </label>
+    {#if error}<p class="error">{error}</p>{/if}
+    <button disabled={busy}>Sign in as admin</button>
+  </form>
+</div>
 
 <style>
-  .wide { display: block; text-align: center; }
-  .or { text-align: center; margin: 14px 0; font-size: 13px; }
+  .wide { display: block; text-align: center; margin-bottom: 10px; }
+  .small { font-size: 13px; }
   .narrow { max-width: 420px; margin: 40px auto; }
 </style>

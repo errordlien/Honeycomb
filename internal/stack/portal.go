@@ -1,0 +1,166 @@
+package stack
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+
+	"github.com/errordlien/honeycomb/internal/bridges"
+	"github.com/errordlien/honeycomb/internal/settings"
+)
+
+// The user portal: people sign in with their own Matrix account (through
+// MAS, or with their Matrix password before MAS) and see their storage,
+// devices and bridged accounts, and log in to bridges as themselves.
+
+// CheckMatrixPassword signs in to Synapse with a password to prove who
+// someone is, then signs that session straight out again. It returns the
+// full Matrix ID. Only used before sign-in moves to MAS.
+func (m *Manager) CheckMatrixPassword(ctx context.Context, username, password string) (string, error) {
+	s := m.settings.Get()
+	if s.Auth.Enabled {
+		return "", errors.New("sign in with your Matrix account through MAS")
+	}
+	name := strings.TrimPrefix(strings.TrimSpace(username), "@")
+	name = strings.TrimSuffix(name, ":"+s.ServerName)
+	if name == "" || password == "" || name == settings.ServiceLocalpart {
+		return "", errors.New("wrong username or password")
+	}
+	var out struct {
+		UserID      string `json:"user_id"`
+		AccessToken string `json:"access_token"`
+	}
+	err := synapseCall(ctx, http.MethodPost, "/_matrix/client/v3/login", "", map[string]any{
+		"type":                        "m.login.password",
+		"identifier":                  map[string]any{"type": "m.id.user", "user": name},
+		"password":                    password,
+		"initial_device_display_name": "Honeycomb sign-in check",
+	}, &out)
+	if err != nil {
+		var se *synapseError
+		if errors.As(err, &se) && (se.Errcode == "M_FORBIDDEN" || se.Errcode == "M_USER_DEACTIVATED" || se.Errcode == "M_INVALID_USERNAME") {
+			return "", errors.New("wrong username or password")
+		}
+		return "", err
+	}
+	// The check shouldn't leave a device behind.
+	_ = synapseCall(context.WithoutCancel(ctx), http.MethodPost, "/_matrix/client/v3/logout", out.AccessToken, map[string]any{}, nil)
+	if !strings.HasSuffix(out.UserID, ":"+s.ServerName) {
+		return "", errors.New("that account isn't on this server")
+	}
+	return out.UserID, nil
+}
+
+// MyBridge is one bridge on the portal.
+type MyBridge struct {
+	ID        string   `json:"id"`
+	Title     string   `json:"title"`
+	LoginHint string   `json:"loginHint"`
+	Logins    []string `json:"logins"`
+}
+
+// Device is one signed-in app or browser.
+type Device struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	LastSeen int64  `json:"lastSeen"`
+	LastIP   string `json:"lastIp"`
+}
+
+// MyAccount is everything the portal shows its user.
+type MyAccount struct {
+	UserID      string     `json:"userId"`
+	DisplayName string     `json:"displayName"`
+	MediaBytes  int64      `json:"mediaBytes"`
+	MediaCount  int64      `json:"mediaCount"`
+	Bridges     []MyBridge `json:"bridges"`
+	Devices     []Device   `json:"devices"`
+	// AccountURL is MAS's own account page (password, sessions), when
+	// sign-in is in MAS.
+	AccountURL string `json:"accountUrl,omitempty"`
+	// CanRemoveDevices is false with MAS, where sessions are ended in MAS.
+	CanRemoveDevices bool   `json:"canRemoveDevices"`
+	Note             string `json:"note,omitempty"`
+}
+
+// Account gathers a user's portal page.
+func (m *Manager) Account(ctx context.Context, userID string) (MyAccount, error) {
+	s := m.settings.Get()
+	acc := MyAccount{UserID: userID, Bridges: []MyBridge{}, Devices: []Device{}, CanRemoveDevices: !s.Auth.Enabled}
+	if s.Auth.Enabled {
+		acc.AccountURL = strings.TrimSuffix(s.Auth.PublicURL, "/") + "/account/"
+	}
+	tok, err := m.adminToken(ctx)
+	if err != nil {
+		return acc, err
+	}
+	var u struct {
+		DisplayName string `json:"displayname"`
+		Deactivated bool   `json:"deactivated"`
+	}
+	if err := synapseCall(ctx, http.MethodGet, "/_synapse/admin/v2/users/"+url.PathEscape(userID), tok, nil, &u); err != nil {
+		var se *synapseError
+		if errors.As(err, &se) && se.Status == http.StatusNotFound {
+			return acc, fmt.Errorf("there's no account called %s on this server yet. Create it on the Users page", userID)
+		}
+		return acc, err
+	}
+	if u.Deactivated {
+		return acc, errors.New("this account is deactivated")
+	}
+	acc.DisplayName = u.DisplayName
+	if media, err := m.mediaByUser(ctx, tok); err == nil {
+		acc.MediaBytes, acc.MediaCount = media[userID].bytes, media[userID].count
+	}
+	var devs struct {
+		Devices []struct {
+			DeviceID    string `json:"device_id"`
+			DisplayName string `json:"display_name"`
+			LastSeenTS  int64  `json:"last_seen_ts"`
+			LastSeenIP  string `json:"last_seen_ip"`
+		} `json:"devices"`
+	}
+	if err := synapseCall(ctx, http.MethodGet, "/_synapse/admin/v2/users/"+url.PathEscape(userID)+"/devices", tok, nil, &devs); err == nil {
+		for _, d := range devs.Devices {
+			acc.Devices = append(acc.Devices, Device{ID: d.DeviceID, Name: d.DisplayName, LastSeen: d.LastSeenTS, LastIP: d.LastSeenIP})
+		}
+		sort.Slice(acc.Devices, func(i, j int) bool { return acc.Devices[i].LastSeen > acc.Devices[j].LastSeen })
+	}
+	logins, err := m.bridgeLogins(ctx, s)
+	if err != nil {
+		acc.Note = "Couldn't read your bridged accounts: " + err.Error()
+	}
+	for _, b := range s.EnabledBridges() {
+		mb := MyBridge{ID: b.ID, Title: bridgeTitle(b), Logins: []string{}}
+		if t, ok := bridges.Lookup(b.Type); ok {
+			mb.LoginHint = t.LoginHint
+		}
+		for _, l := range logins[userID] {
+			if l.bridge == b.ID {
+				name := l.remote
+				if name == "" {
+					name = "Connected"
+				}
+				mb.Logins = append(mb.Logins, name)
+			}
+		}
+		acc.Bridges = append(acc.Bridges, mb)
+	}
+	return acc, nil
+}
+
+// RemoveDevice signs one of the user's devices out (before MAS only).
+func (m *Manager) RemoveDevice(ctx context.Context, userID, deviceID string) error {
+	if m.settings.Get().Auth.Enabled {
+		return errors.New("sign devices out on your account page in MAS")
+	}
+	tok, err := m.adminToken(ctx)
+	if err != nil {
+		return err
+	}
+	return synapseCall(ctx, http.MethodDelete, "/_synapse/admin/v2/users/"+url.PathEscape(userID)+"/devices/"+url.PathEscape(deviceID), tok, nil, nil)
+}

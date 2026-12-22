@@ -13,6 +13,7 @@
   import Calls from './pages/Calls.svelte';
   import Users from './pages/Users.svelte';
   import Usage from './pages/Usage.svelte';
+  import Portal from './pages/Portal.svelte';
 
   let info = $state<State | null>(null);
   let loadError = $state('');
@@ -32,6 +33,7 @@
     { id: 'settings', label: 'Settings' },
     { id: 'proxy', label: 'Proxy & checks' },
     { id: 'advanced', label: 'Advanced' },
+    { id: 'me', label: 'My account' },
   ];
 
   async function refresh() {
@@ -62,14 +64,16 @@
       <img src="/honeycomb.svg" alt="" width="32" height="32" />
       <span>Honeycomb</span>
     </a>
-    {#if info?.authenticated && info.setupComplete}
+    {#if !info?.authenticated && info?.user}
+      <nav><a href="#me" class="active">My account</a></nav>
+    {:else if info?.authenticated && info.setupComplete}
       <nav>
         {#each nav as item}
           <a href={'#' + item.id} class={{ active: page === item.id }}>{item.label}</a>
         {/each}
       </nav>
     {/if}
-    {#if info?.authenticated}
+    {#if info?.authenticated || info?.user}
       <button onclick={logout}>Sign out</button>
     {/if}
   </header>
@@ -81,8 +85,12 @@
       <p class="muted">Loading…</p>
     {:else if !info.hasAdmin || (info.authenticated && !info.setupComplete)}
       <Setup {info} onchange={refresh} />
+    {:else if !info.authenticated && info.user}
+      <Portal />
     {:else if !info.authenticated}
-      <Login onchange={refresh} masLogin={info.masLogin} />
+      <Login onchange={refresh} masLogin={info.masLogin} portalMas={info.portalMas} />
+    {:else if page === 'me'}
+      <Portal admin />
     {:else if page === 'bridges'}
       <Bridges />
     {:else if page === 'signin'}
