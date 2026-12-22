@@ -220,7 +220,8 @@ func (m *Manager) EnableCalls(ctx context.Context, enabled bool, log func(string
 	return nil
 }
 
-// ApplyCalls saves the Calls page, restarting what changed.
+// ApplyCalls saves the Calls page and any images next has, restarting what
+// changed.
 func (m *Manager) ApplyCalls(ctx context.Context, next settings.Calls, log func(string, ...any)) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -230,6 +231,12 @@ func (m *Manager) ApplyCalls(ctx context.Context, next settings.Calls, log func(
 	c.PublicURL, c.HostPort, c.AuthHostPort = next.PublicURL, next.HostPort, next.AuthHostPort
 	c.TCPPort, c.UDPPort, c.NodeIP, c.RemotePublish = next.TCPPort, next.UDPPort, strings.TrimSpace(next.NodeIP), next.RemotePublish
 	c.LocalProxyIP = strings.TrimSpace(next.LocalProxyIP)
+	if next.LiveKitImage != "" {
+		c.LiveKitImage = next.LiveKitImage
+	}
+	if next.AuthImage != "" {
+		c.AuthImage = next.AuthImage
+	}
 	if err := s.Validate(); err != nil {
 		return err
 	}
@@ -246,7 +253,18 @@ func (m *Manager) ApplyCalls(ctx context.Context, next settings.Calls, log func(
 		return err
 	}
 	if err := m.startCallsAuth(ctx, s, log); err != nil {
-		return err
+		log("lk-jwt-service didn't start; going back to the previous settings")
+		back, _, berr := m.Effective(LiveKitService, prev)
+		if berr == nil {
+			berr = m.apply(ctx, LiveKitService, prev, &s, back, "Calls settings rolled back", log)
+		}
+		if berr == nil {
+			berr = m.startCallsAuth(ctx, prev, log)
+		}
+		if berr != nil {
+			return fmt.Errorf("%w; going back also failed: %v", err, berr)
+		}
+		return fmt.Errorf("rolled back: %w", err)
 	}
 	syn, _, err := m.Effective("synapse", s)
 	if err != nil {
