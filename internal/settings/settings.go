@@ -16,24 +16,29 @@ import (
 	"sync"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/errordlien/honeycomb/internal/images"
 )
 
 // Pinned upstream images. Honeycomb only moves these after testing.
-const (
-	DefaultSynapseImage  = "matrixdotorg/synapse:v1.167.1"
-	DefaultPostgresImage = "postgres:17-alpine"
-	DefaultMASImage      = "ghcr.io/element-hq/matrix-authentication-service:1.31.1"
-	DefaultMASHostPort   = 8090
-	DefaultSygnalImage   = "matrixdotorg/sygnal:v0.17.0"
-	DefaultSygnalPort    = 5005
+var (
+	DefaultSynapseImage  = images.Get("synapse")
+	DefaultPostgresImage = images.Get("postgres")
+	DefaultMASImage      = images.Get("mas")
+	DefaultSygnalImage   = images.Get("sygnal")
 	// Calls: LiveKit (the media server) and lk-jwt-service, which hands
 	// out LiveKit tokens for Synapse.
-	DefaultLiveKitImage   = "livekit/livekit-server:v1.14.1"
-	DefaultCallsAuthImage = "ghcr.io/element-hq/lk-jwt-service:0.11.0"
-	DefaultCallsHostPort  = 7880
-	DefaultCallsAuthPort  = 8092
-	DefaultCallsTCPPort   = 7881
-	DefaultCallsUDPPort   = 7882
+	DefaultLiveKitImage   = images.Get("livekit")
+	DefaultCallsAuthImage = images.Get("lk-jwt")
+)
+
+const (
+	DefaultMASHostPort   = 8090
+	DefaultSygnalPort    = 5005
+	DefaultCallsHostPort = 7880
+	DefaultCallsAuthPort = 8092
+	DefaultCallsTCPPort  = 7881
+	DefaultCallsUDPPort  = 7882
 	// NectarPushAppID is the app ID Nectar registers its pusher with.
 	NectarPushAppID = "app.nectar.android.fcm"
 )
@@ -87,7 +92,8 @@ type Bridge struct {
 	ID      string `yaml:"id" json:"id"`
 	Type    string `yaml:"type" json:"type"`
 	Enabled bool   `yaml:"enabled" json:"enabled"`
-	// Image overrides the catalogue's pinned image (advanced).
+	// Image is the image the bridge runs. It only moves to the catalogue's
+	// version through the Updates page, which backs up first.
 	Image string `yaml:"image,omitempty" json:"image,omitempty"`
 	// BotAvatar is the mxc:// URI of the bot avatar Honeycomb uploaded.
 	BotAvatar string `yaml:"bot_avatar,omitempty" json:"-"`

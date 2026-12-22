@@ -814,8 +814,9 @@ func (m *Manager) Import(ctx context.Context, src ImportSource, opts ImportOptio
 		if b.PickleKey != "" {
 			sec.PickleKey = b.PickleKey
 		}
+		bt, _ := bridges.Lookup(b.Type)
 		nb := settings.Bridge{
-			ID: ib.ID, Type: b.Type, Enabled: true, Secrets: sec,
+			ID: ib.ID, Type: b.Type, Enabled: true, Image: bt.Image, Secrets: sec,
 			UsernameTemplate: b.UsernameTemplate, BotUsername: b.BotUsername,
 		}
 		// An avatar uploaded to this server stays; one fetched from

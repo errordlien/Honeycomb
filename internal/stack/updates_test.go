@@ -13,6 +13,8 @@ func TestImageState(t *testing.T) {
 		{"matrixdotorg/synapse:v1.170.0", "matrixdotorg/synapse:v1.167.1", "custom"},
 		{"matrixdotorg/synapse:latest", "matrixdotorg/synapse:v1.167.1", "custom"},
 		{"me/synapse:v1.1.0", "matrixdotorg/synapse:v1.167.1", "custom"},
+		{"dock.mau.dev/mautrix/meta:ig-v26.11", "dock.mau.dev/mautrix/meta:ig-v26.12", "available"},
+		{"dock.mau.dev/mautrix/meta:v26.11", "dock.mau.dev/mautrix/meta:ig-v26.12", "custom"},
 		{"registry:5000/lk-jwt-service:0.10.2", "registry:5000/lk-jwt-service:0.11.0", "available"},
 		{"registry:5000/lk-jwt-service", "registry:5000/lk-jwt-service:0.11.0", "custom"},
 	} {

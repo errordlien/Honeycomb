@@ -1,0 +1,99 @@
+name: Merge tested updates
+
+# Merges Dependabot's pull requests once CI has passed on them, then has CI
+# publish the new image. Anything it leaves for a person gets a comment saying why.
+# See docs/ARCHITECTURE.md, "New versions of what Honeycomb runs".
+#
+# This runs main's copy of the file with a token that can write, so it never
+# checks out or runs anything from the pull request.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write  # start ci.yml on main
+
+concurrency:
+  group: merge-updates
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            // Numbered by date, so a new "major" is only a new year or month.
+            const DATED = [/(^|\/)mautrix\//];
+            const PUBLISH = 'ci.yml';
+
+            const { owner, repo } = context.repo;
+            const run = context.payload.workflow_run;
+            const BOT = 'dependabot[bot]';
+
+            const { data: prs } = await github.rest.pulls.list({
+              owner, repo, state: 'open', base: 'main', head: `${owner}:${run.head_branch}`,
+            });
+            const pr = prs.find((p) => p.head.sha === run.head_sha && p.user.login === BOT);
+            if (!pr) return core.info('No open Dependabot pull request at this commit (a newer one gets its own run).');
+
+            const commits = await github.paginate(github.rest.pulls.listCommits, { owner, repo, pull_number: pr.number, per_page: 100 });
+            // Someone has worked on it: it's theirs to merge.
+            if (!commits.every((c) => c.author?.login === BOT && c.commit.verification?.verified)) {
+              return core.info(`#${pr.number} has commits that aren't Dependabot's, so it's left alone.`);
+            }
+
+            // One comment per pull request, kept up to date.
+            const MARK = '<!-- merge-updates -->';
+            const say = async (text) => {
+              core.notice(`#${pr.number}: ${text}`);
+              const body = `${MARK}\n${text}`;
+              const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: pr.number, per_page: 100 });
+              const mine = comments.find((c) => c.user.login === 'github-actions[bot]' && c.body.startsWith(MARK));
+              if (mine) await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
+              else await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body });
+            };
+
+            if (run.conclusion !== 'success') {
+              if (run.conclusion === 'cancelled') return;
+              return say(`Not merged: [the tests didn't pass](${run.html_url}). The version we have now stays until this is fixed or a newer one passes.`);
+            }
+
+            // Dependabot lists what it changed at the end of its commit message.
+            const updates = commits.flatMap((c) => c.commit.message.split(/^- dependency-name: /m).slice(1).map((entry) => ({
+              name: entry.split('\n')[0].trim().replace(/^["']|["']$/g, ''),
+              type: /^ +update-type: +["']?version-update:semver-(\w+)/m.exec(entry)?.[1],
+            })));
+            const risky = updates.filter((u) => u.type !== 'minor' && u.type !== 'patch' && !DATED.some((d) => d.test(u.name)));
+            if (!updates.length || risky.length) {
+              const what = risky.map((u) => `\`${u.name}\``).join(', ') || 'this update';
+              return say(`The tests pass, but this isn't merged by itself: ${what} is a new major version, or doesn't say what kind of update it is. Read its release notes, then merge.`);
+            }
+
+            // GitHub doesn't let this token change workflows.
+            const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: pr.number, per_page: 100 });
+            if (files.some((f) => f.filename.startsWith('.github/workflows/'))) {
+              return say("The tests pass. It changes GitHub workflows, which GitHub doesn't let a workflow merge, so it needs a person to merge it.");
+            }
+
+            try {
+              // Only the commit that was tested.
+              await github.rest.pulls.merge({ owner, repo, pull_number: pr.number, sha: run.head_sha, merge_method: 'merge' });
+            } catch (e) {
+              // 405 and 409: it conflicts with main or has moved on. Dependabot
+              // rebases it, and that starts a new test run.
+              if (e.status === 405 || e.status === 409) return core.warning(`#${pr.number} can't be merged right now: ${e.message}`);
+              throw e;
+            }
+            core.notice(`Merged #${pr.number}: ${pr.title}`);
+            // A merge made with this token doesn't start other workflows.
+            await github.rest.actions.createWorkflowDispatch({ owner, repo, workflow_id: PUBLISH, ref: 'main' });

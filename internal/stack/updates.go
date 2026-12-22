@@ -57,7 +57,6 @@ var imageSlots = []imageSlot{
 }
 
 // Updates compares each service's image with the one this release pins.
-// Bridges without their own image follow the catalogue by themselves.
 func Updates(s settings.Settings) []ImageUpdate {
 	var out []ImageUpdate
 	for _, sl := range imageSlots {
@@ -109,8 +108,14 @@ func tag(ref string) string {
 
 // compareTags compares version tags like v1.167.1 or 0.11.0 number by
 // number. Tags that aren't versions compare as equal, so they're never
-// offered as updates.
+// offered as updates. So do different kinds of image, like meta's v26.12
+// (Messenger) and ig-v26.12 (Instagram).
 func compareTags(a, b string) int {
+	a, igA := strings.CutPrefix(a, "ig-")
+	b, igB := strings.CutPrefix(b, "ig-")
+	if igA != igB {
+		return 0
+	}
 	pa, okA := versionParts(a)
 	pb, okB := versionParts(b)
 	if !okA || !okB {
@@ -223,9 +228,8 @@ func (m *Manager) Update(ctx context.Context, services []string, log func(string
 	return nil
 }
 
-// updateBridgeImage drops a bridge's own pinned image, so it follows the
-// catalogue again, and restarts it; it goes back to the old image if the
-// bridge doesn't come up.
+// updateBridgeImage moves a bridge to the catalogue's image and restarts it;
+// it goes back to the old image if the bridge doesn't come up.
 func (m *Manager) updateBridgeImage(ctx context.Context, id string, log func(string, ...any)) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -233,7 +237,9 @@ func (m *Manager) updateBridgeImage(ctx context.Context, id string, log func(str
 	next := cloneBridges(prev)
 	for i := range next.Bridges {
 		if next.Bridges[i].ID == id {
-			next.Bridges[i].Image = ""
+			if t, ok := bridges.Lookup(next.Bridges[i].Type); ok {
+				next.Bridges[i].Image = t.Image
+			}
 		}
 	}
 	b, t, err := bridgeOf(BridgeService(id), next)

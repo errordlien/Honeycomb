@@ -14,9 +14,10 @@ IMAGE=${1:-honeycomb:test}
 PORT=${HC_PORT:-18080}
 SYNAPSE_PORT=${HC_SYNAPSE_PORT:-18008}
 OLD_PORT=${HC_OLD_PORT:-18009}
-SYNAPSE_IMAGE=matrixdotorg/synapse:v1.167.1
-PG_IMAGE=postgres:17-alpine
-WA_IMAGE=dock.mau.dev/mautrix/whatsapp:v26.12
+. "$(dirname "${BASH_SOURCE[0]}")/images.sh"
+SYNAPSE_IMAGE=$(image synapse)
+PG_IMAGE=$(image postgres)
+WA_IMAGE=$(image bridge-whatsapp)
 DATA=$(mktemp -d "${RUNNER_TEMP:-/tmp}/honeycomb-import.XXXXXX")
 OLD=$(mktemp -d "${RUNNER_TEMP:-/tmp}/old-server.XXXXXX")
 NET=honeycomb-it
