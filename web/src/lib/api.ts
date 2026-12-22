@@ -396,3 +396,45 @@ export interface ImportOptions {
   gid: number;
   proxy: string;
 }
+
+export interface BackupSettings {
+  folder: string;
+  schedule: 'off' | 'daily' | 'weekly';
+  hour: number;
+  keep: number;
+  media: boolean;
+  lastRun?: string;
+  lastError?: string;
+}
+
+export interface BackupInfo {
+  name: string;
+  time: string;
+  version: string;
+  serverName: string;
+  databases: string[] | null;
+  media: boolean;
+  bytes: number;
+  reason: string;
+}
+
+export interface BackupsInfo {
+  settings: BackupSettings;
+  folder: string;
+  backups: BackupInfo[] | null;
+  error: string;
+}
+
+export interface ImageUpdate {
+  service: string;
+  title: string;
+  current: string;
+  latest: string;
+  state: 'current' | 'available' | 'custom';
+  enabled: boolean;
+}
+
+export interface UpdatesInfo {
+  services: ImageUpdate[];
+  honeycomb: { current: string; latest?: string; url?: string; notes?: string; newer?: boolean; note?: string };
+}

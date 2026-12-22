@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>Honeycomb</Name>
+  <Repository>ghcr.io/errordlien/honeycomb:latest</Repository>
+  <Registry>https://github.com/errordlien/Honeycomb/pkgs/container/honeycomb</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/errordlien/Honeycomb/issues</Support>
+  <Project>https://github.com/errordlien/Honeycomb</Project>
+  <Overview>A Matrix server you run and configure from a web page: Synapse, PostgreSQL, the mautrix bridges (WhatsApp, Signal, Messenger, Instagram, LinkedIn, Google Messages), sign-in through Matrix Authentication Service, push for Nectar, calls with LiveKit, daily backups and one-click updates.[br][br]Honeycomb starts its services as their own containers next to it, so it needs the Docker socket. They show up in the Docker tab as honeycomb-synapse, honeycomb-postgres and so on; manage them from Honeycomb's page rather than editing them here.[br][br]After the first start, open the Web UI and enter the setup token from this container's log.</Overview>
+  <Category>Network:Messenger Productivity: Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8080]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/errordlien/Honeycomb/main/deploy/unraid/honeycomb.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/errordlien/Honeycomb/main/deploy/unraid/honeycomb.png</Icon>
+  <ExtraParams>--restart=unless-stopped</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <Requires>A reverse proxy (Nginx Proxy Manager, SWAG, Caddy or Traefik) with HTTPS for your Matrix address. Honeycomb's Proxy page writes the config for it.</Requires>
+  <Config Name="Web UI port" Target="8080" Default="8080" Mode="tcp" Description="Honeycomb's admin page and everyone's own page. Put it behind your reverse proxy, or keep it on the LAN." Type="Port" Display="always" Required="true" Mask="false">8080</Config>
+  <Config Name="Data folder" Target="/data" Default="/mnt/user/appdata/honeycomb" Mode="rw" Description="Everything Honeycomb and its services keep: settings, the database, uploads, bridge data. Keep it on the cache pool or another fast disk." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/honeycomb</Config>
+  <Config Name="Docker socket" Target="/var/run/docker.sock" Default="/var/run/docker.sock" Mode="rw" Description="Honeycomb starts Synapse, PostgreSQL and the bridges through Unraid's Docker. To go through a socket proxy instead, remove this and set Docker host." Type="Path" Display="advanced" Required="false" Mask="false">/var/run/docker.sock</Config>
+  <Config Name="Time zone" Target="TZ" Default="Australia/Brisbane" Mode="" Description="Scheduled backups run at this time zone's hour." Type="Variable" Display="always" Required="false" Mask="false">Australia/Brisbane</Config>
+  <Config Name="Docker host" Target="DOCKER_HOST" Default="" Mode="" Description="Optional: tcp://socket-proxy:2375 to use a Docker socket proxy instead of the socket." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Host data folder" Target="HONEYCOMB_HOST_DATA_DIR" Default="" Mode="" Description="Optional: Honeycomb finds the data folder's path on the server by itself. Set it only if the log says it couldn't." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Check for new releases" Target="HONEYCOMB_UPDATE_CHECK" Default="on|off" Mode="" Description="Whether the Updates page asks GitHub about new Honeycomb releases." Type="Variable" Display="advanced" Required="false" Mask="false">on</Config>
+</Container>

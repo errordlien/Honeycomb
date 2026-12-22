@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	_ "time/tzdata" // scheduled backups use the TZ variable's local time
 
 	"github.com/errordlien/honeycomb/internal/api"
 	"github.com/errordlien/honeycomb/internal/auth"
@@ -39,10 +40,6 @@ func run() error {
 	dataDir := env("HONEYCOMB_DATA_DIR", "/data")
 	hostDir := os.Getenv("HONEYCOMB_HOST_DATA_DIR")
 	listen := env("HONEYCOMB_LISTEN", ":8080")
-	if hostDir == "" {
-		return errors.New("HONEYCOMB_HOST_DATA_DIR must be set to the host path mounted at " + dataDir +
-			" (for example /mnt/user/appdata/honeycomb), because Honeycomb's services are started by the host's Docker")
-	}
 	if err := os.MkdirAll(dataDir, 0o750); err != nil {
 		return err
 	}
@@ -55,7 +52,18 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if hostDir == "" {
+		// Ask Docker which host folder is mounted at the data folder, so
+		// the Unraid template needs the path only once.
+		hostDir = findHostDir(dc, dataDir)
+	}
+	if hostDir == "" {
+		return errors.New("HONEYCOMB_HOST_DATA_DIR must be set to the host path mounted at " + dataDir +
+			" (for example /mnt/user/appdata/honeycomb), because Honeycomb's services are started by the host's Docker")
+	}
 	mgr := stack.New(dc, store, stack.Paths{Local: dataDir, Host: hostDir})
+	stack.Version = api.Version
+	runner := jobs.NewRunner()
 	a := auth.New(store, dataDir)
 
 	if !a.HasAdmin() {
@@ -104,13 +112,15 @@ func run() error {
 		}
 	}()
 
+	go scheduleBackups(ctx, store, mgr, runner)
+
 	srv := &http.Server{
 		Addr: listen,
 		Handler: (&api.Server{
 			Auth:     a,
 			Settings: store,
 			Stack:    mgr,
-			Jobs:     jobs.NewRunner(),
+			Jobs:     runner,
 			UI:       web.FS(),
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -130,6 +140,31 @@ func run() error {
 
 // selfContainer is Honeycomb's own container ID or name: HONEYCOMB_CONTAINER
 // if set, otherwise the hostname Docker gives a container (its short ID).
+// findHostDir looks up the host folder behind dataDir in this container's
+// own mounts. Docker may still be starting, so it tries for a while.
+func findHostDir(dc *docker.Client, dataDir string) string {
+	self := selfContainer()
+	if self == "" {
+		return ""
+	}
+	for i := 0; i < 15; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		info, err := dc.Inspect(ctx, self)
+		cancel()
+		if err == nil {
+			for _, mt := range info.Mounts {
+				if mt.Destination == dataDir {
+					log.Printf("Data folder %s is %s on the host", dataDir, mt.Source)
+					return mt.Source
+				}
+			}
+			return ""
+		}
+		time.Sleep(2 * time.Second)
+	}
+	return ""
+}
+
 func selfContainer() string {
 	if c := os.Getenv("HONEYCOMB_CONTAINER"); c != "" {
 		return c
@@ -139,4 +174,27 @@ func selfContainer() string {
 	}
 	h, _ := os.Hostname()
 	return h
+}
+
+// scheduleBackups starts the scheduled backup when it's due, as a job the
+// UI can follow. A busy moment (another job running) is retried a minute
+// later.
+func scheduleBackups(ctx context.Context, store *settings.Store, mgr *stack.Manager, runner *jobs.Runner) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		s := store.Get()
+		if !s.SetupComplete || !stack.BackupDue(s.Backup, time.Now()) {
+			continue
+		}
+		runner.Start("Scheduled backup", func(ctx context.Context, log func(string, ...any)) error {
+			_, err := mgr.Backup(ctx, "scheduled", true, log)
+			return err
+		})
+	}
 }
