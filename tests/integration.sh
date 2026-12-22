@@ -28,7 +28,7 @@ cleanup() {
     done
   fi
   docker rm -f $(docker ps -aq --filter label=net.hive.honeycomb.managed) >/dev/null 2>&1 || true
-  docker rm -f honeycomb-it honeycomb-it-proxy honeycomb-synapse honeycomb-postgres honeycomb-mas honeycomb-sygnal >/dev/null 2>&1 || true
+  docker rm -f honeycomb-it honeycomb-it-proxy honeycomb-synapse honeycomb-postgres honeycomb-mas honeycomb-sygnal honeycomb-livekit honeycomb-lk-jwt >/dev/null 2>&1 || true
   docker network rm "$NET" honeycomb >/dev/null 2>&1 || true
   exit $status
 }
@@ -265,6 +265,35 @@ api "$B/api/proxy/caddy" | grep -q "/_matrix/push/" || fail "no push route in th
 result=$(api -X POST "$B/api/push/disable" -d '{}' | job_wait)
 [ "$(echo "$result" | tail -1)" = succeeded ] || fail "turning push off failed"
 docker inspect honeycomb-sygnal >/dev/null 2>&1 && fail "Sygnal still running"
+
+step "Calls: LiveKit, lk-jwt-service and what Synapse advertises"
+result=$(api -X PUT "$B/api/calls" -d '{"publicUrl":"https://rtc.honeycomb.test/","hostPort":0,"authHostPort":0,"tcpPort":17881,"udpPort":17882,"nodeIp":"127.0.0.1"}' | job_wait)
+[ "$(echo "$result" | tail -1)" = succeeded ] || fail "saving call settings failed"
+out=$(api -X PUT "$B/api/calls" -d '{"publicUrl":"http://rtc.honeycomb.test/","tcpPort":17881,"udpPort":17882}'); echo "$out"
+res=$(echo "$out" | job_wait); echo "$res"
+echo "$res" | grep -q "should look like https://rtc" || fail "http calls address accepted"
+result=$(api -X POST "$B/api/calls/enable" -d '{}' | job_wait); echo "$result"
+[ "$(echo "$result" | tail -1)" = succeeded ] || fail "calls didn't start"
+api "$B/api/calls" | grep -q '"livekitHealth":"healthy"' || fail "LiveKit not healthy"
+api "$B/api/calls" | grep -q '"authHealth":"healthy"' || fail "lk-jwt-service not healthy"
+api "$B/api/calls" | grep -q "api_secret\|APISecret" && fail "call secrets sent to the browser"
+tests=$(api -X POST "$B/api/calls/test" -d '{}'); echo "$tests"
+echo "$tests" | python3 -c 'import json,sys; t=json.load(sys.stdin); bad=[x["name"] for x in t if not x["ok"]]; sys.exit(1 if bad else 0)' || fail "calls self-test failed"
+docker port honeycomb-livekit | grep -q "17882/udp" || fail "UDP media port not published"
+curl -fsS "$B/.well-known/matrix/client" | grep -q '"org.matrix.msc4143.rtc_foci":\[{"livekit_service_url":"https://rtc.honeycomb.test/livekit/jwt","type":"livekit"}\]' || fail "rtc_foci missing from well-known"
+grep -q "msc4512_enabled: true" "$DATA/synapse/homeserver.yaml" 2>/dev/null || sudo grep -q "msc4512_enabled: true" "$DATA/synapse/homeserver.yaml" || fail "Synapse has no MatrixRTC settings"
+api "$B/api/proxy/caddy" | grep -q "handle_path /livekit/jwt/\*" || fail "no calls block in the Caddyfile"
+step "Calls: a LiveKit config that doesn't start is rolled back"
+LK=$(api "$B/api/config/livekit" | python3 -c 'import json,sys; print(json.load(sys.stdin)["yaml"])')
+api -X POST "$B/api/config/livekit/validate" -d "$(payload "$(echo "$LK" | sed 's/^port: .*/port: 9999/')" x)" | grep -q '"ok":false' || fail "LiveKit port change passed validation"
+BROKEN=$(echo "$LK" | sed 's/- 0.0.0.0/- 10.255.255.1/')
+result=$(api -X POST "$B/api/config/livekit/apply" -d "$(payload "$BROKEN" 'break livekit')" | job_wait); echo "$result"
+[ "$(echo "$result" | tail -1)" = failed ] || fail "broken LiveKit config should fail"
+echo "$result" | grep -q "Rolled back" || fail "LiveKit not rolled back"
+result=$(api -X POST "$B/api/calls/disable" -d '{}' | job_wait)
+[ "$(echo "$result" | tail -1)" = succeeded ] || fail "turning calls off failed"
+docker inspect honeycomb-livekit >/dev/null 2>&1 && fail "LiveKit still running"
+curl -fsS "$B/.well-known/matrix/client" | grep -q rtc_foci && fail "rtc_foci still in well-known"
 
 echo
 echo "All integration checks passed."

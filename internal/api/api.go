@@ -80,6 +80,12 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/push/disable", s.authed(s.enablePush(false)))
 	mux.Handle("POST /api/push/test", s.authed(s.testPush))
 
+	mux.Handle("GET /api/calls", s.authed(s.getCalls))
+	mux.Handle("PUT /api/calls", s.authed(s.putCalls))
+	mux.Handle("POST /api/calls/enable", s.authed(s.enableCalls(true)))
+	mux.Handle("POST /api/calls/disable", s.authed(s.enableCalls(false)))
+	mux.Handle("POST /api/calls/test", s.authed(s.testCalls))
+
 	mux.Handle("GET /api/proxy/{kind}", s.authed(s.proxy))
 	mux.Handle("POST /api/checks", s.authed(s.checks))
 
@@ -235,7 +241,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	// Fields the UI never sees stay as they are.
 	next.Version, next.SetupComplete, next.Admin, next.Secrets = cur.Version, cur.SetupComplete, cur.Admin, cur.Secrets
 	next.Postgres.Password = cur.Postgres.Password
-	next.Bridges, next.DoublePuppet, next.Auth, next.Push = cur.Bridges, cur.DoublePuppet, cur.Auth, cur.Push
+	next.Bridges, next.DoublePuppet, next.Auth, next.Push, next.Calls = cur.Bridges, cur.DoublePuppet, cur.Auth, cur.Push, cur.Calls
 	if err := next.Validate(); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return

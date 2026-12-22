@@ -10,6 +10,7 @@
   import Bridges from './pages/Bridges.svelte';
   import SignIn from './pages/SignIn.svelte';
   import Push from './pages/Push.svelte';
+  import Calls from './pages/Calls.svelte';
 
   let info = $state<State | null>(null);
   let loadError = $state('');
@@ -23,6 +24,7 @@
     { id: 'bridges', label: 'Bridges' },
     { id: 'signin', label: 'Sign-in' },
     { id: 'push', label: 'Push' },
+    { id: 'calls', label: 'Calls' },
     { id: 'settings', label: 'Settings' },
     { id: 'proxy', label: 'Proxy & checks' },
     { id: 'advanced', label: 'Advanced' },
@@ -84,6 +86,8 @@
       <SignIn />
     {:else if page === 'push'}
       <Push />
+    {:else if page === 'calls'}
+      <Calls />
     {:else if page === 'settings'}
       <SettingsPage />
     {:else if page === 'proxy'}

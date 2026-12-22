@@ -160,6 +160,11 @@ func AllServices(s settings.Settings) []Service {
 	if s.Push.Enabled {
 		out = append(out, Service{Name: SygnalService, Title: "Push (Sygnal)", Editable: true})
 	}
+	if s.Calls.Enabled {
+		out = append(out,
+			Service{Name: LiveKitService, Title: "Calls (LiveKit)", Editable: true},
+			Service{Name: CallsAuthService, Title: "Call tokens (lk-jwt-service)"})
+	}
 	for _, b := range s.Bridges {
 		title := b.Type
 		if t, ok := bridges.Lookup(b.Type); ok {
@@ -187,6 +192,12 @@ func (m *Manager) Base(svc string, s settings.Settings) (map[string]any, error) 
 	}
 	if svc == SygnalService {
 		return render.SygnalBase(s), nil
+	}
+	if svc == LiveKitService {
+		if !s.Calls.HasSecrets() {
+			return nil, errors.New("calls aren't set up")
+		}
+		return render.LiveKitBase(s), nil
 	}
 	if _, ok := bridgeID(svc); ok {
 		b, t, err := bridgeOf(svc, s)
@@ -218,6 +229,9 @@ func header(svc string) string {
 	}
 	if svc == SygnalService {
 		return render.SygnalHeader
+	}
+	if svc == LiveKitService {
+		return render.LiveKitHeader
 	}
 	if _, ok := bridgeID(svc); ok {
 		return bridgeHeader
@@ -253,6 +267,9 @@ func (m *Manager) configPath(svc string) string {
 	if svc == SygnalService {
 		return filepath.Join(m.sygnalDir(), "sygnal.yaml")
 	}
+	if svc == LiveKitService {
+		return filepath.Join(m.callsDir(), "livekit.yaml")
+	}
 	return m.paths.local(svc, "homeserver.yaml")
 }
 
@@ -266,6 +283,9 @@ func (m *Manager) writeFiles(svc string, s settings.Settings, config []byte) err
 	}
 	if svc == SygnalService {
 		return m.writeSygnalFiles(s, config)
+	}
+	if svc == LiveKitService {
+		return m.writeLiveKitFiles(s, config)
 	}
 	return m.writeSynapseFiles(s, config)
 }
@@ -329,6 +349,9 @@ func (m *Manager) spec(svc string, s settings.Settings, configHash string) docke
 	if svc == SygnalService {
 		return m.sygnalSpec(s, configHash)
 	}
+	if svc == LiveKitService {
+		return m.liveKitSpec(s, configHash)
+	}
 	labels := map[string]string{docker.ManagedLabel: "true", docker.ServiceLabel: svc}
 	switch svc {
 	case "postgres":
@@ -363,7 +386,7 @@ func (m *Manager) spec(svc string, s settings.Settings, configHash string) docke
 			Name:    containerName(svc),
 			Image:   s.Synapse.Image,
 			Network: Network,
-			Aliases: []string{"honeycomb-synapse"},
+			Aliases: []string{render.SynapseContainer},
 			Labels:  labels,
 			Env: []string{
 				"SYNAPSE_CONFIG_PATH=" + render.SynapseConfigPath,
@@ -587,6 +610,18 @@ func (m *Manager) Reconcile(ctx context.Context, log func(string, ...any)) error
 		}
 		if err != nil {
 			log("Sygnal: %v", err)
+		}
+	}
+	if s.Calls.Enabled {
+		cfg, err := os.ReadFile(m.configPath(LiveKitService))
+		if err == nil {
+			_, err = m.ensureContainer(ctx, m.liveKitSpec(s, hashBytes(cfg)), log)
+		}
+		if err == nil {
+			_, err = m.ensureContainer(ctx, m.callsAuthSpec(s), log)
+		}
+		if err != nil {
+			log("Calls: %v", err)
 		}
 	}
 	m.backfillAvatars(ctx, log)

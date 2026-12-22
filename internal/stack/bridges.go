@@ -184,6 +184,13 @@ func (m *Manager) writeBridgeFiles(svc string, s settings.Settings, config []byt
 // one per enabled bridge plus the shared double-puppet appservice.
 func (m *Manager) registrations(s settings.Settings) (map[string][]byte, error) {
 	out := map[string][]byte{}
+	if s.Calls.Enabled && s.Calls.HasSecrets() {
+		data, err := yamlx.Marshal(render.CallsRegistration(s))
+		if err != nil {
+			return nil, err
+		}
+		out[render.CallsRegistrationFile] = data
+	}
 	enabled := s.EnabledBridges()
 	if len(enabled) == 0 {
 		return out, nil

@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -25,6 +26,14 @@ const (
 	DefaultMASHostPort   = 8090
 	DefaultSygnalImage   = "matrixdotorg/sygnal:v0.17.0"
 	DefaultSygnalPort    = 5005
+	// Calls: LiveKit (the media server) and lk-jwt-service, which hands
+	// out LiveKit tokens for Synapse.
+	DefaultLiveKitImage   = "livekit/livekit-server:v1.14.1"
+	DefaultCallsAuthImage = "ghcr.io/element-hq/lk-jwt-service:0.11.0"
+	DefaultCallsHostPort  = 7880
+	DefaultCallsAuthPort  = 8092
+	DefaultCallsTCPPort   = 7881
+	DefaultCallsUDPPort   = 7882
 	// NectarPushAppID is the app ID Nectar registers its pusher with.
 	NectarPushAppID = "app.nectar.android.fcm"
 )
@@ -53,6 +62,8 @@ type Settings struct {
 	Auth Auth `yaml:"auth" json:"-"`
 	// Push is Sygnal, the push gateway that wakes Nectar through Firebase.
 	Push Push `yaml:"push" json:"-"`
+	// Calls is Matrix voice and video calling and screen sharing (MatrixRTC).
+	Calls Calls `yaml:"calls" json:"-"`
 
 	// Bridges are the bridge instances, in the order they were added.
 	Bridges []Bridge `yaml:"bridges" json:"-"`
@@ -168,6 +179,117 @@ type Push struct {
 	ClientEmail string `yaml:"client_email" json:"clientEmail"`
 }
 
+// Calls runs a LiveKit media server and lk-jwt-service, so Matrix rooms can
+// have voice and video calls and screen sharing (MatrixRTC, as used by
+// Element Call and Nectar). Bridged chats can't use it.
+type Calls struct {
+	Enabled bool `yaml:"enabled" json:"enabled"`
+	// PublicURL is where clients reach LiveKit and its token service, e.g.
+	// https://rtc.example.com/. Clients connect to it as wss://.
+	PublicURL    string `yaml:"public_url" json:"publicUrl"`
+	LiveKitImage string `yaml:"livekit_image" json:"livekitImage"`
+	AuthImage    string `yaml:"auth_image" json:"authImage"`
+	// HostPort and AuthHostPort publish LiveKit's signalling and the token
+	// service on the host for the reverse proxy. 0 means Docker network only.
+	HostPort     int `yaml:"host_port" json:"hostPort"`
+	AuthHostPort int `yaml:"auth_host_port" json:"authHostPort"`
+	// TCPPort and UDPPort carry the audio and video. They don't go through
+	// the proxy: the router forwards them straight to this server.
+	TCPPort int `yaml:"tcp_port" json:"tcpPort"`
+	UDPPort int `yaml:"udp_port" json:"udpPort"`
+	// NodeIP is the public IP LiveKit tells clients to send media to.
+	// Empty means LiveKit finds it itself over STUN.
+	NodeIP string `yaml:"node_ip" json:"nodeIp"`
+	// LocalProxyIP is the LAN address of the reverse proxy. lk-jwt-service
+	// calls LiveKit at the public calls address, so when this server can't
+	// reach its own domain (no NAT loopback) it's pointed here instead.
+	LocalProxyIP string `yaml:"local_proxy_ip" json:"localProxyIp"`
+	// RemotePublish lets people on other homeservers send audio and video
+	// through this server, not only watch and listen.
+	RemotePublish bool `yaml:"remote_publish" json:"remotePublish"`
+
+	Secrets CallsSecrets `yaml:"secrets" json:"-"`
+}
+
+// CallsSecrets are the LiveKit API secret and the appservice tokens that
+// connect lk-jwt-service to Synapse.
+type CallsSecrets struct {
+	APISecret string `yaml:"api_secret"`
+	ASToken   string `yaml:"as_token"`
+	HSToken   string `yaml:"hs_token"`
+}
+
+// NewCallsSecrets makes fresh secrets for the calls services.
+func NewCallsSecrets() CallsSecrets {
+	return CallsSecrets{APISecret: RandomString(48), ASToken: RandomString(48), HSToken: RandomString(48)}
+}
+
+// HasSecrets reports whether calls have been set up at least once.
+func (c Calls) HasSecrets() bool { return c.Secrets.APISecret != "" }
+
+// Host is the host part of PublicURL, or "".
+func (c Calls) Host() string {
+	u, err := url.Parse(c.PublicURL)
+	if err != nil || c.PublicURL == "" {
+		return ""
+	}
+	return u.Hostname()
+}
+
+// LiveKitURL is the WebSocket address clients and lk-jwt-service use.
+// It must be the same string everywhere it appears.
+func (c Calls) LiveKitURL() string {
+	if c.Host() == "" {
+		return ""
+	}
+	u, _ := url.Parse(c.PublicURL)
+	return "wss://" + u.Host
+}
+
+// AuthServiceURL is the public address of lk-jwt-service, for clients that
+// still call it directly (MSC4195's older form, the .well-known rtc_foci).
+func (c Calls) AuthServiceURL() string {
+	if c.Host() == "" {
+		return ""
+	}
+	u, _ := url.Parse(c.PublicURL)
+	return "https://" + u.Host + "/livekit/jwt"
+}
+
+func (c Calls) validate() []error {
+	var errs []error
+	if c.PublicURL != "" {
+		if u, err := url.Parse(c.PublicURL); err != nil || u.Scheme != "https" || u.Host == "" || (u.Path != "" && u.Path != "/") {
+			errs = append(errs, fmt.Errorf("calls address %q should look like https://rtc.example.com/", c.PublicURL))
+		}
+	} else if c.Enabled {
+		errs = append(errs, errors.New("calls address is required"))
+	}
+	for name, p := range map[string]int{"calls host port": c.HostPort, "calls token service host port": c.AuthHostPort} {
+		if p < 0 || p > 65535 {
+			errs = append(errs, fmt.Errorf("%s must be between 0 and 65535", name))
+		}
+	}
+	for name, p := range map[string]int{"calls TCP media port": c.TCPPort, "calls UDP media port": c.UDPPort} {
+		if p < 1024 || p > 65535 {
+			errs = append(errs, fmt.Errorf("%s must be between 1024 and 65535", name))
+		}
+	}
+	if c.TCPPort != 0 && (c.TCPPort == c.HostPort || c.TCPPort == c.AuthHostPort) {
+		errs = append(errs, errors.New("the calls TCP media port can't be the same as a host port"))
+	}
+	if c.HostPort != 0 && c.HostPort == c.AuthHostPort {
+		errs = append(errs, errors.New("LiveKit and the token service need different host ports"))
+	}
+	if c.NodeIP != "" && net.ParseIP(c.NodeIP) == nil {
+		errs = append(errs, fmt.Errorf("public IP %q isn't an IP address", c.NodeIP))
+	}
+	if c.LocalProxyIP != "" && net.ParseIP(c.LocalProxyIP) == nil {
+		errs = append(errs, fmt.Errorf("proxy address %q isn't an IP address", c.LocalProxyIP))
+	}
+	return errs
+}
+
 // Provider is an outside OpenID Connect provider people can sign in with.
 type Provider struct {
 	// ID is a ULID. MAS uses it in the callback address, so it never changes.
@@ -279,12 +401,22 @@ func Defaults() *Settings {
 		Host:         Host{UID: 99, GID: 100},
 		Auth:         Auth{Image: DefaultMASImage, HostPort: DefaultMASHostPort, Passwords: true},
 		Push:         Push{Image: DefaultSygnalImage, HostPort: DefaultSygnalPort, AppID: NectarPushAppID},
+		Calls:        DefaultCalls(),
 		Secrets: Secrets{
 			MacaroonKey:        RandomString(48),
 			FormSecret:         RandomString(48),
 			RegistrationSecret: RandomString(48),
 			SessionKey:         RandomString(48),
 		},
+	}
+}
+
+// DefaultCalls is the calls setup before anyone changes it.
+func DefaultCalls() Calls {
+	return Calls{
+		LiveKitImage: DefaultLiveKitImage, AuthImage: DefaultCallsAuthImage,
+		HostPort: DefaultCallsHostPort, AuthHostPort: DefaultCallsAuthPort,
+		TCPPort: DefaultCallsTCPPort, UDPPort: DefaultCallsUDPPort,
 	}
 }
 
@@ -330,6 +462,7 @@ func (s *Settings) Validate() error {
 	if !appIDRe.MatchString(s.Push.AppID) {
 		errs = append(errs, fmt.Errorf("push app ID %q should look like app.nectar.android.fcm", s.Push.AppID))
 	}
+	errs = append(errs, s.Calls.validate()...)
 	switch s.Proxy.Kind {
 	case "caddy", "nginx", "traefik", "none":
 	default:

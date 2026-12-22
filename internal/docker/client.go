@@ -172,12 +172,14 @@ type ContainerSpec struct {
 	Entrypoint  []string
 	User        string
 	Labels      map[string]string
-	Binds       []string // host:container[:ro]
-	Ports       map[int]int
+	Binds       []string    // host:container[:ro]
+	Ports       map[int]int // host:container, TCP
+	UDPPorts    map[int]int `json:",omitempty"` // host:container, UDP; omitempty keeps older spec hashes
 	Network     string
 	Aliases     []string
 	Healthcheck *Healthcheck
-	Restart     string // unless-stopped by default
+	ExtraHosts  []string `json:",omitempty"` // host:ip entries for /etc/hosts
+	Restart     string   // unless-stopped by default
 	AutoRemove  bool
 }
 
@@ -198,6 +200,11 @@ func (c *Client) Create(ctx context.Context, spec ContainerSpec) (string, error)
 		exposed[k] = struct{}{}
 		bindings[k] = append(bindings[k], map[string]string{"HostPort": fmt.Sprint(host)})
 	}
+	for host, ctr := range spec.UDPPorts {
+		k := fmt.Sprintf("%d/udp", ctr)
+		exposed[k] = struct{}{}
+		bindings[k] = append(bindings[k], map[string]string{"HostPort": fmt.Sprint(host)})
+	}
 	restart := spec.Restart
 	if restart == "" && !spec.AutoRemove {
 		restart = "unless-stopped"
@@ -207,6 +214,9 @@ func (c *Client) Create(ctx context.Context, spec ContainerSpec) (string, error)
 		"PortBindings": bindings,
 		"AutoRemove":   spec.AutoRemove,
 		"NetworkMode":  spec.Network,
+	}
+	if len(spec.ExtraHosts) > 0 {
+		hostConfig["ExtraHosts"] = spec.ExtraHosts
 	}
 	if restart != "" {
 		hostConfig["RestartPolicy"] = map[string]any{"Name": restart}

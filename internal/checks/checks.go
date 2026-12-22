@@ -74,6 +74,9 @@ func Run(ctx context.Context, s settings.Settings) []Result {
 	if s.Push.Enabled {
 		out = append(out, pushCheck(ctx, client, base))
 	}
+	if s.Calls.Enabled && s.Calls.Host() != "" {
+		out = append(out, callsChecks(ctx, client, s, host)...)
+	}
 
 	if s.Synapse.Federation {
 		r = Result{Name: "Federation"}
@@ -208,4 +211,61 @@ func pushCheck(ctx context.Context, client *http.Client, base string) Result {
 	r.Detail = fmt.Sprintf("HTTP %d from %s (server %q), not Sygnal.", resp.StatusCode, url, resp.Header.Get("Server"))
 	r.Fix = "Your proxy sends /_matrix/push/ somewhere else, usually Synapse. Add the push route from the Proxy page ahead of the general /_matrix route."
 	return r
+}
+
+// callsChecks fetches LiveKit and the token service through the proxy, and
+// checks .well-known lists the token service for older apps. The media
+// ports can't be tested from inside the network.
+func callsChecks(ctx context.Context, client *http.Client, s settings.Settings, host string) []Result {
+	rtc := "https://" + s.Calls.Host()
+	var out []Result
+	get := func(url string) (int, string, error) {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, "", err
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return resp.StatusCode, strings.TrimSpace(string(b)), nil
+	}
+	r := Result{Name: "Calls: LiveKit at " + rtc + "/"}
+	if code, body, err := get(rtc + "/"); err != nil {
+		r.Detail = err.Error()
+		r.Fix = "Add the calls block from the Proxy page, and a DNS record for " + s.Calls.Host() + ". If the outside world reaches it but this server can't (no NAT loopback), set your proxy's LAN address on the Calls page."
+	} else if code != 200 || body != "OK" {
+		r.Detail = fmt.Sprintf("HTTP %d %q, not LiveKit.", code, body)
+		r.Fix = "Send " + s.Calls.Host() + " to LiveKit (see the Proxy page)."
+	} else {
+		r.OK = true
+		r.Detail = "LiveKit answers through your proxy."
+	}
+	out = append(out, r)
+
+	r = Result{Name: "Calls: token service at " + s.Calls.AuthServiceURL()}
+	if code, _, err := get(s.Calls.AuthServiceURL() + "/healthz"); err != nil {
+		r.Detail = err.Error()
+		r.Fix = "Add the /livekit/jwt/ route from the Proxy page."
+	} else if code != 200 {
+		r.Detail = fmt.Sprintf("HTTP %d from /livekit/jwt/healthz.", code)
+		r.Fix = "Your proxy must send /livekit/jwt/ to lk-jwt-service with the prefix removed (see the Proxy page)."
+	} else {
+		r.OK = true
+		r.Detail = "lk-jwt-service answers through your proxy."
+	}
+	out = append(out, r)
+
+	r = Result{Name: "Calls: discovery in .well-known/matrix/client"}
+	var wkc map[string]any
+	if err := getJSON(ctx, client, "https://"+host+"/.well-known/matrix/client", &wkc); err != nil {
+		r.Detail = err.Error()
+	} else if foci, _ := json.Marshal(wkc["org.matrix.msc4143.rtc_foci"]); !strings.Contains(string(foci), s.Calls.AuthServiceURL()) {
+		r.Detail = "org.matrix.msc4143.rtc_foci is missing or points elsewhere."
+		r.Fix = "Update the .well-known block from the Proxy page; older call clients find the token service there."
+	} else {
+		r.OK = true
+		r.Detail = "Lists " + s.Calls.AuthServiceURL() + "."
+	}
+	out = append(out, r)
+	return out
 }

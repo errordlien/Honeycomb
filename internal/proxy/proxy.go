@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/errordlien/honeycomb/internal/render"
 	"github.com/errordlien/honeycomb/internal/settings"
 )
 
@@ -28,8 +29,45 @@ func WellKnownServer(s settings.Settings) string {
 
 // WellKnownClient is the body of /.well-known/matrix/client.
 func WellKnownClient(s settings.Settings) string {
-	b, _ := json.Marshal(map[string]any{"m.homeserver": map[string]string{"base_url": strings.TrimSuffix(s.PublicBaseURL, "/")}})
+	body := map[string]any{"m.homeserver": map[string]string{"base_url": strings.TrimSuffix(s.PublicBaseURL, "/")}}
+	if CallsEnabled(s) {
+		// Older MatrixRTC clients find the call token service here; newer
+		// ones ask Synapse's /rtc/transports, which Honeycomb also sets.
+		body["org.matrix.msc4143.rtc_foci"] = render.RTCFoci(s)
+	}
+	b, _ := json.Marshal(body)
 	return string(b)
+}
+
+// CallsEnabled reports whether the proxy should route the calls host.
+func CallsEnabled(s settings.Settings) bool {
+	return s.Calls.Enabled && s.Calls.HasSecrets() && s.Calls.Host() != ""
+}
+
+// LiveKitUpstream is where the proxy reaches LiveKit's signalling.
+func LiveKitUpstream(s settings.Settings) string {
+	if s.Calls.HostPort == 0 {
+		return "honeycomb-livekit:7880"
+	}
+	return fmt.Sprintf("%s:%d", upstreamHost(s), s.Calls.HostPort)
+}
+
+// CallsAuthUpstream is where the proxy reaches lk-jwt-service.
+func CallsAuthUpstream(s settings.Settings) string {
+	if s.Calls.AuthHostPort == 0 {
+		return "honeycomb-lk-jwt:8080"
+	}
+	return fmt.Sprintf("%s:%d", upstreamHost(s), s.Calls.AuthHostPort)
+}
+
+func upstreamHost(s settings.Settings) string {
+	host := "YOUR-SERVER-IP"
+	if s.Proxy.Upstream != "" {
+		if h, _, ok := strings.Cut(s.Proxy.Upstream, ":"); ok {
+			host = h
+		}
+	}
+	return host
 }
 
 // Upstream is where the proxy should send Matrix traffic.
@@ -143,6 +181,20 @@ func caddy(s settings.Settings) Config {
 }
 `, mas, MASUpstream(s))
 	}
+	if CallsEnabled(s) {
+		fmt.Fprintf(&b, `
+# Calls (LiveKit and its token service). Audio and video don't go through
+# Caddy: forward %[4]d/TCP and %[5]d/UDP on your router to this server.
+%[1]s {
+	handle_path /livekit/jwt/* {
+		reverse_proxy %[2]s
+	}
+	handle {
+		reverse_proxy %[3]s
+	}
+}
+`, s.Calls.Host(), CallsAuthUpstream(s), LiveKitUpstream(s), s.Calls.TCPPort, s.Calls.UDPPort)
+	}
 	fmt.Fprintf(&b, `
 %[1]s {
 `, s.PublicHost())
@@ -254,6 +306,38 @@ server {
 }
 `, mas, MASUpstream(s))
 	}
+	if CallsEnabled(s) {
+		fmt.Fprintf(&b, `
+# Calls (LiveKit and its token service). Audio and video don't go through
+# nginx: forward %[4]d/TCP and %[5]d/UDP on your router to this server.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name %[1]s;
+    ssl_certificate     /etc/ssl/%[1]s/fullchain.pem;
+    ssl_certificate_key /etc/ssl/%[1]s/privkey.pem;
+
+    # The trailing slash strips /livekit/jwt.
+    location /livekit/jwt/ {
+        proxy_pass http://%[2]s/;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Host $host;
+    }
+    location / {
+        proxy_pass http://%[3]s;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header Host $host;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+    }
+}
+`, s.Calls.Host(), CallsAuthUpstream(s), LiveKitUpstream(s), s.Calls.TCPPort, s.Calls.UDPPort)
+	}
 	fmt.Fprintf(&b, `
 server {
     listen 443 ssl;
@@ -328,6 +412,27 @@ func traefik(s settings.Settings) Config {
         certResolver: letsencrypt
 `, s.PublicHost())
 	}
+	if CallsEnabled(s) {
+		fmt.Fprintf(&b, `    honeycomb-livekit:
+      rule: "Host(`+"`%[1]s`"+`)"
+      entryPoints: [websecure]
+      service: honeycomb-livekit
+      tls:
+        certResolver: letsencrypt
+    honeycomb-lk-jwt:
+      rule: "Host(`+"`%[1]s`"+`) && PathPrefix(`+"`/livekit/jwt/`"+`)"
+      priority: 1000
+      entryPoints: [websecure]
+      middlewares: [honeycomb-lk-jwt-strip]
+      service: honeycomb-lk-jwt
+      tls:
+        certResolver: letsencrypt
+  middlewares:
+    honeycomb-lk-jwt-strip:
+      stripPrefix:
+        prefixes: ["/livekit/jwt"]
+`, s.Calls.Host())
+	}
 	fmt.Fprintf(&b, `  services:
     honeycomb-synapse:
       loadBalancer:
@@ -344,6 +449,17 @@ func traefik(s settings.Settings) Config {
         servers:
           - url: "http://%s"
 `, SygnalUpstream(s))
+	}
+	if CallsEnabled(s) {
+		fmt.Fprintf(&b, `    honeycomb-livekit:
+      loadBalancer:
+        servers:
+          - url: "http://%s"
+    honeycomb-lk-jwt:
+      loadBalancer:
+        servers:
+          - url: "http://%s"
+`, LiveKitUpstream(s), CallsAuthUpstream(s))
 	}
 	if mas != "" {
 		fmt.Fprintf(&b, `    honeycomb-mas:
