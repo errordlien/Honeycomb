@@ -9,6 +9,8 @@
 # SKIP_BRIDGES=1 leaves the bridges out.
 set -euo pipefail
 
+. "$(dirname "${BASH_SOURCE[0]}")/images.sh"
+
 OLD_IMAGE=$1
 NEW_IMAGE=$2
 PORT=${HC_PORT:-18080}
@@ -79,7 +81,7 @@ docker network create "$NET" >/dev/null
 docker run -d --name honeycomb-it-proxy --network "$NET" \
   -e CONTAINERS=1 -e IMAGES=1 -e NETWORKS=1 -e POST=1 -e ALLOW_START=1 -e ALLOW_STOP=1 -e ALLOW_RESTARTS=1 -e ALLOW_LOGS=1 -e DISABLE_IPV6=1 \
   -v /var/run/docker.sock:/var/run/docker.sock:ro --read-only --tmpfs /run \
-  linuxserver/socket-proxy:latest >/dev/null
+  "$(proxy_image)" >/dev/null
 run_honeycomb "$OLD_IMAGE"
 TOKEN=$(docker logs honeycomb-it 2>&1 | sed -n 's/.*Setup token: //p' | head -1)
 api -X POST "$B/api/setup/admin" -d "{\"token\":\"$TOKEN\",\"password\":\"$PW\"}" | grep -q '"ok":true' || fail "admin setup failed"
@@ -87,6 +89,7 @@ api -X PUT "$B/api/backups/settings" -d '{"folder":"","schedule":"off","hour":3,
 SYN=$(api "$B/api/settings" | jq_py 'json.dumps({**(d.get("settings") or d)["synapse"], "hostPort": '"$SYNAPSE_PORT"'})')
 api -X PUT "$B/api/settings" -d "{\"serverName\":\"honeycomb.test\",\"publicBaseUrl\":\"https://matrix.honeycomb.test/\",\"synapse\":$SYN,\"proxy\":{\"kind\":\"caddy\"},\"host\":{\"uid\":991,\"gid\":991}}" >/dev/null
 job "install" -X POST "$B/api/install" -d '{}'
+job "creating admin" -X POST "$B/api/users" -d '{"username":"admin","password":"admin-password-1"}'
 job "admin Matrix ID" -X PUT "$B/api/settings" -d '{"adminUser":"@admin:honeycomb.test"}'
 
 step "Bob, with a chat"

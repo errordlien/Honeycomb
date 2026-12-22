@@ -62,7 +62,7 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Pre-pull service images
         run: |
-          docker pull -q linuxserver/socket-proxy:latest
+          docker compose -f deploy/docker-compose.yml pull -q socket-proxy
           docker compose -f internal/images/docker-compose.yml pull -q synapse postgres mas sygnal livekit lk-jwt bridge-whatsapp
       - name: Run integration test
         run: tests/integration.sh honeycomb:test
@@ -85,7 +85,7 @@ jobs:
       - name: Pre-pull service images
         run: |
           python3 -c 'import yaml' || pip install pyyaml
-          docker pull -q linuxserver/socket-proxy:latest
+          docker compose -f deploy/docker-compose.yml pull -q socket-proxy
           docker compose -f internal/images/docker-compose.yml pull -q synapse postgres bridge-whatsapp
       - name: Run import test
         run: tests/import.sh honeycomb:test

@@ -553,6 +553,8 @@ type Backup struct {
 	Keep int `yaml:"keep" json:"keep"`
 	// Media includes uploaded files, which can be large.
 	Media bool `yaml:"media" json:"media"`
+	// Password encrypts new backups when set. The page never gets it back.
+	Password string `yaml:"password,omitempty" json:"-"`
 	// LastRun and LastError describe the most recent backup.
 	LastRun   string `yaml:"last_run,omitempty" json:"lastRun"`
 	LastError string `yaml:"last_error,omitempty" json:"lastError"`

@@ -20,6 +20,7 @@ import (
 	"github.com/errordlien/honeycomb/internal/auth"
 	"github.com/errordlien/honeycomb/internal/docker"
 	"github.com/errordlien/honeycomb/internal/jobs"
+	"github.com/errordlien/honeycomb/internal/seal"
 	"github.com/errordlien/honeycomb/internal/settings"
 	"github.com/errordlien/honeycomb/internal/stack"
 	"github.com/errordlien/honeycomb/web"
@@ -33,6 +34,14 @@ func env(key, def string) string {
 }
 
 func main() {
+	// Backups run this binary in their own containers to encrypt files.
+	if len(os.Args) > 1 && (os.Args[1] == "seal" || os.Args[1] == "open") {
+		if err := seal.Main(os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, "honeycomb: error:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		log.Fatal(err)
 	}

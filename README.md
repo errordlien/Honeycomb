@@ -229,6 +229,8 @@ The **Backups** page backs up every night at 3am by default (the `TZ` variable's
 
 The default folder is `backups` inside the data folder. Pick one on another disk, or copy it off the machine, so a dead disk doesn't take the backups too. On Unraid a share such as `/mnt/user/backups/honeycomb` works well.
 
+A backup holds every secret of the server, so only its owner can open the folder, and you can set a **backup password** on the same page to encrypt new backups. Set one if the backups leave the machine or sit on a share others can open. Keep it somewhere else, such as a password manager: without it an encrypted backup can't be restored. The files are in the [age](https://age-encryption.org) format, so `age -d postgres/synapse.dump.age` opens them without Honeycomb. `manifest.json` stays readable; it holds the server's name, the time and the database names.
+
 To restore, start a fresh Honeycomb with an empty data folder, create the temporary admin, choose **Restore a backup** and point it at the backup folder. It brings everything back as it was, including the admin password from the backup, and starts every service. Without `media.tar`, copy `synapse/media_store` back yourself.
 
 ## Updates

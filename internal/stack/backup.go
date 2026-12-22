@@ -16,6 +16,7 @@ import (
 	"github.com/errordlien/honeycomb/internal/bridges"
 	"github.com/errordlien/honeycomb/internal/docker"
 	"github.com/errordlien/honeycomb/internal/render"
+	"github.com/errordlien/honeycomb/internal/seal"
 	"github.com/errordlien/honeycomb/internal/settings"
 )
 
@@ -26,6 +27,9 @@ import (
 //	                           signing key, every config, overrides and history
 //	media.tar                  uploaded files, when chosen
 //	manifest.json              what's inside
+//
+// With a backup password, everything but the manifest is encrypted and ends
+// in .age (see package seal).
 //
 // The backup folder is on the host and Honeycomb's own container can't see
 // it, so throwaway containers do the writing, listing and pruning.
@@ -44,6 +48,7 @@ type BackupInfo struct {
 	Media      bool     `json:"media"`
 	Bytes      int64    `json:"bytes"`
 	Reason     string   `json:"reason"`
+	Encrypted  bool     `json:"encrypted"`
 }
 
 // Version is Honeycomb's version, written into backups.
@@ -102,6 +107,7 @@ func (m *Manager) backup(ctx context.Context, reason string, media bool, log fun
 		ServerName: s.ServerName,
 		Media:      media,
 		Reason:     reason,
+		Encrypted:  s.Backup.Password != "",
 	}
 	var dbs []string
 	for _, d := range databases(s) {
@@ -110,13 +116,18 @@ func (m *Manager) backup(ctx context.Context, reason string, media bool, log fun
 	info.Databases = dbs
 	manifest, _ := json.Marshal(info)
 
+	if info.Encrypted {
+		if err := m.installSealer(); err != nil {
+			return info, err
+		}
+	}
 	folder := m.BackupFolder(s)
 	log("Backing up to %s/%s", folder, info.Name)
 	if media {
 		log("Including uploaded files; this can take a while")
 	}
 	// Everything that can be rebuilt (or is the backups themselves) stays out.
-	excludes := []string{"./postgres", "./synapse/media_store", "./import", "./bridges/.examples", "./backups", "./sessions.json", "./setup-token", "./synapse/homeserver.pid",
+	excludes := []string{"./postgres", "./synapse/media_store", "./import", "./bridges/.examples", "./backups", "./sessions.json", "./setup-token", "./tools", "./synapse/homeserver.pid",
 		// Live sessions and message keys. An old copy would clash with the
 		// real one, so people make a new API key after a restore.
 		"./ai"}
@@ -124,18 +135,27 @@ func (m *Manager) backup(ctx context.Context, reason string, media bool, log fun
 	for _, e := range excludes {
 		ex = append(ex, "--exclude="+e)
 	}
+	// Only the owner may read backups; they hold every secret there is.
+	// That goes for the ones older versions left readable too.
 	script := `set -e
+umask 077
+chmod go-rwx /backup/honeycomb-[0-9]*-[0-9]* 2>/dev/null || true
+# put <file> <command…>: writes the command's output, encrypted if asked.
+put() {
+  out=$1; shift
+  if [ -n "$` + seal.PasswordEnv + `" ]; then /data/tools/honeycomb seal "$out.age" "$@"; else "$@" > "$out"; fi
+}
 d=/backup/"$NAME".partial
 rm -rf "$d"; mkdir -p "$d/postgres"
 for db in $DBS; do
   echo "dumping $db"
-  pg_dump -Fc -h ` + render.PostgresContainer + ` -U ` + render.PostgresUser + ` -f "$d/postgres/$db.dump" "$db"
+  put "$d/postgres/$db.dump" pg_dump -Fc -h ` + render.PostgresContainer + ` -U ` + render.PostgresUser + ` "$db"
 done
 echo "packing the data folder"
-tar -C /data -czf "$d/data.tar.gz" ` + strings.Join(ex, " ") + ` .
+put "$d/data.tar.gz" tar -C /data -czf - ` + strings.Join(ex, " ") + ` .
 if [ "$MEDIA" = 1 ] && [ -d /data/synapse/media_store ]; then
   echo "packing uploads"
-  tar -C /data/synapse -cf "$d/media.tar" media_store
+  put "$d/media.tar" tar -C /data/synapse -cf - media_store
 fi
 printf '%s' "$MANIFEST" > "$d/manifest.json"
 chown -R "$OWNER" "$d"
@@ -152,6 +172,7 @@ du -sk /backup/"$NAME" | cut -f1`
 		Env: []string{
 			"PGPASSWORD=" + s.Postgres.Password, "NAME=" + info.Name, "DBS=" + strings.Join(dbs, " "),
 			"MEDIA=" + mediaFlag, "MANIFEST=" + string(manifest),
+			seal.PasswordEnv + "=" + s.Backup.Password,
 			fmt.Sprintf("OWNER=%d:%d", s.Host.UID, s.Host.GID),
 		},
 		Binds:  []string{m.paths.host() + ":/data:ro", folder + ":/backup"},
@@ -170,6 +191,23 @@ du -sk /backup/"$NAME" | cut -f1`
 		log("Warning: couldn't delete old backups: %v", err)
 	}
 	return info, nil
+}
+
+// installSealer puts a copy of this binary where the backup containers find
+// it, at /data/tools/honeycomb.
+func (m *Manager) installSealer() error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(self)
+	if err != nil {
+		return err
+	}
+	if err := settings.WriteFileAtomic(m.paths.local("tools", "honeycomb"), data, 0o700); err != nil {
+		return fmt.Errorf("preparing the encryption: %w", err)
+	}
+	return nil
 }
 
 // prune deletes the oldest backups beyond the number to keep.
@@ -301,8 +339,8 @@ func BackupDue(b settings.Backup, now time.Time) bool {
 // --- Restore -------------------------------------------------------------------
 
 // Restore puts a backup from folder into a Honeycomb that isn't set up yet,
-// and starts everything.
-func (m *Manager) Restore(ctx context.Context, folder, name string, log func(string, ...any)) error {
+// and starts everything. password opens an encrypted backup.
+func (m *Manager) Restore(ctx context.Context, folder, name, password string, log func(string, ...any)) error {
 	if !backupNameRe.MatchString(name) {
 		return fmt.Errorf("%q isn't a Honeycomb backup", name)
 	}
@@ -328,6 +366,32 @@ func (m *Manager) Restore(ctx context.Context, folder, name string, log func(str
 	defer m.mu.Unlock()
 	log("Restoring %s (%s, from Honeycomb %s)", name, info.ServerName, info.Version)
 
+	if info.Encrypted {
+		if password == "" {
+			return errors.New("this backup is encrypted; enter its backup password")
+		}
+		if err := m.installSealer(); err != nil {
+			return err
+		}
+		// Read one file through before anything here changes.
+		log("Checking the backup password")
+		code, out, err := m.runOnce(ctx, docker.ContainerSpec{
+			Image:      cur.Postgres.Image,
+			Entrypoint: []string{"sh", "-c", `/data/tools/honeycomb open /backup/"$NAME"/data.tar.gz.age sh -c 'cat >/dev/null'`},
+			Env:        []string{"NAME=" + name, seal.PasswordEnv + "=" + password},
+			Binds:      []string{m.paths.host() + ":/data:ro", folder + ":/backup:ro"},
+			Labels:     map[string]string{docker.ManagedLabel: "true", docker.ServiceLabel: "backup"},
+		}, time.Hour)
+		if err != nil {
+			return err
+		}
+		if code != 0 {
+			return errors.New(strings.TrimPrefix(lastErrorLine(out), "honeycomb: error: "))
+		}
+	} else {
+		password = ""
+	}
+
 	// A half-finished install could have left a database with other passwords.
 	m.removeContainer(ctx, "postgres", log)
 	if err := os.RemoveAll(m.paths.local("postgres")); err != nil {
@@ -336,11 +400,21 @@ func (m *Manager) Restore(ctx context.Context, folder, name string, log func(str
 
 	log("Unpacking settings, secrets, the signing key and configs")
 	code, out, err := m.runOnce(ctx, docker.ContainerSpec{
-		Image:      cur.Postgres.Image,
-		Entrypoint: []string{"sh", "-c", `set -e; tar -C /data -xzf /backup/"$NAME"/data.tar.gz; if [ -f /backup/"$NAME"/media.tar ]; then echo "unpacking uploads"; mkdir -p /data/synapse; tar -C /data/synapse -xf /backup/"$NAME"/media.tar; fi`},
-		Env:        []string{"NAME=" + name},
-		Binds:      []string{m.paths.host() + ":/data", folder + ":/backup:ro"},
-		Labels:     map[string]string{docker.ManagedLabel: "true", docker.ServiceLabel: "backup"},
+		Image: cur.Postgres.Image,
+		Entrypoint: []string{"sh", "-c", `set -e
+cd /backup/"$NAME"
+# get <file> <command…>: feeds the file, decrypted if needed, to the command.
+get() {
+  in=$1; shift
+  if [ -f "$in.age" ]; then /data/tools/honeycomb open "$in.age" "$@"; else "$@" < "$in"; fi
+}
+get data.tar.gz tar -C /data -xzf -
+if [ -f media.tar ] || [ -f media.tar.age ]; then
+  echo "unpacking uploads"; mkdir -p /data/synapse; get media.tar tar -C /data/synapse -xf -
+fi`},
+		Env:    []string{"NAME=" + name, seal.PasswordEnv + "=" + password},
+		Binds:  []string{m.paths.host() + ":/data", folder + ":/backup:ro"},
+		Labels: map[string]string{docker.ManagedLabel: "true", docker.ServiceLabel: "backup"},
 	}, 24*time.Hour)
 	if err != nil {
 		return err
@@ -406,7 +480,7 @@ CREATE DATABASE %s OWNER %s ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE
 		if err != nil {
 			return err
 		}
-		if err := m.restoreDump(ctx, s, folder, name, db, role); err != nil {
+		if err := m.restoreDump(ctx, s, folder, name, password, db, role); err != nil {
 			return err
 		}
 	}
@@ -448,7 +522,7 @@ CREATE DATABASE %s OWNER %s ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE
 	return nil
 }
 
-func (m *Manager) restoreDump(ctx context.Context, s settings.Settings, folder, name, db, role string) error {
+func (m *Manager) restoreDump(ctx context.Context, s settings.Settings, folder, name, password, db, role string) error {
 	roleArg := ""
 	if role != "" {
 		roleArg = "--role=" + role
@@ -456,10 +530,16 @@ func (m *Manager) restoreDump(ctx context.Context, s settings.Settings, folder, 
 	code, out, err := m.runOnce(ctx, docker.ContainerSpec{
 		Image:   s.Postgres.Image,
 		Network: Network,
-		Entrypoint: []string{"sh", "-c", `pg_restore --no-owner --no-acl ` + roleArg + ` -j 4 -h ` + render.PostgresContainer +
-			` -U ` + render.PostgresUser + ` -d "$DB" /backup/"$NAME"/postgres/"$DB".dump 2>&1 | grep 'error:' | grep -v 'errors ignored on restore'; exit 0`},
-		Env:    []string{"PGPASSWORD=" + s.Postgres.Password, "DB=" + db, "NAME=" + name},
-		Binds:  []string{folder + ":/backup:ro"},
+		Entrypoint: []string{"sh", "-c", `f=/backup/"$NAME"/postgres/"$DB".dump
+restore='pg_restore --no-owner --no-acl ` + roleArg + ` -h ` + render.PostgresContainer + ` -U ` + render.PostgresUser + ` -d "$DB"'
+# pg_restore also fails over harmless things, so its output decides.
+if [ -f "$f.age" ]; then
+  /data/tools/honeycomb open "$f.age" sh -c "$restore || true"
+else
+  sh -c "$restore -j 4 \"\$0\"" "$f"
+fi 2>&1 | grep 'error:' | grep -v 'errors ignored on restore'; exit 0`},
+		Env:    []string{"PGPASSWORD=" + s.Postgres.Password, "DB=" + db, "NAME=" + name, seal.PasswordEnv + "=" + password},
+		Binds:  []string{m.paths.host() + ":/data:ro", folder + ":/backup:ro"},
 		Labels: map[string]string{docker.ManagedLabel: "true", docker.ServiceLabel: "backup"},
 	}, 12*time.Hour)
 	if err != nil {
