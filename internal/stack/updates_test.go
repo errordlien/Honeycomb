@@ -20,7 +20,8 @@ func TestImageState(t *testing.T) {
 			t.Errorf("%s vs %s: %s, want %s", c.cur, c.latest, got, c.want)
 		}
 	}
-	if CompareVersions("v1.2.10", "v1.2.9") != 1 || CompareVersions("1.2", "v1.2.0") != 0 || CompareVersions("dev", "v1.0.0") != 0 {
+	if CompareVersions("v1.2.10", "v1.2.9") != 1 || CompareVersions("1.2", "v1.2.0") != 0 || CompareVersions("dev", "v1.0.0") != 0 ||
+		CompareVersions("v0.0.1+abc1234", "v0.0.1") != 0 || CompareVersions("v0.0.1+abc1234", "v0.0.2") != -1 {
 		t.Error("CompareVersions")
 	}
 }
