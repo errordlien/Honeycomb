@@ -16,7 +16,7 @@ COPY --from=web /src/web/dist ./web/dist
 ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/errordlien/honeycomb/internal/api.Version=${VERSION}" -o /out/honeycomb ./cmd/honeycomb
 
-FROM alpine:3.22
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates tzdata
 COPY --from=build /out/honeycomb /usr/local/bin/honeycomb
 ENV HONEYCOMB_DATA_DIR=/data \
