@@ -17,6 +17,8 @@ func (s *Server) putCalls(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	// Only the Updates page changes images; a page left open must not undo that.
+	req.LiveKitImage, req.AuthImage = "", ""
 	s.startJob(w, "Save call settings", func(ctx context.Context, log func(string, ...any)) error {
 		return s.Stack.ApplyCalls(ctx, req, log)
 	})

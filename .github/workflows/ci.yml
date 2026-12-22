@@ -12,6 +12,12 @@ on:
 permissions:
   contents: read
 
+# A newer commit replaces the run of the one before, so main's newest is always
+# the last to publish.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   # Build records are uploaded as artifacts, which the 500 MB Actions quota can't spare.
   DOCKER_BUILD_RECORD_UPLOAD: false
@@ -92,13 +98,16 @@ jobs:
       - name: Run import test with a SQLite server
         run: HC_SQLITE=1 tests/import.sh honeycomb:test
 
-  # From main's Honeycomb and versions to this pull request's, with data in it.
+  # From the Honeycomb people have now to this one, with data in it: main's for a
+  # pull request, the published image otherwise.
   upgrade:
     name: Upgrade every service on real Docker
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     needs: test
     timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
     steps:
       - uses: actions/checkout@v7
       - name: See if this can change an upgrade
@@ -106,6 +115,7 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
+          if [ -z "$BASE" ]; then echo "yes=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           git fetch -q --depth 1 origin "$BASE"
           if git diff --quiet "$BASE" HEAD -- internal/images internal/stack internal/bridges internal/render tests/upgrade.sh; then
             echo "Nothing here touches the services."
@@ -115,11 +125,19 @@ jobs:
           fi
       - uses: docker/setup-buildx-action@v4
         if: steps.changed.outputs.yes
+      - name: Pull the published image
+        if: github.event_name != 'pull_request'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker pull -q ghcr.io/errordlien/honeycomb:latest
+          docker tag ghcr.io/errordlien/honeycomb:latest honeycomb:old
       - name: Build main's image
-        if: steps.changed.outputs.yes
+        if: steps.changed.outputs.yes && github.event_name == 'pull_request'
         run: |
           sed -i 's/synapse:v1\.167\.1/synapse:v1.166.0/; s/service:1\.31\.1/service:1.31.0/; s/sygnal:v0\.17\.0/sygnal:v0.16.0/; s/server:v1\.14\.1/server:v1.14.0/' ../old/internal/settings/settings.go
-          sed -i 's/v26\.12/v26.11/' ../old/internal/bridges/catalog.go
+          sed -i '/instagram/!s/v26\.12/v26.11/; /ig-v26.11/s/v26.11/v26.12/' ../old/internal/bridges/catalog.go
           docker buildx build -q --load -t honeycomb:old ../old
       - name: Build this pull request's image
         if: steps.changed.outputs.yes
@@ -131,7 +149,7 @@ jobs:
   publish:
     name: Publish image
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
-    needs: [integration, import]
+    needs: [integration, import, upgrade]
     runs-on: ubuntu-latest
     permissions:
       contents: read
