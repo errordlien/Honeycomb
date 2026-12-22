@@ -292,6 +292,15 @@ type ContainerInfo struct {
 		Image  string
 		Labels map[string]string
 	}
+	// Mounts and networks are read when importing an existing server.
+	Mounts []struct {
+		Type        string
+		Source      string
+		Destination string
+	}
+	NetworkSettings struct {
+		Networks map[string]struct{}
+	}
 	State struct {
 		Status     string
 		Running    bool
@@ -319,6 +328,38 @@ func (c *Client) Inspect(ctx context.Context, id string) (*ContainerInfo, error)
 		return nil, err
 	}
 	return &out, nil
+}
+
+// ContainerSummary is one entry of `docker ps -a`.
+type ContainerSummary struct {
+	ID     string            `json:"id"`
+	Name   string            `json:"name"`
+	Image  string            `json:"image"`
+	State  string            `json:"state"`
+	Labels map[string]string `json:"-"`
+}
+
+// List returns every container, running or not.
+func (c *Client) List(ctx context.Context) ([]ContainerSummary, error) {
+	var raw []struct {
+		Id     string
+		Names  []string
+		Image  string
+		State  string
+		Labels map[string]string
+	}
+	if err := c.json(ctx, http.MethodGet, "/containers/json", url.Values{"all": {"1"}}, nil, &raw); err != nil {
+		return nil, err
+	}
+	out := make([]ContainerSummary, 0, len(raw))
+	for _, r := range raw {
+		name := r.Id
+		if len(r.Names) > 0 {
+			name = strings.TrimPrefix(r.Names[0], "/")
+		}
+		out = append(out, ContainerSummary{ID: r.Id, Name: name, Image: r.Image, State: r.State, Labels: r.Labels})
+	}
+	return out, nil
 }
 
 // Logs returns the last tail lines of stdout and stderr, interleaved.

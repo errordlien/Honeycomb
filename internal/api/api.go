@@ -52,6 +52,10 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/settings", s.authed(s.getSettings))
 	mux.Handle("PUT /api/settings", s.authed(s.putSettings))
 	mux.Handle("POST /api/install", s.authed(s.install))
+	mux.Handle("GET /api/import/containers", s.authed(s.importCandidates))
+	mux.Handle("POST /api/import/inspect", s.authed(s.importInspect))
+	mux.Handle("GET /api/import/plan", s.authed(s.importPlan))
+	mux.Handle("POST /api/import/run", s.authed(s.importRun))
 	mux.Handle("GET /api/jobs/{id}", s.authed(s.job))
 
 	mux.Handle("GET /api/services", s.authed(s.services))

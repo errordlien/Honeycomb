@@ -85,6 +85,11 @@ type Bridge struct {
 	Image string `yaml:"image,omitempty" json:"image,omitempty"`
 	// BotAvatar is the mxc:// URI of the bot avatar Honeycomb uploaded.
 	BotAvatar string `yaml:"bot_avatar,omitempty" json:"-"`
+	// Imported bridges keep the names they had on the old server, because
+	// Synapse's rooms and users already use them.
+	AppserviceID     string `yaml:"appservice_id,omitempty" json:"-"`
+	UsernameTemplate string `yaml:"username_template,omitempty" json:"-"`
+	BotUsername      string `yaml:"bot_username,omitempty" json:"-"`
 
 	Secrets BridgeSecrets `yaml:"secrets" json:"-"`
 }
@@ -115,6 +120,14 @@ func NewBridgeSecrets() BridgeSecrets {
 		DBPassword:        RandomString(32),
 		PickleKey:         RandomString(48),
 	}
+}
+
+// ASID is the appservice ID Synapse knows the bridge by.
+func (b Bridge) ASID() string {
+	if b.AppserviceID != "" {
+		return b.AppserviceID
+	}
+	return b.ID
 }
 
 // Bridge returns the instance with the given ID.

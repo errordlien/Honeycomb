@@ -50,3 +50,19 @@ func TestGuardWarnsOnOpenRegistration(t *testing.T) {
 		t.Fatalf("expected one warning, got %+v", res)
 	}
 }
+
+func TestShQuote(t *testing.T) {
+	if got := shQuote(`/a/$(rm -rf x)'b`); got != `'/a/$(rm -rf x)'\''b'` {
+		t.Fatal(got)
+	}
+	ms := []mount{{"/mnt/old", "/data"}, {"/mnt/media", "/data/media_store"}}
+	if p, ok := hostPath(ms, "/data/media_store/x"); !ok || p != "/mnt/media/x" {
+		t.Fatal(p)
+	}
+	if p, ok := hostPath(ms, "/data/homeserver.yaml"); !ok || p != "/mnt/old/homeserver.yaml" {
+		t.Fatal(p)
+	}
+	if _, ok := hostPath(ms, "/datax/y"); ok {
+		t.Fatal("prefix match on a partial name")
+	}
+}

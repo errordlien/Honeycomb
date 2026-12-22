@@ -2,6 +2,7 @@
   import { followJob, get, post, put, type Job, type Settings, type State } from '../lib/api';
   import SettingsForm from '../lib/SettingsForm.svelte';
   import JobLog from '../lib/JobLog.svelte';
+  import ImportWizard from '../lib/ImportWizard.svelte';
 
   let { info, onchange }: { info: State; onchange: () => void } = $props();
 
@@ -104,7 +105,7 @@
       <button class="primary" disabled={busy}>Continue</button>
     </form>
   {:else if settings}
-    <form class="card" onsubmit={install}>
+    <div class="card">
       <h1>Set up your server</h1>
       <div class="modes">
         <button type="button" class={{ selected: mode === 'fresh' }} onclick={() => (mode = 'fresh')}>
@@ -118,27 +119,25 @@
       </div>
 
       {#if mode === 'import'}
-        <div class="notice">
-          Importing is coming in the next Honeycomb milestone. It will read your existing
-          <code>homeserver.yaml</code>, signing key, database and bridge configs, show you a dry run,
-          and move everything in while leaving your old setup untouched.
-        </div>
+        <ImportWizard {settings} {onchange} />
       {:else}
-        <SettingsForm bind:settings initial />
-        {#if error}<p class="error">{error}</p>{/if}
-        <button class="primary" disabled={busy || job?.state === 'running'}>Install</button>
-        <p class="muted small">
-          This downloads Synapse and PostgreSQL, creates the database, generates every config file and a
-          new signing key, and starts the server. It takes a few minutes the first time.
-        </p>
+        <form onsubmit={install}>
+          <SettingsForm bind:settings initial />
+          {#if error}<p class="error">{error}</p>{/if}
+          <button class="primary" disabled={busy || job?.state === 'running'}>Install</button>
+          <p class="muted small">
+            This downloads Synapse and PostgreSQL, creates the database, generates every config file and a
+            new signing key, and starts the server. It takes a few minutes the first time.
+          </p>
+          {#if job}<JobLog {job} />{/if}
+        </form>
       {/if}
-      {#if job}<JobLog {job} />{/if}
-    </form>
+    </div>
   {/if}
 </div>
 
 <style>
-  .setup { max-width: 720px; margin: 0 auto; }
+  .setup { max-width: 820px; margin: 0 auto; }
   .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 20px; }
   .modes button { text-align: left; display: grid; gap: 4px; padding: 14px; }
   .modes button.selected { border-color: var(--honey); background: #2c2338; }

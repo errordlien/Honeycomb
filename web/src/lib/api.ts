@@ -307,3 +307,92 @@ export interface MyAccount {
   canRemoveDevices: boolean;
   note?: string;
 }
+
+// --- Import -------------------------------------------------------------------
+
+export interface OldContainer {
+  id: string;
+  name: string;
+  image: string;
+  state: string;
+}
+
+export interface ImportNote {
+  key: string;
+  what: string;
+}
+
+export interface ImportSource {
+  container: string;
+  folder: string;
+  configPath: string;
+  dbHost: string;
+  dbPort: number;
+  bridges: Record<string, { container: string; folder: string }>;
+  skip: string[];
+}
+
+export interface ImportBridge {
+  id: string;
+  title: string;
+  container?: string;
+  image?: string;
+  running: boolean;
+  logins: number;
+  dbBytes: number;
+  dbInUse: number;
+  dbError?: string;
+  bridge: {
+    type: string;
+    registration: { id: string; url: string; bot: string; prefix: string };
+    usernameTemplate: string;
+    botUsername: string;
+    database: { kind: string; host?: string; port?: number; name?: string; path?: string };
+    carried: string[] | null;
+    dropped: ImportNote[] | null;
+    blockers: string[] | null;
+    warnings: string[] | null;
+  };
+}
+
+export interface ImportPlan {
+  container?: string;
+  image?: string;
+  running: boolean;
+  synapse: {
+    serverName: string;
+    publicBaseUrl: string;
+    openRegistration: boolean;
+    maxUploadMb: number;
+    database: { kind: string; host?: string; port?: number; name?: string; path?: string };
+    mediaPath: string;
+    signingKeyPath: string;
+    carried: string[] | null;
+    replaced: ImportNote[] | null;
+    dropped: ImportNote[] | null;
+  };
+  signingKey: string;
+  users: number;
+  admins: string[] | null;
+  rooms: number;
+  dbBytes: number;
+  dbInUse: number;
+  dbError?: string;
+  dbVersion?: string;
+  mediaBytes: number;
+  mediaError?: string;
+  bridges: ImportBridge[] | null;
+  appservices: ImportNote[] | null;
+  blockers: string[] | null;
+  warnings: string[] | null;
+  ok: boolean;
+}
+
+export interface ImportOptions {
+  adminUser: string;
+  stopOld: boolean;
+  synapseHostPort: number;
+  uid: number;
+  gid: number;
+  proxy: string;
+}

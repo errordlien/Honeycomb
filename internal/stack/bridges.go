@@ -239,7 +239,10 @@ func (m *Manager) writeRegistrations(s settings.Settings) error {
 			os.Remove(filepath.Join(dir, e.Name()))
 		}
 	}
-	return nil
+	// Synapse runs as the service user and must be able to read them, even
+	// when they're rewritten for a config check after the directory was
+	// handed over.
+	return chownTree(dir, s.Host.UID, s.Host.GID)
 }
 
 func (m *Manager) bridgeSpec(svc string, s settings.Settings, configHash string) docker.ContainerSpec {

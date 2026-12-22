@@ -8,13 +8,14 @@ Honeycomb is a self-hosted Matrix server you run and configure entirely from a w
 
 ## Status
 
-This is **milestone 4**: everything from M1 (the controller, a fresh install of Synapse and PostgreSQL, simple settings, the Advanced YAML editor with validation and automatic rollback, reverse proxy configs), M2 (the mautrix bridges) and M3 (sign-in through Matrix Authentication Service with any OpenID Connect provider, Sygnal push for Nectar, Matrix calls with screen sharing through LiveKit), plus users, usage and a page where each person connects their own bridges. See [the roadmap](#roadmap) for what comes next.
+This is **milestone 5**: everything from M1 (the controller, a fresh install of Synapse and PostgreSQL, simple settings, the Advanced YAML editor with validation and automatic rollback, reverse proxy configs), M2 (the mautrix bridges) and M3 (sign-in through Matrix Authentication Service with any OpenID Connect provider, Sygnal push for Nectar, Matrix calls with screen sharing through LiveKit), M4 (users, usage and a page where each person connects their own bridges), plus importing an existing Synapse server and its bridges. See [the roadmap](#roadmap) for what comes next.
 
 | Works now | Coming next |
 |---|---|
-| Fresh install wizard | Import an existing Synapse and its bridges (M5) |
-| Synapse + PostgreSQL, pinned and health-checked | Unraid template, backups, one-click updates (M6) |
-| Simple settings for the options that matter | Add bridge accounts from inside Nectar (M7) |
+| Fresh install wizard | Unraid template, backups, one-click updates (M6) |
+| Import an existing Synapse and its bridges, with a dry run | Add bridge accounts from inside Nectar (M7) |
+| Synapse + PostgreSQL, pinned and health-checked | |
+| Simple settings for the options that matter | |
 | Advanced view: edit the real YAML, validate, apply, roll back | |
 | Caddy, nginx and Traefik config, plus outside checks | |
 | Bridges: WhatsApp, Signal, Messenger, Instagram, LinkedIn, Google Messages, with logins in the browser | |
@@ -41,11 +42,29 @@ Open `http://<your server>:8080`, enter the setup token, choose an admin passwor
 
 `HONEYCOMB_DATA` must be an absolute path, and it must be the same path inside and outside the container (the compose file handles this). Honeycomb's services are started by the host's Docker, which needs host paths for their volumes.
 
+### Moving an existing server in
+
+Choose **Import an existing server** in the setup form instead of filling it in. See [Importing](#importing) below.
+
 ### Then
 
 1. Open **Proxy & checks**, copy the generated config into your reverse proxy ([Caddy](docs/proxy/caddy.md), [nginx](docs/proxy/nginx.md) or [Traefik](docs/proxy/traefik.md)) and reload it.
 2. Press **Run checks** to confirm DNS, `.well-known`, the client API and federation all work.
 3. Sign in from Nectar with just your server name.
+
+## Importing
+
+Honeycomb can take over a Synapse server you already run, with its bridges. Pick the old Synapse container (or, if it doesn't run in Docker on this machine, the folder that holds its `homeserver.yaml`) and run the **dry run**. It reads everything and changes nothing, then shows what will come across:
+
+- **The server itself:** server name and signing key exactly as they were (so federation and every room keep working), secrets (so existing sessions and access tokens keep working), the sign-up, upload, presence and preview settings, and every other `homeserver.yaml` setting Honeycomb has no form for, such as `oidc_providers`, `email` or `retention`, which land in the Advanced view as they were. Settings that only make sense on the old machine (TLS files, workers, Python modules, metrics) are listed as left out, with the reason.
+- **The data:** Synapse's PostgreSQL database (dumped and restored into Honeycomb's), or a SQLite database moved to PostgreSQL with Synapse's own `synapse_port_db`, and the media folder.
+- **The bridges:** found from Synapse's appservice registrations, whose address names the bridge's container. Each keeps its appservice ID and tokens, its bot and ghost user IDs, its encryption key, its database (PostgreSQL is copied in; SQLite is copied and stays SQLite) and every setting you changed from the defaults. An old mautrix-meta bridge in Instagram mode becomes the new mautrix-instagram bridge, which takes the same database. Anything Honeycomb can't find shows here, with a box to choose its container or folder, or to leave it behind.
+
+The import itself stops the old containers (if you let it), checks nothing is still connected to the old database, copies everything, starts Synapse on the imported data and then each bridge. The old install is never changed: the old folders are only ever mounted read-only, and the old containers are stopped, not removed. To go back, stop Honeycomb's and start the old ones again. Turn off the old containers' autostart afterwards, then point your reverse proxy at Honeycomb.
+
+What it doesn't take yet: a server that already signs in through MAS, and media kept in S3 or another storage provider. Import into a fresh Honeycomb (an empty data folder); importing over a running Honeycomb isn't supported.
+
+![Import](docs/images/import.png)
 
 ## Settings and the Advanced view
 
@@ -156,6 +175,8 @@ For UI work, run `npm run dev` in `web/` (it proxies `/api` to `127.0.0.1:8080`)
 
 `tests/integration.sh <image>` does a real install behind the socket proxy, then checks validation, apply and rollback, and adds, edits, rolls back and removes a WhatsApp bridge (`SKIP_BRIDGES=1` skips that part), then moves sign-in to MAS and checks that sessions and passwords survive (`SKIP_MAS=1` skips that), then sets up push with a made-up Firebase key, and finally turns calls on, checks what Synapse advertises, rolls back a broken LiveKit config and turns calls off. CI runs it on every pull request. `HC_KEEP=1` leaves a passing run up on port 18080 (admin password `integration-test-pw`) to try the UI against.
 
+`tests/import.sh <image>` builds an old server the usual Docker way (Synapse, PostgreSQL and a WhatsApp bridge, each in its own container on its own network), fills it with accounts, a room, a message and an upload, then imports it into a fresh Honeycomb and checks that passwords, old access tokens, messages, media, the signing key and the bridge's identity, settings and data all came across. CI runs it too.
+
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it fits together.
 
 ## Roadmap
@@ -163,8 +184,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it fits together.
 1. **M1** Core and fresh install
 2. **M2** Bridges, with Nectar's settings preset and browser logins
 3. **M3** MAS login with any OIDC provider, Sygnal push, and Matrix calls
-4. **M4** Users and usage: create users, CPU, memory and storage per service and per user, bridges per user (this release)
-5. **M5** Import and migrate an existing Synapse and its bridges
+4. **M4** Users and usage: create users, CPU, memory and storage per service and per user, bridges per user, and a page for every user
+5. **M5** Import and migrate an existing Synapse and its bridges (this release)
 6. **M6** Ready for others: Unraid template, backups, updates, docs
 7. **M7** Nectar integration
 8. Later: IRC, WeChat, Synapse workers

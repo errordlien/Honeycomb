@@ -56,6 +56,7 @@ type Docker interface {
 	Inspect(ctx context.Context, id string) (*docker.ContainerInfo, error)
 	Logs(ctx context.Context, id string, tail int) (string, error)
 	EnsureNetwork(ctx context.Context, name string) error
+	List(ctx context.Context) ([]docker.ContainerSummary, error)
 }
 
 // Manager coordinates every change to the running services.
