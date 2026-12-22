@@ -11,6 +11,7 @@
   import SignIn from './pages/SignIn.svelte';
   import Push from './pages/Push.svelte';
   import Calls from './pages/Calls.svelte';
+  import AI from './pages/AI.svelte';
   import Users from './pages/Users.svelte';
   import Usage from './pages/Usage.svelte';
   import Backups from './pages/Backups.svelte';
@@ -32,6 +33,7 @@
     { id: 'signin', label: 'Sign-in' },
     { id: 'push', label: 'Push' },
     { id: 'calls', label: 'Calls' },
+    { id: 'ai', label: 'AI access' },
     { id: 'backups', label: 'Backups' },
     { id: 'updates', label: 'Updates' },
     { id: 'settings', label: 'Settings' },
@@ -103,6 +105,8 @@
       <Push />
     {:else if page === 'calls'}
       <Calls />
+    {:else if page === 'ai'}
+      <AI />
     {:else if page === 'users'}
       <Users />
     {:else if page === 'usage'}

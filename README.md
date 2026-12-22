@@ -26,6 +26,7 @@ This is **milestone 7**: everything from M1 (the controller, a fresh install of 
 | Users: create, invite, reset passwords, make admin, deactivate, with or without MAS | |
 | Usage: CPU, memory, files and database per service; uploads and bridged accounts per person | |
 | A page for everyone else: people sign in with their own Matrix account and connect their own bridges | |
+| AI access: people connect ChatGPT, Claude, Lumo and others to their own chats with a personal API key (MCP) | |
 | Voice and video calls and screen sharing in Matrix rooms (LiveKit + lk-jwt-service), for Nectar, Element and Element Call | |
 
 ## Install
@@ -181,6 +182,33 @@ Nectar finds Honeycomb by itself and adds **Settings > Bridges** (on Windows, **
 
 This needs one extra line in your reverse proxy: `/_honeycomb/` on the Matrix address goes to Honeycomb's port 8080. The configs on the **Proxy** page include it. Only Honeycomb's app API answers there, never the admin pages, and every call needs the person's own Matrix access token. `/.well-known/matrix/client` says where it is (`net.hive.honeycomb`).
 
+## AI access
+
+The **AI access** page lets people connect ChatGPT, Claude, Lumo or any other assistant that speaks [MCP](https://modelcontextprotocol.io/) to their own chats, to list and search them, read messages and answer. It's off until the admin turns it on.
+
+![AI access](docs/images/ai-access.png)
+
+1. Pick the AI address, its own subdomain such as `https://ai.example.com/`, add a DNS record for it and **turn AI access on**. Assistants like ChatGPT and Claude connect from their own servers, so this address has to be reachable from the internet. Honeycomb answers nothing but AI access there: its own pages stay where they are.
+2. Add the AI block from the **Proxy** page and run the checks.
+3. Each person makes API keys on **My account**, one per assistant, either read only or read and send. A key reaches the chats of the person who made it and nobody else's, is shown once, and stops working the moment it's deleted. Making one needs a sign-in to Honeycomb from the last 30 minutes.
+4. Encrypted chats, which includes bridged WhatsApp, Signal and Messenger chats, stay closed until the person enters their recovery key on the same card. It's used once and not stored. It verifies the AI session as one of their devices and opens their key backup for older messages.
+
+How each assistant takes the key (December 2026):
+
+| Assistant | How it connects |
+|---|---|
+| ChatGPT | Has no field for an API key. Add an app with the address and OAuth; Honeycomb's sign-in page opens and you paste the key there. |
+| Claude | Add a custom connector with the address, press Connect and paste the key on Honeycomb's page. |
+| Lumo | Desktop app only. Add an MCP server with the address. Its docs don't say how it signs in. It runs actions without asking by default, so set `send_message` to ask first or use a read-only key. |
+| Anything else, such as scripts and coding agents | `Authorization: Bearer hny_…` or `X-API-Key: hny_…` on `https://ai.example.com/mcp`. |
+
+Before you turn it on, know that:
+
+- Whatever an assistant reads goes to the company that runs it, including what other people wrote.
+- After someone opens their encrypted chats, this server holds the keys to read them until they delete their last API key, or the admin turns AI access off and deletes everyone's keys.
+- A message can try to talk an assistant into something. Honeycomb tells assistants to treat messages as text and not as instructions, and limits each person to 20 sent messages a minute, but keep your assistant asking before it sends.
+- API keys and AI sessions aren't in backups. After a restore, people make new keys.
+
 ## Backups
 
 The **Backups** page backs up every night at 3am by default (the `TZ` variable's time) and keeps the last seven. A backup is a folder named `honeycomb-YYYYMMDD-HHMMSS` that holds:
@@ -214,9 +242,11 @@ HONEYCOMB_DATA_DIR=/tmp/hc HONEYCOMB_HOST_DATA_DIR=/tmp/hc go run ./cmd/honeycom
 
 For UI work, run `npm run dev` in `web/` (it proxies `/api` to `127.0.0.1:8080`).
 
-`tests/integration.sh <image>` does a real install behind the socket proxy, then checks validation, apply and rollback, and adds, edits, rolls back and removes a WhatsApp bridge (`SKIP_BRIDGES=1` skips that part), then moves sign-in to MAS and checks that sessions and passwords survive (`SKIP_MAS=1` skips that), then sets up push with a made-up Firebase key, turns calls on, checks what Synapse advertises, rolls back a broken LiveKit config and turns calls off, and finally makes backups, checks the updates list, and restores the newest backup into a fresh Honeycomb that finds its own host folder. CI runs it on every pull request. `HC_KEEP=1` leaves a passing run up on port 18080 (admin password `integration-test-pw`) to try the UI against.
+`tests/integration.sh <image>` does a real install behind the socket proxy, then checks validation, apply and rollback, and adds, edits, rolls back and removes a WhatsApp bridge (`SKIP_BRIDGES=1` skips that part), then moves sign-in to MAS and checks that sessions and passwords survive (`SKIP_MAS=1` skips that), then sets up push with a made-up Firebase key, turns calls on, checks what Synapse advertises, rolls back a broken LiveKit config and turns calls off, and finally makes backups, checks the updates list, and restores the newest backup into a fresh Honeycomb that finds its own host folder. CI runs it on every pull request. It also turns AI access on and uses a key over MCP before and after the move to MAS. `HC_KEEP=1` leaves a passing run up on port 18080 (admin password `integration-test-pw`) to try the UI against.
 
 `tests/import.sh <image>` builds an old server the usual Docker way (Synapse, PostgreSQL and a WhatsApp bridge, each in its own container on its own network), fills it with accounts, a room, a message and an upload, then imports it into a fresh Honeycomb and checks that passwords, old access tokens, messages, media, the signing key and the bridge's identity, settings and data all came across. CI runs it too.
+
+`tests/ai.sh` starts a throwaway Synapse and tests AI access against it: API keys, the MCP tools, and encrypted chats opened with a recovery key and key backup. It needs only Docker and Go.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it fits together.
 

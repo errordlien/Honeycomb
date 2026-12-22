@@ -13,6 +13,7 @@ Honeycomb is a single Go binary with the web UI built in. It runs in its own con
             synapse/         homeserver.yaml, signing.key, media_store,
                              appservices/ (bridge registrations)
             bridges/<id>/    each bridge's config.yaml
+            ai/              API key hashes and AI sessions
             postgres/        database files
 ```
 
@@ -29,6 +30,7 @@ Honeycomb is a single Go binary with the web UI built in. It runs in its own con
 | `internal/bridges` | The bridge catalogue (pinned images), each bridge's generated config and Synapse registration, and the guard rails for bridge edits. |
 | `internal/proxy` | Generates Caddy, nginx and Traefik config, and the `.well-known` bodies. |
 | `internal/checks` | DNS, client API, `.well-known` and federation checks from outside. |
+| `internal/ai` | AI access: API keys, the OAuth sign-in page, the MCP tools, and the Matrix sessions (with encryption) they use. |
 | `internal/auth` | Setup token, admin password (bcrypt), signed session cookie, login throttling. |
 | `internal/api` | JSON API and the embedded UI. Also serves `/.well-known/matrix/*` publicly. |
 | `web/` | Svelte 5 + Vite single-page app, embedded at build time. |
@@ -134,6 +136,17 @@ Honeycomb finds its own host data path by inspecting its own container (hostname
 
 `internal/api/client.go`, under `/_honeycomb/client/v1` on the Matrix address. The generated proxy configs forward only `/_honeycomb/` to Honeycomb, so the admin pages stay on the LAN port. `GET info` is open (apps use it to find Honeycomb); the rest needs `Authorization: Bearer <Matrix access token>`. Honeycomb asks Synapse's `whoami` whose token it is (this works for MAS tokens too) and keeps the answer for two minutes, keyed by a SHA-256 of the token. Guests, other servers' users and the service account are refused. `GET bridges` lists the enabled bridges; `bridges/{id}/provision/{path}` goes through the same `provisionAs` and route allow-list as the portal, with `user_id` set to the token's owner. Errors use the Matrix shape (`errcode`, `error`). `/.well-known/matrix/client` carries `"net.hive.honeycomb": {"api": ".../_honeycomb/client/v1"}`.
 
+## AI access (MCP)
+
+`internal/ai` serves an MCP endpoint (Streamable HTTP, stateless, the official Go SDK) at `/mcp` on the AI host.
+
+- **Address.** The AI host shares port 8080 with the UI. `api.splitAI` looks at the `Host` header before anything else: requests for the AI host only ever reach the AI handler, and get 404 while AI access is off. The generated proxy configs also forward only `ai.PublicPaths`. The settings refuse an AI host that another service uses, and the API refuses the host the admin is using at that moment.
+- **Keys.** `hny_…`, 256 random bits, stored as SHA-256 hashes in `ai/keys.json`. A key carries its owner's Matrix ID and whether it may send; `send_message` isn't offered to read-only keys.
+- **OAuth.** ChatGPT and Claude can't present an API key, so Honeycomb is also a small authorization server: dynamic client registration with signed, stateless client IDs, PKCE S256 only, `iss` in the response, and a consent page where the person pastes their API key. The access token (1 hour) and rotating refresh token belong to that key and end with it.
+- **Sessions.** The first key signs in as its owner on a device of its own, "Honeycomb AI access": before MAS through the double puppeting appservice, with MAS through `mas-cli manage issue-compatibility-token` without admin rights. Every Matrix request uses that person's token, so Synapse enforces what they can see. Deleting the last key signs it out and deletes `ai/users/<hash>/`.
+- **Encryption.** The recovery key opens secret storage. Honeycomb checks that the cross-signing keys there match the published ones, publishes device keys for its session, signs them with the self-signing key and keeps the key backup's private key; the recovery key and cross-signing keys aren't kept. A sync that asks for no rooms receives message keys, missing ones come from the backup, and each send uses a fresh megolm session shared with the room's current devices. mautrix-go does the cryptography (goolm, no cgo).
+- **Reading.** Chats come from Synapse's sliding sync, messages from `/messages`. Search looks through recent messages itself, since Synapse can't search encrypted text.
+
 ## Labels
 
 Everything Honeycomb creates carries `net.hive.honeycomb.managed=true`. It refuses to replace a container with the same name that lacks this label, so it can't clobber something you set up by hand.
@@ -144,4 +157,5 @@ Everything Honeycomb creates carries `net.hive.honeycomb.managed=true`. It refus
 - The local root admin password protects the UI. It's permanent and checked by Honeycomb alone (bcrypt in `honeycomb.yaml`), so it works when MAS, Synapse or the provider is down. Once sign-in goes through MAS and Honeycomb's address is set, the admin can also sign in with their Matrix account: Honeycomb is a confidential OAuth client in MAS (authorization code with PKCE, state in a signed 10-minute cookie), swaps the code with MAS over the Docker network, and only lets in the Matrix ID set as the admin. Put the UI behind your LAN or VPN, not on the open internet.
 - The LiveKit API secret and the call appservice tokens stay in `honeycomb.yaml`, `calls/livekit.yaml` and the registration file, and are never sent to the browser. The token service is public (apps need it) but only hands out tokens to people Synapse says are in the room.
 - Provider client secrets and MAS's keys stay in `honeycomb.yaml` and `mas/config.yaml` (both `0600`) and are never sent to the browser.
+- AI access is the one part of Honeycomb meant for the open internet. It's limited to its own host and paths, and to one person's chats per key. Once a person opens their encrypted chats, `ai/users/` holds keys that decrypt them, so anyone with root on the server can read them. The folder is left out of backups.
 - API writes require `Content-Type: application/json` and a `SameSite=Strict` session cookie, which blocks cross-site requests.

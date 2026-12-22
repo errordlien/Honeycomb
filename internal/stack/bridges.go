@@ -181,7 +181,8 @@ func (m *Manager) writeBridgeFiles(svc string, s settings.Settings, config []byt
 }
 
 // registrations returns the appservice registration files Synapse loads:
-// one per enabled bridge plus the shared double-puppet appservice.
+// one per enabled bridge plus the shared double-puppet appservice, which AI
+// access also uses.
 func (m *Manager) registrations(s settings.Settings) (map[string][]byte, error) {
 	out := map[string][]byte{}
 	if s.Calls.Enabled && s.Calls.HasSecrets() {
@@ -191,11 +192,7 @@ func (m *Manager) registrations(s settings.Settings) (map[string][]byte, error) 
 		}
 		out[render.CallsRegistrationFile] = data
 	}
-	enabled := s.EnabledBridges()
-	if len(enabled) == 0 {
-		return out, nil
-	}
-	for _, b := range enabled {
+	for _, b := range s.EnabledBridges() {
 		base, err := m.Base(BridgeService(b.ID), s)
 		if err != nil {
 			return nil, err
@@ -209,6 +206,9 @@ func (m *Manager) registrations(s settings.Settings) (map[string][]byte, error) 
 			return nil, err
 		}
 		out[b.ID+".yaml"] = data
+	}
+	if !s.NeedsDoublePuppet() {
+		return out, nil
 	}
 	data, err := yamlx.Marshal(bridges.DoublePuppetRegistration(s))
 	if err != nil {

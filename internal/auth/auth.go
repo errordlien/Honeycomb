@@ -222,3 +222,22 @@ func (a *Auth) User(r *http.Request) string {
 	}
 	return string(id)
 }
+
+// FreshSignIn reports whether the session behind r started within d. Things
+// that give lasting access ask for this, so an old copied cookie can't.
+func (a *Auth) FreshSignIn(r *http.Request, d time.Duration) bool {
+	name := cookieName
+	if a.User(r) != "" {
+		name = userCookie
+	} else if !a.Authenticated(r) {
+		return false
+	}
+	c, err := r.Cookie(name)
+	if err != nil {
+		return false
+	}
+	// Both cookies start with their expiry, covered by the signature.
+	exp, _, _ := strings.Cut(c.Value, ".")
+	n, err := strconv.ParseInt(exp, 10, 64)
+	return err == nil && time.Until(time.Unix(n, 0)) > sessionTTL-d
+}

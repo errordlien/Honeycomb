@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/errordlien/honeycomb/internal/ai"
 	"github.com/errordlien/honeycomb/internal/render"
 	"github.com/errordlien/honeycomb/internal/settings"
 )
@@ -149,6 +150,9 @@ func SygnalUpstream(s settings.Settings) string {
 	return fmt.Sprintf("%s:%d", host, s.Push.HostPort)
 }
 
+// AIEnabled reports whether the proxy should route the AI access host.
+func AIEnabled(s settings.Settings) bool { return s.AI.Enabled && s.AI.Host() != "" }
+
 // Generate returns config for kind (caddy, nginx or traefik).
 func Generate(kind string, s settings.Settings) (Config, error) {
 	switch kind {
@@ -203,6 +207,26 @@ func caddy(s settings.Settings) Config {
 	}
 }
 `, s.Calls.Host(), CallsAuthUpstream(s), LiveKitUpstream(s), s.Calls.TCPPort, s.Calls.UDPPort)
+	}
+	if AIEnabled(s) {
+		// Only the paths AI access uses, so an old block left behind after
+		// the address changes can't show Honeycomb's own pages.
+		var paths []string
+		for _, p := range ai.PublicPaths {
+			paths = append(paths, strings.TrimSuffix(p, "/")+map[bool]string{true: "/*", false: "*"}[strings.HasSuffix(p, "/")])
+		}
+		fmt.Fprintf(&b, `
+# AI access (MCP). Only these paths go to Honeycomb.
+%[1]s {
+	@ai path %[2]s
+	handle @ai {
+		reverse_proxy %[3]s
+	}
+	handle {
+		respond 404
+	}
+}
+`, s.AI.Host(), strings.Join(paths, " "), HoneycombUpstream(s))
 	}
 	fmt.Fprintf(&b, `
 %[1]s {
@@ -349,6 +373,36 @@ server {
 }
 `, s.Calls.Host(), CallsAuthUpstream(s), LiveKitUpstream(s), s.Calls.TCPPort, s.Calls.UDPPort)
 	}
+	if AIEnabled(s) {
+		var paths []string
+		for _, p := range ai.PublicPaths {
+			paths = append(paths, strings.ReplaceAll(p, ".", `\.`))
+		}
+		fmt.Fprintf(&b, `
+# AI access (MCP). Only these paths go to Honeycomb. Keep the Host line as it
+# is: Honeycomb uses it to answer with AI access and never its own pages.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name %[1]s;
+    ssl_certificate     /etc/ssl/%[1]s/fullchain.pem;
+    ssl_certificate_key /etc/ssl/%[1]s/privkey.pem;
+
+    location ~ ^(%[2]s) {
+        proxy_pass http://%[3]s;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Host %[1]s;
+        proxy_http_version 1.1;
+        proxy_read_timeout 120s;
+    }
+    location / {
+        return 404;
+    }
+}
+`, s.AI.Host(), strings.Join(paths, "|"), HoneycombUpstream(s))
+	}
 	fmt.Fprintf(&b, `
 server {
     listen 443 ssl;
@@ -440,6 +494,20 @@ func traefik(s settings.Settings) Config {
       tls:
         certResolver: letsencrypt
 `, s.PublicHost())
+	}
+	if AIEnabled(s) {
+		var paths []string
+		for _, p := range ai.PublicPaths {
+			paths = append(paths, "PathPrefix(`"+p+"`)")
+		}
+		// The well-known service is Honeycomb itself.
+		fmt.Fprintf(&b, `    honeycomb-ai:
+      rule: "Host(`+"`%s`"+`) && (%s)"
+      entryPoints: [websecure]
+      service: honeycomb-wellknown
+      tls:
+        certResolver: letsencrypt
+`, s.AI.Host(), strings.Join(paths, " || "))
 	}
 	if CallsEnabled(s) {
 		fmt.Fprintf(&b, `    honeycomb-livekit:

@@ -10,10 +10,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 	_ "time/tzdata" // scheduled backups use the TZ variable's local time
 
+	"github.com/errordlien/honeycomb/internal/ai"
 	"github.com/errordlien/honeycomb/internal/api"
 	"github.com/errordlien/honeycomb/internal/auth"
 	"github.com/errordlien/honeycomb/internal/docker"
@@ -114,6 +116,15 @@ func run() error {
 
 	go scheduleBackups(ctx, store, mgr, runner)
 
+	ai.Version = api.Version
+	assistants, err := ai.New(store, mgr, filepath.Join(dataDir, "ai"), a.Sign)
+	if err != nil {
+		return err
+	}
+	aiDone := make(chan struct{})
+	go func() { assistants.Run(ctx); close(aiDone) }()
+	defer func() { stop(); <-aiDone }()
+
 	srv := &http.Server{
 		Addr: listen,
 		Handler: (&api.Server{
@@ -121,6 +132,7 @@ func run() error {
 			Settings: store,
 			Stack:    mgr,
 			Jobs:     runner,
+			AI:       assistants,
 			UI:       web.FS(),
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,

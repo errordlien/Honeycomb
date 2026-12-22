@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { bytes, get, post, type MyAccount } from '../lib/api';
+  import AIAccess from '../lib/AIAccess.svelte';
   import BridgeLogin from '../lib/BridgeLogin.svelte';
 
   let { admin = false }: { admin?: boolean } = $props();
@@ -78,6 +79,8 @@
       <p class="muted">The admin hasn't turned on any bridges yet.</p>
     {/each}
   </div>
+
+  <AIAccess />
 
   <div class="card">
     <h2>Devices</h2>

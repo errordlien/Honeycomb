@@ -35,7 +35,14 @@ func (s *Server) changeUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.startJob(w, "Change "+id, func(ctx context.Context, log func(string, ...any)) error {
-		return s.Stack.ChangeUser(ctx, id, req, log)
+		if err := s.Stack.ChangeUser(ctx, id, req, log); err != nil || req.Action != "deactivate" {
+			return err
+		}
+		// They can't sign in to delete their AI keys any more.
+		if err := s.AI.Forget(ctx, id); err != nil {
+			log("Warning: ending their AI access: %v", err)
+		}
+		return nil
 	})
 }
 

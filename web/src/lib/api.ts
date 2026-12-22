@@ -438,3 +438,41 @@ export interface UpdatesInfo {
   services: ImageUpdate[];
   honeycomb: { current: string; latest?: string; url?: string; notes?: string; newer?: boolean; note?: string };
 }
+
+// --- AI access ------------------------------------------------------------------
+
+export interface AIInfo {
+  enabled: boolean;
+  publicUrl: string;
+  suggestedUrl: string;
+  mcpUrl: string;
+  people: number;
+  keys: number;
+}
+
+export interface AIKey {
+  id: string;
+  name: string;
+  hint: string;
+  canSend: boolean;
+  created: string;
+  lastUsed: string | null;
+  /** Assistants that signed in with this key. */
+  apps: string[] | null;
+}
+
+export interface MyAI {
+  enabled: boolean;
+  url: string;
+  keys: AIKey[];
+  connected: boolean;
+  /** Encrypted chats can be read. */
+  encrypted: boolean;
+  /** Older encrypted messages can be read from the key backup. */
+  history: boolean;
+  /** The person reset their encryption, so the recovery key is needed again. */
+  outdated: boolean;
+  /** The session is gone and needs Reconnect; other problems pass. */
+  ended: boolean;
+  problem?: string;
+}

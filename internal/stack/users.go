@@ -47,12 +47,18 @@ func (e *synapseError) Error() string {
 
 // synapseCall makes one Synapse API request. out may be nil.
 func synapseCall(ctx context.Context, method, path, token string, body, out any) error {
+	return matrixCall(ctx, synapseURL, method, path, token, body, out)
+}
+
+// matrixCall is synapseCall for any base URL, for the sign-in routes MAS
+// answers in Synapse's place.
+func matrixCall(ctx context.Context, base, method, path, token string, body, out any) error {
 	var rd io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
 		rd = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, synapseURL+path, rd)
+	req, err := http.NewRequestWithContext(ctx, method, base+path, rd)
 	if err != nil {
 		return err
 	}
@@ -64,7 +70,7 @@ func synapseCall(ctx context.Context, method, path, token string, body, out any)
 	}
 	resp, err := synapseClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("couldn't reach Synapse: %w", err)
+		return fmt.Errorf("couldn't reach the Matrix server: %w", err)
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
@@ -582,7 +588,7 @@ func (m *Manager) CreateInvite(ctx context.Context, days int) (Invite, error) {
 		inv.ExpiresAt = &exp
 	}
 	if s.Auth.Enabled {
-		args := []string{"manage", "issue-user-registration-token", "-c", render.MASConfigPath, "--token", token, "--usage-limit", "1"}
+		args := []string{"manage", "issue-user-registration-token", "-c", render.MASConfigPath, "--token=" + token, "--usage-limit", "1"}
 		if days > 0 {
 			args = append(args, "--expires-in", fmt.Sprint(days*86400))
 		}

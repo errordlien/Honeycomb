@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/errordlien/honeycomb/internal/ai"
 	"github.com/errordlien/honeycomb/internal/auth"
 	"github.com/errordlien/honeycomb/internal/checks"
 	"github.com/errordlien/honeycomb/internal/jobs"
@@ -30,6 +31,7 @@ type Server struct {
 	Settings *settings.Store
 	Stack    *stack.Manager
 	Jobs     *jobs.Runner
+	AI       *ai.Service
 	UI       fs.FS
 }
 
@@ -47,6 +49,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/me/login", s.portalLogin)
 	mux.Handle("GET /api/me", s.userAuthed(s.myAccount))
 	mux.Handle("POST /api/me/devices/{device}/remove", s.userAuthed(s.removeMyDevice))
+	mux.Handle("GET /api/me/ai", s.userAuthed(s.myAI))
+	mux.Handle("POST /api/me/ai/keys", s.userAuthed(s.createMyKey))
+	mux.Handle("POST /api/me/ai/keys/{key}/delete", s.userAuthed(s.deleteMyKey))
+	mux.Handle("POST /api/me/ai/reconnect", s.userAuthed(s.reconnectMyAI))
+	mux.Handle("POST /api/me/ai/encryption", s.userAuthed(s.encryptMyAI))
 	mux.Handle("GET /api/me/bridges/{id}/provision/{path...}", s.userAuthed(s.myProvision))
 	mux.Handle("POST /api/me/bridges/{id}/provision/{path...}", s.userAuthed(s.myProvision))
 
@@ -105,6 +112,10 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/calls/disable", s.authed(s.enableCalls(false)))
 	mux.Handle("POST /api/calls/test", s.authed(s.testCalls))
 
+	mux.Handle("GET /api/ai", s.authed(s.getAI))
+	mux.Handle("PUT /api/ai", s.authed(s.putAI))
+	mux.Handle("POST /api/ai/forget", s.authed(s.forgetAI))
+
 	mux.Handle("GET /api/users", s.authed(s.listUsers))
 	mux.Handle("POST /api/users", s.authed(s.createUser))
 	mux.Handle("POST /api/users/{id}/change", s.authed(s.changeUser))
@@ -121,7 +132,19 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /.well-known/matrix/client", s.wellKnown(proxy.WellKnownClient))
 
 	mux.Handle("/", s.ui())
-	return securityHeaders(mux)
+	return s.splitAI(securityHeaders(mux))
+}
+
+// splitAI sends the public AI address to the MCP endpoint and nothing else,
+// so putting that address on the internet never exposes this UI.
+func (s *Server) splitAI(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.AI != nil && s.AI.Handles(r) {
+			s.AI.ServeHTTP(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func securityHeaders(next http.Handler) http.Handler {
@@ -271,7 +294,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	// Fields the UI never sees stay as they are.
 	next.Version, next.SetupComplete, next.Admin, next.Secrets = cur.Version, cur.SetupComplete, cur.Admin, cur.Secrets
 	next.Postgres.Password = cur.Postgres.Password
-	next.Bridges, next.DoublePuppet, next.Auth, next.Push, next.Calls = cur.Bridges, cur.DoublePuppet, cur.Auth, cur.Push, cur.Calls
+	next.Bridges, next.DoublePuppet, next.Auth, next.Push, next.Calls, next.AI = cur.Bridges, cur.DoublePuppet, cur.Auth, cur.Push, cur.Calls, cur.AI
 	if err := next.Validate(); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
