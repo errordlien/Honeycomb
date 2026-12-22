@@ -99,6 +99,8 @@ The **Push** page runs [Sygnal](https://github.com/matrix-org/sygnal), which wak
 
 The **Calls** page runs [LiveKit](https://github.com/livekit/livekit) (the media server) and [lk-jwt-service](https://github.com/element-hq/lk-jwt-service) (which gives people in a room a ticket to its call), and sets up Synapse to offer them to apps. This is MatrixRTC, the standard Matrix calls use in Element Call, Element X and Nectar. It only works in Matrix rooms: bridged chats can't carry calls.
 
+![Calls](docs/images/calls.png)
+
 1. Pick the calls address, its own subdomain such as `https://rtc.example.com/`, and add a DNS record for it.
 2. **Turn calls on.** Synapse restarts once with the call settings.
 3. Add the calls block from the **Proxy** page: `/livekit/jwt/` goes to lk-jwt-service with the prefix removed, everything else to LiveKit (WebSockets).
