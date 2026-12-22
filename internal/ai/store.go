@@ -47,6 +47,12 @@ type Key struct {
 	CanSend  bool      `json:"canSend"`
 	Created  time.Time `json:"created"`
 	LastUsed time.Time `json:"lastUsed"`
+	// Public locks things so that only this key opens them (see lock.go).
+	Public []byte `json:"public"`
+
+	// seed opens what's locked to the key. It comes from the token a request
+	// brought and is never written down.
+	seed []byte
 }
 
 // Grant is an app that signed in with a key through the OAuth pages. It
@@ -60,6 +66,10 @@ type Grant struct {
 	Refresh     string    `json:"refresh"`
 	PrevRefresh string    `json:"prevRefresh,omitempty"`
 	PrevUntil   time.Time `json:"prevUntil"`
+	// The API key's seed, each copy readable only with that token.
+	AccessSeed  []byte    `json:"accessSeed,omitempty"`
+	RefreshSeed []byte    `json:"refreshSeed,omitempty"`
+	PrevSeed    []byte    `json:"prevSeed,omitempty"`
 	Created     time.Time `json:"created"`
 }
 
@@ -131,22 +141,25 @@ func (st *store) lookup(token string) (Key, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	id := ""
+	var seed []byte
 	switch {
 	case strings.HasPrefix(token, keyPrefix):
 		for _, k := range st.cur.Keys {
 			if k.Hash == h {
+				k.seed = seedOf(token)
 				return k, nil
 			}
 		}
 	case strings.HasPrefix(token, accessPrefix):
 		for _, g := range st.cur.Grants {
 			if g.Access == h && now.Before(g.AccessUntil) {
-				id = g.KeyID
+				id, seed = g.KeyID, unwrapSeed(token, g.AccessSeed)
 			}
 		}
 	}
 	for _, k := range st.cur.Keys {
 		if id != "" && k.ID == id {
+			k.seed = seed
 			return k, nil
 		}
 	}
@@ -176,6 +189,19 @@ func (st *store) keysOf(user string) []Key {
 	return out
 }
 
+// outdated lists people with keys from before chats were locked to them.
+func (st *store) outdated() []string {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	var out []string
+	for _, k := range st.cur.Keys {
+		if len(k.Public) == 0 && !slices.Contains(out, k.User) {
+			out = append(out, k.User)
+		}
+	}
+	return out
+}
+
 // apps lists the names of the apps signed in with a key.
 func (st *store) apps(keyID string) []string {
 	st.mu.Lock()
@@ -191,8 +217,12 @@ func (st *store) apps(keyID string) []string {
 
 func (st *store) addKey(user, name string, canSend bool) (Key, string, error) {
 	secret := keyPrefix + settings.RandomString(43)
-	k := Key{ID: settings.NewULID(), User: user, Name: name, Hash: hash(secret), Hint: secret[:8], CanSend: canSend, Created: time.Now().UTC()}
-	err := st.update(func(s *stateFile) error {
+	public, err := publicOf(seedOf(secret))
+	if err != nil {
+		return Key{}, "", err
+	}
+	k := Key{ID: settings.NewULID(), User: user, Name: name, Hash: hash(secret), Hint: secret[:8], CanSend: canSend, Created: time.Now().UTC(), Public: public}
+	err = st.update(func(s *stateFile) error {
 		n := 0
 		for _, o := range s.Keys {
 			if o.User == user {
@@ -253,19 +283,25 @@ func (st *store) touch(id string) {
 // tokens is a fresh pair for an app.
 type tokens struct{ access, refresh string }
 
+// grant is what's kept of t. seed belongs to the API key behind it.
+func (t tokens) grant(keyID, app, clientHash string, seed []byte, now time.Time) Grant {
+	return Grant{KeyID: keyID, App: app, ClientHash: clientHash, Created: now,
+		Access: hash(t.access), AccessUntil: now.Add(accessTTL), AccessSeed: wrapSeed(t.access, seed),
+		Refresh: hash(t.refresh), RefreshSeed: wrapSeed(t.refresh, seed)}
+}
+
 func newTokens() tokens {
 	return tokens{accessPrefix + settings.RandomString(43), refreshPrefix + settings.RandomString(43)}
 }
 
-func (st *store) addGrant(keyID, app, clientID string) (tokens, error) {
+func (st *store) addGrant(keyID, app, clientID string, seed []byte) (tokens, error) {
 	t := newTokens()
 	now := time.Now().UTC()
 	err := st.update(func(s *stateFile) error {
 		if !slices.ContainsFunc(s.Keys, func(k Key) bool { return k.ID == keyID }) {
 			return errNoKey
 		}
-		s.Grants = append(s.Grants, Grant{KeyID: keyID, App: app, ClientHash: hash(clientID), Access: hash(t.access),
-			AccessUntil: now.Add(accessTTL), Refresh: hash(t.refresh), Created: now})
+		s.Grants = append(s.Grants, t.grant(keyID, app, hash(clientID), seed, now))
 		s.trimGrants(keyID)
 		return nil
 	})
@@ -317,13 +353,15 @@ func (st *store) refresh(token, clientID string) (tokens, error) {
 			if previous {
 				// Two workers of one app refreshed at once. Nobody knows
 				// which answer it will keep, so both work.
-				s.Grants = append(s.Grants, Grant{KeyID: g.KeyID, App: g.App, ClientHash: g.ClientHash, Access: hash(t.access),
-					AccessUntil: now.Add(accessTTL), Refresh: hash(t.refresh), Created: now})
-				s.trimGrants(g.KeyID)
+				keyID := g.KeyID
+				s.Grants = append(s.Grants, t.grant(keyID, g.App, g.ClientHash, unwrapSeed(token, g.PrevSeed), now))
+				s.trimGrants(keyID)
 				return nil
 			}
-			g.PrevRefresh, g.PrevUntil = g.Refresh, now.Add(refreshGrace)
-			g.Access, g.AccessUntil, g.Refresh = hash(t.access), now.Add(accessTTL), hash(t.refresh)
+			next := t.grant(g.KeyID, g.App, g.ClientHash, unwrapSeed(token, g.RefreshSeed), g.Created)
+			next.AccessUntil = now.Add(accessTTL)
+			next.PrevRefresh, next.PrevSeed, next.PrevUntil = g.Refresh, g.RefreshSeed, now.Add(refreshGrace)
+			*g = next
 			return nil
 		}
 		return errBadToken

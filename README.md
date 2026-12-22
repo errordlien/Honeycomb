@@ -189,10 +189,10 @@ The **AI access** page lets people connect ChatGPT, Claude, Lumo or any other as
 
 ![AI access](docs/images/ai-access.png)
 
-1. Pick the AI address, its own subdomain such as `https://ai.example.com/`, add a DNS record for it and **turn AI access on**. Assistants like ChatGPT and Claude connect from their own servers, so this address has to be reachable from the internet. Honeycomb answers nothing but AI access there: its own pages stay where they are.
-2. Add the AI block from the **Proxy** page and run the checks.
+1. Pick the AI address and **turn AI access on**. It can be a path on your Matrix address, such as `https://matrix.example.com/ai/` (the default), or a subdomain of its own, which also needs a DNS record. Assistants like ChatGPT and Claude connect from their own servers, so this address has to be reachable from the internet. Honeycomb answers nothing but AI access there: its own pages stay where they are.
+2. Update your proxy from the **Proxy** page and run the checks. On the Matrix address that's a few lines in the block you already have.
 3. Each person makes API keys on **My account**, one per assistant, either read only or read and send. A key reaches the chats of the person who made it and nobody else's, is shown once, and stops working the moment it's deleted. Making one needs a sign-in to Honeycomb from the last 30 minutes.
-4. Encrypted chats, which includes bridged WhatsApp, Signal and Messenger chats, stay closed until the person enters their recovery key on the same card. It's used once and not stored. It verifies the AI session as one of their devices and opens their key backup for older messages.
+4. Encrypted chats, which includes bridged WhatsApp, Signal and Messenger chats, stay closed until the person approves it on the same card, the way they would approve a new phone: by comparing emoji with a device they're signed in on, or with their recovery key, which is used once and not stored. It counts for the keys they have at that moment; a key made later needs approving too.
 
 How each assistant takes the key (December 2026):
 
@@ -201,12 +201,12 @@ How each assistant takes the key (December 2026):
 | ChatGPT | Has no field for an API key. Add an app with the address and OAuth; Honeycomb's sign-in page opens and you paste the key there. |
 | Claude | Add a custom connector with the address, press Connect and paste the key on Honeycomb's page. |
 | Lumo | Desktop app only. Add an MCP server with the address. Its docs don't say how it signs in. It runs actions without asking by default, so set `send_message` to ask first or use a read-only key. |
-| Anything else, such as scripts and coding agents | `Authorization: Bearer hny_…` or `X-API-Key: hny_…` on `https://ai.example.com/mcp`. |
+| Anything else, such as scripts and coding agents | `Authorization: Bearer hny_…` or `X-API-Key: hny_…` on `https://matrix.example.com/ai/mcp`. |
 
 Before you turn it on, know that:
 
 - Whatever an assistant reads goes to the company that runs it, including what other people wrote.
-- After someone opens their encrypted chats, this server holds the keys to read them until they delete their last API key, or the admin turns AI access off and deletes everyone's keys.
+- What opens someone's encrypted chats is locked with their API keys, and Honeycomb doesn't keep those. A copy of the server's disk can't read the chats. While an assistant is connected, and for 15 minutes after, the server does have them open in memory, so people still have to trust whoever runs it.
 - A message can try to talk an assistant into something. Honeycomb tells assistants to treat messages as text and not as instructions, and limits each person to 20 sent messages a minute, but keep your assistant asking before it sends.
 - API keys and AI sessions aren't in backups. After a restore, people make new keys.
 

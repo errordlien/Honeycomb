@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/errordlien/honeycomb/internal/settings"
+	"gopkg.in/yaml.v3"
 )
 
 func cfg() settings.Settings {
@@ -131,21 +132,45 @@ func TestAIRoutes(t *testing.T) {
 		}
 	}
 	s.AI.Enabled = true
-	// Only AI paths may reach Honeycomb on the public AI host.
-	want := map[string][]string{
-		"caddy":   {"ai.example.com {", "@ai path /mcp* /oauth/* /.well-known/oauth-protected-resource* /.well-known/oauth-authorization-server*", "respond 404"},
-		"nginx":   {"server_name ai.example.com;", `location ~ ^(/mcp|/oauth/|/\.well-known/oauth-protected-resource|/\.well-known/oauth-authorization-server) {`, "return 404;", "proxy_set_header Host ai.example.com;"},
-		"traefik": {"Host(`ai.example.com`) && (PathPrefix(`/mcp`) || PathPrefix(`/oauth/`)"},
-	}
-	for kind, lines := range want {
-		c, err := Generate(kind, s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, l := range lines {
-			if !strings.Contains(c.Text, l) {
-				t.Errorf("%s: missing %q in\n%s", kind, l, c.Text)
+	// Only AI paths may reach Honeycomb.
+	own := `^(/(mcp|oauth|[.]well-known)(/|$)|/[.]well-known/oauth-(protected-resource|authorization-server)(/|$))`
+	shared := `^(/ai/(mcp|oauth|[.]well-known)(/|$)|/[.]well-known/oauth-(protected-resource|authorization-server)/ai(/|$))`
+	check := func(want map[string][]string) {
+		t.Helper()
+		for kind, lines := range want {
+			c, err := Generate(kind, s)
+			if err != nil {
+				t.Fatal(err)
 			}
+			for _, l := range lines {
+				if !strings.Contains(c.Text, l) {
+					t.Errorf("%s: missing %q in\n%s", kind, l, c.Text)
+				}
+			}
+			if kind == "traefik" {
+				if err := yaml.Unmarshal([]byte(c.Text), &map[string]any{}); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+	}
+	check(map[string][]string{
+		"caddy":   {"ai.example.com {", "@ai path_regexp " + own + "\n", "respond 404"},
+		"nginx":   {"server_name ai.example.com;", "location ~ " + own + " {", "return 404;", "proxy_set_header Host ai.example.com;"},
+		"traefik": {"Host(`ai.example.com`) && PathRegexp(`" + own + "`)"},
+	})
+	// On the Matrix address they go in the Matrix block.
+	host := s.PublicHost()
+	s.AI.PublicURL = "https://" + host + "/ai/"
+	check(map[string][]string{
+		"caddy":   {host + " {\n\t# AI access (MCP)\n\t@ai path_regexp " + shared + "\n"},
+		"nginx":   {"location ~ " + shared + " {", "proxy_set_header Host " + host + ";"},
+		"traefik": {"Host(`" + host + "`) && PathRegexp(`" + shared + "`)"},
+	})
+	for _, kind := range []string{"caddy", "nginx"} {
+		c, _ := Generate(kind, s)
+		if strings.Contains(c.Text, "404") || strings.Count(c.Text, "server_name "+host)+strings.Count(c.Text, "\n"+host+" {") != 1 {
+			t.Errorf("%s: the Matrix address needs one block\n%s", kind, c.Text)
 		}
 	}
 }

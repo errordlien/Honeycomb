@@ -11,6 +11,16 @@
   let copied = $state('');
   let recoveryKey = $state('');
   let help = $state('claude');
+  // Keys made since the chats were opened, or before they ever were.
+  let closed = $derived(ai?.keys.filter((k) => !k.encrypted) ?? []);
+  let asking = $derived(['waiting', 'compare', 'confirmed', 'finishing'].includes(ai?.approval?.state ?? ''));
+
+  // Follow a request to another device until it ends.
+  $effect(() => {
+    if (!asking) return;
+    const t = setInterval(load, 1500);
+    return () => clearInterval(t);
+  });
 
   const sentence = (t: string) => t.charAt(0).toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? '' : '.');
 
@@ -57,6 +67,8 @@
     if (await run(() => post('/api/me/ai/encryption', { recoveryKey }))) recoveryKey = '';
   }
 
+  const confirmEmoji = (same: boolean) => run(() => post('/api/me/ai/approval/confirm', { same }));
+
   async function copy(text: string, what: string) {
     // Browsers only offer the clipboard on https pages; the text can still
     // be selected by hand.
@@ -93,7 +105,7 @@
           <p>{sentence(ai.problem)}</p>
           {#if ai.ended}
             <button onclick={() => run(() => post('/api/me/ai/reconnect'))} disabled={busy}>Reconnect</button>
-            <span class="small">Your API keys keep working. Encrypted chats need your recovery key again.</span>
+            <span class="small">Your API keys keep working. Encrypted chats have to be opened again.</span>
           {:else}
             <button onclick={load} disabled={busy}>Check again</button>
           {/if}
@@ -120,6 +132,7 @@
               <tr>
                 <td>
                   <strong>{k.name}</strong> <span class="pill">{k.canSend ? 'Read and send' : 'Read only'}</span>
+                  {#if k.encrypted}<span class="pill good">Encrypted chats</span>{/if}
                   <div class="muted small">{k.hint}{#if k.apps?.length}{' · signed in: '}{k.apps.join(', ')}{/if}</div>
                 </td>
                 <td class="small">
@@ -152,34 +165,74 @@
         <section>
           <h3>
             Encrypted chats
-            <span class={['pill', ai.encrypted && !ai.outdated ? 'good' : 'warn']}>{ai.outdated ? 'Needs your recovery key' : ai.encrypted ? 'Open' : 'Closed'}</span>
+            <span class={['pill', ai.encrypted && !ai.outdated ? 'good' : 'warn']}>{ai.outdated ? 'Needs opening again' : ai.encrypted ? 'Open' : 'Closed'}</span>
           </h3>
           {#if ai.encrypted && !ai.outdated}
             <p class="muted">
               Assistants can read your encrypted and bridged chats{ai.history
                 ? ', older messages too.'
-                : '. Your account has no key backup, so only messages from now on can be read.'}
-              Deleting your last key closes them again.
+                : ', but only messages from after you opened them. For older ones, open them again with your recovery key, if your account has a key backup.'}
+              What opens them is locked with your API keys, and this server doesn't have those, so it can only read your
+              messages while an assistant is connected and for 15 minutes after.
             </p>
-          {:else}
-            {#if ai.outdated}
-              <p>You've reset your encryption or key backup since you opened these chats. Enter your current recovery key to fix it.</p>
-            {/if}
-            <p class="muted">
-              Bridged chats like WhatsApp and Signal are encrypted, and so are most private chats. To let assistants read
-              them, enter the recovery key you saved when you set up Nectar or Element. It's used once and not stored, but
-              from then on this server holds the keys to your encrypted messages, so only do it if you trust whoever runs it.
-            </p>
-            <form onsubmit={openEncrypted}>
-              <label>
-                <span>Recovery key</span>
-                <input type="password" bind:value={recoveryKey} autocomplete="off" spellcheck="false" placeholder="EsT…" />
-              </label>
-              {#if !window.isSecureContext}
-                <div class="notice bad">This page isn't on https, so others on your network could see the key as you send it. Open Honeycomb over https first if you can.</div>
+          {/if}
+          {#if ai.outdated}
+            <p>You've reset your encryption or key backup since you opened these chats. Open them again to fix it.</p>
+          {/if}
+          {#if asking}
+            <div class="notice">
+              {#if ai.approval?.state === 'waiting'}
+                <p>Open Nectar or Element on a phone or computer where you're signed in, and accept the verification request from "Honeycomb AI access".</p>
+              {:else if ai.approval?.state === 'compare'}
+                <p>Does your other device show the same emoji, in the same order?</p>
+                <div class="emoji">
+                  {#each ai.approval.emoji ?? [] as e}<div><span>{e.symbol}</span>{e.name}</div>{/each}
+                </div>
+                <div class="row">
+                  <button class="primary" onclick={() => confirmEmoji(true)} disabled={busy}>They match</button>
+                  <button onclick={() => confirmEmoji(false)} disabled={busy}>They don't match</button>
+                </div>
+              {:else if ai.approval?.state === 'confirmed'}
+                <p>Now confirm on your other device too.</p>
+              {:else}
+                <p>Getting your message keys from your other device. This can take half a minute.</p>
               {/if}
-              <button disabled={busy || !recoveryKey.trim()}>{busy ? 'Working…' : 'Open encrypted chats'}</button>
-            </form>
+              {#if ai.approval?.state === 'waiting'}
+                <button class="link" onclick={() => run(() => post('/api/me/ai/approval/cancel'))} disabled={busy}>Cancel</button>
+              {/if}
+            </div>
+          {:else}
+            {#if ai.approval?.state === 'failed'}<div class="notice bad">{sentence(ai.approval.problem ?? 'That failed')}</div>{/if}
+            {#if closed.length || ai.outdated || !ai.history}
+              {#if !ai.encrypted}
+                <p class="muted">
+                  Bridged chats like WhatsApp and Signal are encrypted, and so are most private chats. To let assistants
+                  read them, approve it the way you'd approve a new phone: from a device you're signed in on, or with your
+                  recovery key. It counts for the keys you have now. While an assistant is connected, this server can read
+                  your messages, so only do it if you trust whoever runs it.
+                </p>
+              {:else if closed.length}
+                <p>
+                  {closed.map((k) => k.name).join(', ')} can't open encrypted chats yet. Approve it to open them for all
+                  your keys.
+                </p>
+              {/if}
+              <button class="primary" onclick={() => run(() => post('/api/me/ai/approval'))} disabled={busy}>Approve from another device</button>
+              <details>
+                <summary>Use your recovery key instead</summary>
+                <form onsubmit={openEncrypted}>
+                  <label>
+                    <span>Recovery key</span>
+                    <input type="password" bind:value={recoveryKey} autocomplete="off" spellcheck="false" placeholder="EsT…" />
+                    <small>The long code you saved when you set up Nectar or Element. It's used once and not stored.</small>
+                  </label>
+                  {#if !window.isSecureContext}
+                    <div class="notice bad">This page isn't on https, so others on your network could see the key as you send it. Open Honeycomb over https first if you can.</div>
+                  {/if}
+                  <button disabled={busy || !recoveryKey.trim()}>{busy ? 'Working…' : 'Open encrypted chats'}</button>
+                </form>
+              </details>
+            {/if}
           {/if}
         </section>
       {/if}
@@ -246,6 +299,12 @@
   li { margin-bottom: 6px; }
   table { width: 100%; border-collapse: collapse; }
   td { padding: 10px 8px; border-top: 1px solid var(--line); vertical-align: top; }
+  .emoji { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
+  .emoji div { width: 72px; text-align: center; font-size: 13px; }
+  .emoji span { display: block; font-size: 32px; line-height: 1.3; }
+  details { margin-top: 14px; }
+  summary { cursor: pointer; }
+  details form { padding-top: 12px; }
   .actions { text-align: right; }
   .actions button { padding: 5px 10px; font-size: 13px; }
 </style>

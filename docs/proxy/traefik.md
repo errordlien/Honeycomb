@@ -32,7 +32,7 @@ http:
 - Rename `websecure` and `letsencrypt` to match your entrypoint and certificate resolver.
 - Put the file in your Traefik dynamic config directory (the `providers.file.directory` setting). Traefik picks it up without a restart.
 - If you prefer Docker labels and Traefik runs on the same host, put Traefik on the `honeycomb` network and point the service at `honeycomb-synapse:8008`.
-- With **AI access** on, the config gets a block for its address (such as `ai.tuparker.com`) that sends only `/mcp`, `/oauth/` and two `.well-known` paths to Honeycomb on port 8080.
+- With **AI access** on, the config sends its paths (such as `/ai/mcp`, `/ai/oauth/` and two `.well-known` ones) to Honeycomb on port 8080. They go in the block of your Matrix address, or in a block of their own if you gave AI access a separate host.
 - Traefik 3.5 and newer use post-quantum key exchange (`X25519MLKEM768`) by default. `curvePreferences` in your TLS options replaces that default, so leave it out. The checks in Honeycomb show what each address uses.
 
 ## Honeycomb's own page
