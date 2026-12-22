@@ -7,6 +7,11 @@
   let form = $state<BackupSettings | null>(null);
   let error = $state('');
   let saved = $state('');
+  let password = $state('');
+  let repeat = $state('');
+  let noPassword = $state(false);
+  // Inside Honeycomb's own folder the secrets lie next to the backup anyway.
+  const exposed = $derived(!!info && !info.password && !!info.settings.folder);
   let job = $state<Job | null>(null);
 
   async function load() {
@@ -22,13 +27,20 @@
   async function save() {
     if (!form) return;
     saved = '';
+    if (!noPassword && password !== repeat) {
+      error = "The two backup passwords aren't the same.";
+      return;
+    }
     try {
       const res = await put<{ settings: BackupSettings; folder: string }>('/api/backups/settings', {
         ...form,
         folder: form.folder.trim(),
         hour: Number(form.hour),
         keep: Number(form.keep),
+        ...(noPassword ? { newPassword: '' } : password ? { newPassword: password } : {}),
       });
+      password = repeat = '';
+      noPassword = false;
       form = { ...res.settings };
       saved = 'Saved.';
       await load();
@@ -105,6 +117,35 @@
       <input type="checkbox" bind:checked={form.media} />
       Include uploaded files (photos, videos and voice messages). These can be large, and every backup holds a full copy.
     </label>
+    <h3>Backup password</h3>
+    <p class="muted small">
+      {#if info.password}
+        New backups are encrypted.
+      {:else}
+        Backups aren't encrypted. Whoever can open one can read the server's keys and unencrypted messages.
+      {/if}
+      Keep the password somewhere other than this server: without it, nobody can restore an encrypted backup, and Honeycomb
+      can't show it to you again. A change applies to new backups only.
+    </p>
+    {#if exposed}
+      <div class="notice bad">
+        Your backups go to a folder outside Honeycomb's own, without a password. Set one, or make sure that nobody else can
+        open that folder over the network.
+      </div>
+    {/if}
+    <div class="grid">
+      <label>
+        {info.password ? 'New backup password' : 'Backup password'}
+        <input type="password" bind:value={password} disabled={noPassword} autocomplete="new-password" />
+      </label>
+      <label>
+        Enter it again
+        <input type="password" bind:value={repeat} disabled={noPassword} autocomplete="new-password" />
+      </label>
+    </div>
+    {#if info.password}
+      <label class="check"><input type="checkbox" bind:checked={noPassword} /> Stop encrypting backups</label>
+    {/if}
     <p class="muted small">Times are the server's local time (the TZ variable). Old backups beyond the number to keep are deleted after each new one.</p>
     <div class="row">
       <button class="primary" onclick={save}>Save</button>
@@ -128,7 +169,7 @@
             <tr>
               <td>{when(b.time)}<div class="muted small"><code>{b.name}</code></div></td>
               <td>{bytes(b.bytes)}</td>
-              <td>{(b.databases ?? []).length} database{(b.databases ?? []).length === 1 ? '' : 's'}{b.media ? ', uploads' : ''}</td>
+              <td>{(b.databases ?? []).length} database{(b.databases ?? []).length === 1 ? '' : 's'}{b.media ? ', uploads' : ''}{b.encrypted ? ', encrypted' : ''}</td>
               <td>{b.reason || '—'}{#if b.version}<div class="muted small">Honeycomb {b.version}</div>{/if}</td>
             </tr>
           {/each}

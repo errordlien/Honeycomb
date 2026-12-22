@@ -7,6 +7,8 @@
   let folder = $state('');
   let list = $state<BackupInfo[] | null>(null);
   let picked = $state('');
+  let password = $state('');
+  const encrypted = $derived(!!list?.find((b) => b.name === picked)?.encrypted);
   let error = $state('');
   let busy = $state(false);
   let job = $state<Job | null>(null);
@@ -34,7 +36,7 @@
     error = '';
     let started = false;
     try {
-      const res = await post<{ job: Job }>('/api/restore', { folder: folder.trim(), name: picked });
+      const res = await post<{ job: Job }>('/api/restore', { folder: folder.trim(), name: picked, password });
       started = true;
       const done = await followJob(res.job.id, (j) => (job = j));
       if (done.state === 'succeeded') signedOut = true;
@@ -64,7 +66,7 @@
           <input type="radio" bind:group={picked} value={b.name} />
           <span>
             <strong>{new Date(b.time).toLocaleString()}</strong> · {b.serverName} · {bytes(b.bytes)}
-            <span class="muted small">{(b.databases ?? []).length} databases{b.media ? ', uploads' : ', no uploads'}{b.version ? `, Honeycomb ${b.version}` : ''}</span>
+            <span class="muted small">{(b.databases ?? []).length} databases{b.media ? ', uploads' : ', no uploads'}{b.encrypted ? ', encrypted' : ''}{b.version ? `, Honeycomb ${b.version}` : ''}</span>
           </span>
         </label>
       {/each}
@@ -74,7 +76,13 @@
       password afterwards. If the backup has no uploads, old photos and files show as missing until you copy
       <code>synapse/media_store</code> back yourself.
     </div>
-    <button class="primary" onclick={restore} disabled={!picked || job?.state === 'running'}>Restore this backup</button>
+    {#if encrypted}
+      <label>
+        <span>Backup password</span>
+        <input type="password" bind:value={password} autocomplete="off" />
+      </label>
+    {/if}
+    <button class="primary" onclick={restore} disabled={!picked || (encrypted && !password) || job?.state === 'running'}>Restore this backup</button>
   {/if}
 {/if}
 
