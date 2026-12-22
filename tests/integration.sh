@@ -348,6 +348,7 @@ policy:
   aitool "$KEY" list_chats '{}' | grep -q "Dinner plans" || fail "dave's key stopped working after the move"
   dapi -X POST "$B/api/me/ai/reconnect" -d '{}' | grep -q '"ok":true' || fail "MAS didn't issue a new AI session"
   dapi "$B/api/me/ai" | grep -q '"connected":true' || fail "AI access isn't connected under MAS"
+  dapi "$B/api/me" | grep -q '"name":"Honeycomb AI access"' || fail "the AI session has no name in dave's devices"
   aitool "$KEY" read_messages "{\"chat_id\":\"$ROOM\"}" | grep -q "Laksa on Friday" || fail "message not read under MAS"
   dapi -X POST "$B/api/me/ai/keys/$(dapi "$B/api/me/ai" | jq_py 'd["keys"][0]["id"]')/delete" -d '{}' | grep -q '"ok":true' || fail "deleting the key failed"
   aitool "$KEY" list_chats '{}' | grep -q "Dinner plans" && fail "a deleted key still works"

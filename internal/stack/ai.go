@@ -72,9 +72,12 @@ func (m *Manager) AISession(ctx context.Context, userID, deviceID string) (strin
 		if code != 0 || match == nil {
 			return "", fmt.Errorf("mas-cli couldn't sign in for AI access: %s", lastErrorLine(out))
 		}
-		// Only a label, so it's fine if the server refuses it.
-		_ = synapseCall(ctx, http.MethodPut, "/_matrix/client/v3/devices/"+url.PathEscape(deviceID), match[1],
-			map[string]any{"display_name": AIDeviceName}, nil)
+		// mas-cli can't name the device and people can't under MAS, so the
+		// admin API does. Only a label, so failing is fine.
+		if tok, err := m.adminToken(ctx); err == nil {
+			_ = synapseCall(ctx, http.MethodPut, "/_synapse/admin/v2/users/"+url.PathEscape(userID)+"/devices/"+url.PathEscape(deviceID), tok,
+				map[string]any{"display_name": AIDeviceName}, nil)
+		}
 		return match[1], nil
 	}
 	var out struct {

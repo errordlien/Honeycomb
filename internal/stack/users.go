@@ -588,7 +588,7 @@ func (m *Manager) CreateInvite(ctx context.Context, days int) (Invite, error) {
 		inv.ExpiresAt = &exp
 	}
 	if s.Auth.Enabled {
-		args := []string{"manage", "issue-user-registration-token", "-c", render.MASConfigPath, "--token", token, "--usage-limit", "1"}
+		args := []string{"manage", "issue-user-registration-token", "-c", render.MASConfigPath, "--token=" + token, "--usage-limit", "1"}
 		if days > 0 {
 			args = append(args, "--expires-in", fmt.Sprint(days*86400))
 		}

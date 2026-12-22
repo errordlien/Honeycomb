@@ -12,11 +12,13 @@
   let recoveryKey = $state('');
   let help = $state('claude');
 
+  const sentence = (t: string) => t.charAt(0).toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? '' : '.');
+
   async function load() {
     try {
       ai = await get<MyAI>('/api/me/ai');
     } catch (e) {
-      error = (e as Error).message;
+      error = sentence((e as Error).message);
     }
   }
 
@@ -28,7 +30,7 @@
       await load();
       return true;
     } catch (e) {
-      error = (e as Error).message;
+      error = sentence((e as Error).message);
       return false;
     } finally {
       busy = false;
@@ -88,7 +90,7 @@
 
       {#if ai.problem}
         <div class="notice bad">
-          <p>{ai.problem}</p>
+          <p>{sentence(ai.problem)}</p>
           <button onclick={() => run(() => post('/api/me/ai/reconnect'))} disabled={busy}>Reconnect</button>
           <span class="small">Your API keys keep working. Encrypted chats need your recovery key again.</span>
         </div>
