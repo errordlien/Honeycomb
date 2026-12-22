@@ -9,13 +9,18 @@ version: 2
 registries:
   # Dependabot only reaches hosts it knows or that are named here, public or
   # not. The bridges' images are on the first one, which sends everyone to the
-  # second for a pass, even without an account.
+  # second for a pass, even without an account. Empty
+  # credentials mean none.
   bridges:
     type: docker-registry
     url: https://dock.mau.dev
+    username: ''
+    password: ''
   bridges-sign-in:
     type: docker-registry
     url: https://mau.dev
+    username: ''
+    password: ''
 updates:
   # Synapse, MAS, Sygnal, LiveKit, lk-jwt-service and the bridges, plus the
   # socket proxy people start Honeycomb with.
