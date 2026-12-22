@@ -28,6 +28,9 @@ export interface State {
   authenticated: boolean;
   setupComplete: boolean;
   masLogin: boolean;
+  /** The Matrix ID signed in to the user portal, if any. */
+  user: string;
+  portalMas: boolean;
   activeJob?: Job;
 }
 
@@ -277,4 +280,30 @@ export function bytes(n: number): string {
   const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1000)));
   const v = n / 1000 ** i;
   return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+}
+
+export interface MyBridge {
+  id: string;
+  title: string;
+  loginHint: string;
+  logins: string[];
+}
+
+export interface Device {
+  id: string;
+  name: string;
+  lastSeen: number;
+  lastIp: string;
+}
+
+export interface MyAccount {
+  userId: string;
+  displayName: string;
+  mediaBytes: number;
+  mediaCount: number;
+  bridges: MyBridge[];
+  devices: Device[];
+  accountUrl?: string;
+  canRemoveDevices: boolean;
+  note?: string;
 }

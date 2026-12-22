@@ -174,3 +174,51 @@ func (a *Auth) Authenticated(r *http.Request) bool {
 // Sign returns an HMAC of msg under the session key, for short-lived
 // values like the OAuth state cookie.
 func (a *Auth) Sign(msg string) string { return a.sign(msg) }
+
+// userCookie is the session of someone who signed in to their own portal
+// with their Matrix account. It grants nothing on the admin side.
+const userCookie = "honeycomb_user"
+
+// IssueUserSession signs userID into the user portal.
+func (a *Auth) IssueUserSession(w http.ResponseWriter, r *http.Request, userID string) {
+	exp := strconv.FormatInt(time.Now().Add(sessionTTL).Unix(), 10)
+	id := base64.RawURLEncoding.EncodeToString([]byte(userID))
+	http.SetCookie(w, &http.Cookie{
+		Name:     userCookie,
+		Value:    exp + "." + id + "." + a.sign("user|"+exp+"|"+id),
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   int(sessionTTL.Seconds()),
+	})
+}
+
+// ClearUserSession signs the portal user out.
+func (a *Auth) ClearUserSession(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{Name: userCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
+}
+
+// User returns the Matrix ID signed in to the portal, or "".
+func (a *Auth) User(r *http.Request) string {
+	if !a.HasAdmin() {
+		return ""
+	}
+	c, err := r.Cookie(userCookie)
+	if err != nil {
+		return ""
+	}
+	parts := strings.Split(c.Value, ".")
+	if len(parts) != 3 || !hmac.Equal([]byte(parts[2]), []byte(a.sign("user|"+parts[0]+"|"+parts[1]))) {
+		return ""
+	}
+	n, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || time.Now().Unix() >= n {
+		return ""
+	}
+	id, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	return string(id)
+}

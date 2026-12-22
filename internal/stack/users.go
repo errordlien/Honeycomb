@@ -273,9 +273,7 @@ func (m *Manager) Users(ctx context.Context) (UserList, error) {
 		list.Note = "Couldn't read bridge logins: " + err.Error()
 	} else {
 		for i := range users {
-			if l := logins[users[i].ID]; l != nil {
-				users[i].Bridges = l
-			}
+			users[i].Bridges = loginLabels(s, logins[users[i].ID])
 		}
 	}
 	sort.Slice(users, func(i, j int) bool { return users[i].ID < users[j].ID })
@@ -362,10 +360,13 @@ func (m *Manager) mediaByUser(ctx context.Context, tok string) (map[string]media
 	return out, nil
 }
 
-// bridgeLogins reads which accounts each user has logged in to, from every
-// enabled bridge's database: "WhatsApp (+61 4…)".
-func (m *Manager) bridgeLogins(ctx context.Context, s settings.Settings) (map[string][]string, error) {
-	out := map[string][]string{}
+// bridgeLogin is one account a user has logged in to on a bridge.
+type bridgeLogin struct{ bridge, remote string }
+
+// bridgeLogins reads every user's logins from each enabled bridge's
+// database (bridgev2's user_login table).
+func (m *Manager) bridgeLogins(ctx context.Context, s settings.Settings) (map[string][]bridgeLogin, error) {
+	out := map[string][]bridgeLogin{}
 	enabled := s.EnabledBridges()
 	if len(enabled) == 0 {
 		return out, nil
@@ -379,22 +380,29 @@ func (m *Manager) bridgeLogins(ctx context.Context, s settings.Settings) (map[st
 	if err != nil {
 		return nil, err
 	}
-	titles := map[string]string{}
-	for _, b := range enabled {
-		titles[b.ID] = bridgeTitle(b)
-	}
 	for _, r := range rows {
 		f := strings.SplitN(r, "|", 4)
-		if len(f) != 4 || f[0] != "login" {
-			continue
+		if len(f) == 4 && f[0] == "login" {
+			out[f[2]] = append(out[f[2]], bridgeLogin{f[1], f[3]})
 		}
-		label := titles[f[1]]
-		if f[3] != "" {
-			label += " (" + f[3] + ")"
-		}
-		out[f[2]] = append(out[f[2]], label)
 	}
 	return out, nil
+}
+
+// loginLabels formats logins as "WhatsApp (+61 4…)".
+func loginLabels(s settings.Settings, logins []bridgeLogin) []string {
+	labels := []string{}
+	for _, l := range logins {
+		label := l.bridge
+		if b, ok := s.Bridge(l.bridge); ok {
+			label = bridgeTitle(*b)
+		}
+		if l.remote != "" {
+			label += " (" + l.remote + ")"
+		}
+		labels = append(labels, label)
+	}
+	return labels
 }
 
 // --- Changes -----------------------------------------------------------------

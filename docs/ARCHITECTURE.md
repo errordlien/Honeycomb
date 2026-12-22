@@ -95,6 +95,13 @@ Sygnal is the service `sygnal` (container `honeycomb-sygnal`, `matrixdotorg/sygn
 - Uploads per person come from `/_synapse/admin/v1/statistics/users/media`. Bridged accounts come from each enabled bridge's `user_login` table (bridgev2), read with one `psql -At` run that switches between databases.
 - Usage reads Docker's one-shot container stats (CPU as the docker CLI computes it, memory without the inactive page cache), walks each service's folder, and asks PostgreSQL for `pg_database_size`. Database sizes are inside PostgreSQL's own folder, so they aren't added to the total.
 
+## The user portal
+
+- A second cookie, `honeycomb_user` (`<expiry>.<base64 Matrix ID>.<HMAC>`, `SameSite=Strict`, signed with the same key as the admin session), marks someone signed in to their own page. `authed` only accepts the admin session, so the portal cookie reaches nothing but `/api/me/*`. `userAuthed` accepts either, acting as the admin's own Matrix ID for the admin.
+- Before MAS, `POST /api/me/login` logs in to Synapse with the password (throttled like the admin password), takes the `user_id`, and logs that access token out again. With MAS, the existing OAuth flow is open to everyone: the callback gives the admin's Matrix ID the admin session and anyone else the portal one.
+- `/api/me/bridges/{id}/provision/*` is the same allow-listed login proxy as the admin's, with `user_id` set to the signed-in person, so bridges keep each person's logins apart. In the browser, `BridgeLogin` with bridge `me/<id>` uses it.
+- `GET /api/me` combines Synapse's admin API (profile, devices, media statistics) with the bridges' `user_login` tables. Devices can be signed out from the portal only before MAS; with MAS that's on MAS's own account page.
+
 ## Calls (MatrixRTC)
 
 Two services: `livekit` (container `honeycomb-livekit`, `livekit/livekit-server`, config `calls/livekit.yaml` from `render.LiveKitBase`, editable in Advanced) and `lk-jwt` (container `honeycomb-lk-jwt`, `ghcr.io/element-hq/lk-jwt-service`, configured through environment variables only).

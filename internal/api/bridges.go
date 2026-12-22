@@ -136,6 +136,18 @@ var provisionClient = &http.Client{Timeout: 6 * time.Minute}
 // provision forwards a login request to a bridge's provisioning API as the
 // admin user. The bridge's shared secret never reaches the browser.
 func (s *Server) provision(w http.ResponseWriter, r *http.Request) {
+	st := s.Settings.Get()
+	if st.AdminUser == "" {
+		writeErr(w, http.StatusConflict, errors.New("set your Matrix ID on the Bridges page first; bridge logins belong to that account"))
+		return
+	}
+	s.provisionAs(w, r, st.AdminUser)
+}
+
+// provisionAs forwards a login request to a bridge as userID: the admin's
+// Matrix account from the admin UI, or the signed-in person's own on the
+// portal. The bridge's shared secret never reaches the browser.
+func (s *Server) provisionAs(w http.ResponseWriter, r *http.Request, userID string) {
 	id, path := r.PathValue("id"), r.PathValue("path")
 	st := s.Settings.Get()
 	b, ok := st.Bridge(id)
@@ -147,10 +159,6 @@ func (s *Server) provision(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, fmt.Errorf("turn %s on first", id))
 		return
 	}
-	if st.AdminUser == "" {
-		writeErr(w, http.StatusConflict, errors.New("set your Matrix ID on the Bridges page first; bridge logins belong to that account"))
-		return
-	}
 	if !provisionAllowed(r.Method, path) {
 		writeErr(w, http.StatusNotFound, errors.New("not a login route"))
 		return
@@ -159,7 +167,7 @@ func (s *Server) provision(w http.ResponseWriter, r *http.Request) {
 	for i, seg := range segs {
 		segs[i] = url.PathEscape(seg)
 	}
-	target := bridges.Address(id) + "/_matrix/provision/" + strings.Join(segs, "/") + "?user_id=" + url.QueryEscape(st.AdminUser)
+	target := bridges.Address(id) + "/_matrix/provision/" + strings.Join(segs, "/") + "?user_id=" + url.QueryEscape(userID)
 	var body io.Reader
 	if r.Method == http.MethodPost {
 		body = io.LimitReader(r.Body, 256<<10)

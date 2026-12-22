@@ -76,8 +76,14 @@ export interface Whoami {
   bridge_bot?: string;
 }
 
+// A bridge written "me/<id>" logs in as the person signed in to the portal,
+// through /api/me; a plain id logs in as the admin's Matrix account.
+function provisionBase(bridge: string): string {
+  return bridge.startsWith('me/') ? `/api/me/bridges/${bridge.slice(3)}` : `/api/bridges/${bridge}`;
+}
+
 async function call<T>(bridge: string, method: 'GET' | 'POST', path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(`/api/bridges/${bridge}/provision/v3/${path}`, {
+  const res = await fetch(`${provisionBase(bridge)}/provision/v3/${path}`, {
     method,
     headers: method === 'POST' ? { 'Content-Type': 'application/json' } : {},
     body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,

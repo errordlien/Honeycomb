@@ -30,6 +30,11 @@ func masLoginReady(st settings.Settings) bool {
 	return st.Auth.Enabled && st.Auth.HoneycombURL != "" && st.Auth.Secrets.ClientID != "" && st.AdminUser != ""
 }
 
+// portalMASReady reports whether anyone can sign in to the portal through MAS.
+func portalMASReady(st settings.Settings) bool {
+	return st.Auth.Enabled && st.Auth.HoneycombURL != "" && st.Auth.Secrets.ClientID != ""
+}
+
 func redirectURI(st settings.Settings) string {
 	return strings.TrimSuffix(st.Auth.HoneycombURL, "/") + "/" + render.HoneycombRedirectPath
 }
@@ -44,7 +49,7 @@ type oauthState struct {
 // verifier, then the browser goes to MAS.
 func (s *Server) masLogin(w http.ResponseWriter, r *http.Request) {
 	st := s.Settings.Get()
-	if !masLoginReady(st) {
+	if !portalMASReady(st) {
 		http.Error(w, "Signing in with your Matrix account isn't set up. Use the admin password.", http.StatusNotFound)
 		return
 	}
@@ -87,7 +92,7 @@ func (s *Server) masCallback(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(code)
 		fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>Honeycomb</title><body style="font-family:system-ui;background:#16121f;color:#f3eefb;max-width:560px;margin:60px auto;padding:0 20px"><h1>Couldn't sign you in</h1><p>%s</p><p><a style="color:#ffd15c" href="/">Back to Honeycomb</a></p>`, html.EscapeString(msg))
 	}
-	if !masLoginReady(st) {
+	if !portalMASReady(st) {
 		fail(http.StatusNotFound, "Signing in with your Matrix account isn't set up.")
 		return
 	}
@@ -115,12 +120,13 @@ func (s *Server) masCallback(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadGateway, err.Error())
 		return
 	}
-	if user != st.AdminUser {
-		s.Auth.Fail(remoteAddr(r))
-		fail(http.StatusForbidden, user+" isn't Honeycomb's admin. Sign in as "+st.AdminUser+", or use the admin password.")
-		return
+	// The admin's Matrix account gets the admin side; everyone else gets
+	// their own portal and nothing more.
+	if st.AdminUser != "" && user == st.AdminUser {
+		s.Auth.IssueSession(w, r)
+	} else {
+		s.Auth.IssueUserSession(w, r, user)
 	}
-	s.Auth.IssueSession(w, r)
 	// A same-site page hop, so the browser sends the SameSite=Strict
 	// session cookie on the next request.
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

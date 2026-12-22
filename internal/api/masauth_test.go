@@ -108,7 +108,25 @@ func TestMASAdminLogin(t *testing.T) {
 	defer mas.Close()
 	username = "alice"
 	c, state = login()
-	if rec := callback(c, state, "good-code"); rec.Code != http.StatusForbidden || session(rec) {
-		t.Errorf("non-admin got in: %d", rec.Code)
+	// Anyone else gets only their own portal, never the admin session.
+	rec = callback(c, state, "good-code")
+	if session(rec) {
+		t.Fatal("non-admin got an admin session")
+	}
+	portal := false
+	for _, ck := range rec.Result().Cookies() {
+		if ck.Name == "honeycomb_user" && ck.Value != "" {
+			portal = true
+			r := httptest.NewRequest("GET", "/api/state", nil)
+			r.AddCookie(ck)
+			out := httptest.NewRecorder()
+			h.ServeHTTP(out, r)
+			if !strings.Contains(out.Body.String(), `"user":"@alice:`) || strings.Contains(out.Body.String(), `"authenticated":true`) {
+				t.Errorf("portal state = %s", out.Body)
+			}
+		}
+	}
+	if !portal {
+		t.Error("non-admin didn't get a portal session")
 	}
 }

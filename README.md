@@ -8,20 +8,21 @@ Honeycomb is a self-hosted Matrix server you run and configure entirely from a w
 
 ## Status
 
-This is **milestone 3**: everything from M1 (the controller, a fresh install of Synapse and PostgreSQL, simple settings, the Advanced YAML editor with validation and automatic rollback, reverse proxy configs) and M2 (the mautrix bridges), plus sign-in through Matrix Authentication Service with any OpenID Connect provider, Sygnal push for Nectar, and Matrix voice and video calls with screen sharing (MatrixRTC through LiveKit). See [the roadmap](#roadmap) for what comes next.
+This is **milestone 4**: everything from M1 (the controller, a fresh install of Synapse and PostgreSQL, simple settings, the Advanced YAML editor with validation and automatic rollback, reverse proxy configs), M2 (the mautrix bridges) and M3 (sign-in through Matrix Authentication Service with any OpenID Connect provider, Sygnal push for Nectar, Matrix calls with screen sharing through LiveKit), plus users, usage and a page where each person connects their own bridges. See [the roadmap](#roadmap) for what comes next.
 
 | Works now | Coming next |
 |---|---|
-| Fresh install wizard | A user portal: people sign in and connect their own bridges (rest of M4) |
-| Synapse + PostgreSQL, pinned and health-checked | Import an existing Synapse and its bridges (M5) |
-| Simple settings for the options that matter | Unraid template, backups, one-click updates (M6) |
-| Advanced view: edit the real YAML, validate, apply, roll back | Add bridge accounts from inside Nectar (M7) |
+| Fresh install wizard | Import an existing Synapse and its bridges (M5) |
+| Synapse + PostgreSQL, pinned and health-checked | Unraid template, backups, one-click updates (M6) |
+| Simple settings for the options that matter | Add bridge accounts from inside Nectar (M7) |
+| Advanced view: edit the real YAML, validate, apply, roll back | |
 | Caddy, nginx and Traefik config, plus outside checks | |
 | Bridges: WhatsApp, Signal, Messenger, Instagram, LinkedIn, Google Messages, with logins in the browser | |
 | Sign-in through MAS: passwords and any OIDC provider (Authentik, Google, GitHub), accounts moved over from Synapse | |
 | Push for Nectar through Sygnal and Firebase, with a test button | |
 | Users: create, invite, reset passwords, make admin, deactivate, with or without MAS | |
 | Usage: CPU, memory, files and database per service; uploads and bridged accounts per person | |
+| A page for everyone else: people sign in with their own Matrix account and connect their own bridges | |
 | Voice and video calls and screen sharing in Matrix rooms (LiveKit + lk-jwt-service), for Nectar, Element and Element Call | |
 
 ## Install
@@ -105,6 +106,18 @@ The **Users** page lists everyone with an account (bridge bots and ghosts are le
 
 Honeycomb uses its own hidden admin account, `@honeycomb-service`, for Synapse's admin API. Before sign-in moves to MAS, changes go through Synapse; afterwards accounts live in MAS, so creating, passwords, admin rights, locking and invites go through `mas-cli`, and Synapse still provides the list and storage figures.
 
+## Everyone's own page
+
+Anyone with an account can sign in to Honeycomb with it and get **My account**, and nothing of the admin side: their uploads, their signed-in devices, and every bridge the admin turned on, where they connect and disconnect their own WhatsApp, Signal, Messenger and other accounts, with the same QR code, code and cookie steps as the admin. Their bridged chats are theirs alone.
+
+![My account](docs/images/my-account.png)
+
+- Before MAS they sign in with their Matrix username and password. Honeycomb checks it with Synapse and signs that check straight out, so it leaves no device behind.
+- With MAS (and Honeycomb's address set on the Sign-in page) everyone uses **Sign in with your Matrix account**. The admin's Matrix account gets the admin side; everyone else gets their own page. Password changes and signing devices out happen on MAS's account page, which their page links to.
+- The admin finds their own page under **My account** too.
+
+Put Honeycomb's address somewhere your users can reach if you want them to use this; it's the same UI, so keep the admin password strong.
+
 ## Usage
 
 The **Usage** page shows each service's CPU and memory (from Docker), its folder in the data directory and its database size, plus the disk's free space. Storage per person is on the Users page.
@@ -149,8 +162,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it fits together.
 
 1. **M1** Core and fresh install
 2. **M2** Bridges, with Nectar's settings preset and browser logins
-3. **M3** MAS login with any OIDC provider, Sygnal push, and Matrix calls (this release)
-4. **M4** Users and usage: create users, CPU, memory and storage per service and per user, bridges per user (users and usage done; user portal next)
+3. **M3** MAS login with any OIDC provider, Sygnal push, and Matrix calls
+4. **M4** Users and usage: create users, CPU, memory and storage per service and per user, bridges per user (this release)
 5. **M5** Import and migrate an existing Synapse and its bridges
 6. **M6** Ready for others: Unraid template, backups, updates, docs
 7. **M7** Nectar integration
