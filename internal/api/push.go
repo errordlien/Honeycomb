@@ -18,6 +18,8 @@ func (s *Server) putPush(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	// Only the Updates page changes images; a page left open must not undo that.
+	req.Image = ""
 	s.startJob(w, "Save push settings", func(ctx context.Context, log func(string, ...any)) error {
 		return s.Stack.ApplyPush(ctx, req, log)
 	})

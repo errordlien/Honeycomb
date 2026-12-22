@@ -53,7 +53,8 @@ var Catalog = []Type{
 	},
 	{
 		ID: "instagram", Title: "Instagram",
-		Image: images.Get("bridge-instagram"), Binary: "/usr/bin/mautrix-instagram",
+		// The published ig- images hold the Instagram bridge under mautrix-meta's name.
+		Image: images.Get("bridge-instagram"), Binary: "/usr/bin/mautrix-meta",
 		LoginHint: "Paste cookies from a signed-in instagram.com browser session.",
 		Note:      "Instagram needs this bridge, not mautrix-meta in Instagram mode: Meta switched off the old API in August 2026.",
 	},

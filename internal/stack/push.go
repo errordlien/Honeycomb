@@ -214,13 +214,17 @@ func (m *Manager) EnablePush(ctx context.Context, enabled bool, log func(string,
 	return nil
 }
 
-// ApplyPush saves the app ID and host port, restarting Sygnal if it runs.
+// ApplyPush saves the app ID, the host port and, when next has one, the image,
+// restarting Sygnal if it runs.
 func (m *Manager) ApplyPush(ctx context.Context, next settings.Push, log func(string, ...any)) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	prev := m.settings.Get()
 	s := prev
 	s.Push.AppID, s.Push.HostPort = next.AppID, next.HostPort
+	if next.Image != "" {
+		s.Push.Image = next.Image
+	}
 	if err := s.Validate(); err != nil {
 		return err
 	}

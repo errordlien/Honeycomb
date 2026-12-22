@@ -1,7 +1,7 @@
 name: Merge tested updates
 
 # Merges Dependabot's pull requests once CI has passed on them, then has CI
-# publish the new image. Anything it leaves for a person gets a comment saying why.
+# test main as it is now and publish the image. Anything it leaves for a person gets a comment saying why.
 # See docs/ARCHITECTURE.md, "New versions of what Honeycomb runs".
 #
 # This runs main's copy of the file with a token that can write, so it never
@@ -14,10 +14,12 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  issues: write
   actions: write  # start ci.yml on main
 
 concurrency:
-  group: merge-updates
+  # Per branch: GitHub drops all but the newest waiting run of a group.
+  group: merge-updates-${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: false
 
 jobs:
@@ -31,10 +33,12 @@ jobs:
     steps:
       - uses: actions/github-script@v9
         with:
+          retries: 3  # when GitHub itself is having trouble
+          retry-exempt-status-codes: 400,401,403,404,405,409,422
           script: |
             // Numbered by date, so a new "major" is only a new year or month.
             const DATED = [/(^|\/)mautrix\//];
-            const PUBLISH = 'ci.yml';
+            const OWN_VERSION = (f) => f.filename === 'VERSION';
 
             const { owner, repo } = context.repo;
             const run = context.payload.workflow_run;
@@ -64,8 +68,7 @@ jobs:
             };
 
             if (run.conclusion !== 'success') {
-              if (run.conclusion === 'cancelled') return;
-              return say(`Not merged: [the tests didn't pass](${run.html_url}). The version we have now stays until this is fixed or a newer one passes.`);
+              return say(`Not merged: [the tests ${run.conclusion === 'cancelled' ? 'were stopped or ran out of time' : "didn't pass"}](${run.html_url}). The version we have now stays until this is fixed or a newer one passes.`);
             }
 
             // Dependabot lists what it changed at the end of its commit message.
@@ -85,15 +88,57 @@ jobs:
               return say("The tests pass. It changes GitHub workflows, which GitHub doesn't let a workflow merge, so it needs a person to merge it.");
             }
 
-            try {
-              // Only the commit that was tested.
-              await github.rest.pulls.merge({ owner, repo, pull_number: pr.number, sha: run.head_sha, merge_method: 'merge' });
-            } catch (e) {
-              // 405 and 409: it conflicts with main or has moved on. Dependabot
-              // rebases it, and that starts a new test run.
-              if (e.status === 405 || e.status === 409) return core.warning(`#${pr.number} can't be merged right now: ${e.message}`);
-              throw e;
+            // Raising Honeycomb's own version publishes a release; that's never an update's job.
+            if (files.some((f) => OWN_VERSION(f))) {
+              return say("Not merged: this changes the app's own version, which would publish a release.");
+            }
+
+            // GitHub refuses for a moment after main has moved, so try a few times.
+            for (let tries = 1; ; tries++) {
+              const { data: now } = await github.rest.pulls.get({ owner, repo, pull_number: pr.number });
+              if (now.state !== 'open' || now.head.sha !== run.head_sha) return core.info(`#${pr.number} has moved on.`);
+              if (now.mergeable === false) return core.info(`#${pr.number} conflicts with main. Dependabot rebases it, and that starts a new test run.`);
+              try {
+                // Only the commit that was tested.
+                await github.rest.pulls.merge({ owner, repo, pull_number: pr.number, sha: run.head_sha, merge_method: 'merge' });
+                break;
+              } catch (e) {
+                if (e.status !== 405 && e.status !== 409) throw e;
+                if (tries === 6) return say(`The tests pass, but GitHub won't merge this: ${e.message}`);
+                await new Promise((done) => setTimeout(done, 10_000));
+              }
             }
             core.notice(`Merged #${pr.number}: ${pr.title}`);
             // A merge made with this token doesn't start other workflows.
-            await github.rest.actions.createWorkflowDispatch({ owner, repo, workflow_id: PUBLISH, ref: 'main' });
+            try {
+              await github.rest.actions.createWorkflowDispatch({ owner, repo, workflow_id: 'ci.yml', ref: 'main' });
+            } catch (e) {
+              await say(`Merged, but the tests on main couldn't be started (${e.message}), so it isn't published yet. Run the CI workflow on main by hand.`);
+              throw e;
+            }
+
+  # The run started above, on main.
+  main:
+    if: github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          retries: 3  # when GitHub itself is having trouble
+          retry-exempt-status-codes: 400,401,403,404,405,409,422
+          script: |
+            const { owner, repo } = context.repo;
+            const run = context.payload.workflow_run;
+            if (run.conclusion === 'success') return;
+            // A newer run on main replaced this one.
+            const { data: main } = await github.rest.repos.getBranch({ owner, repo, branch: 'main' });
+            if (main.commit.sha !== run.head_sha) return;
+            // Nobody is told when a run that a workflow started fails.
+            const title = 'main fails its tests after an update';
+            const open = await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: 'open', creator: 'github-actions[bot]', per_page: 100 });
+            if (open.some((i) => i.title === title)) return;
+            await github.rest.issues.create({
+              owner, repo, title, assignees: [owner],
+              body: `[This run](${run.html_url}) didn't pass on main, so nothing was published. The last merged update is the first thing to look at. Close this once main passes.`,
+            });

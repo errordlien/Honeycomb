@@ -139,7 +139,7 @@ Every pinned image is in `internal/images/docker-compose.yml`, which the code em
 
 1. Dependabot (`.github/dependabot.yml`) looks for new versions every weekday at 5 am Brisbane time and opens a pull request once one is three days old. It also covers the Go and web packages, the Dockerfile and the GitHub actions.
 2. CI runs everything it runs for any pull request. When a pinned image changes, `tests/upgrade.sh` also installs every service and all six bridges with `main`'s Honeycomb, puts data in, swaps in the new Honeycomb, updates everything from the Updates page, and checks that the data, sign-ins and bridges still work. Most of these services convert their database when they start and can't go back, so a fresh install alone wouldn't show a problem.
-3. `.github/workflows/merge-updates.yml` merges the pull request if CI passed, and starts CI on `main`, which publishes the image. If CI failed, it leaves a comment and the old version stays.
+3. `.github/workflows/merge-updates.yml` merges the pull request if CI passed, and starts CI on `main`, which publishes the image. If CI failed, it leaves a comment and the old version stays. If it fails on `main`, nothing is published and it opens an issue.
 
 A person merges these, and a comment on the pull request says so: a new major version (the bridges are numbered by date, so theirs don't count), and changes to `.github/workflows`, which GitHub doesn't let a workflow merge. A new PostgreSQL major version isn't offered at all, because it can't read the old one's data; that needs a dump and restore built into Honeycomb first.
 
