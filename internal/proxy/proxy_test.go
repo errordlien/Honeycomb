@@ -121,3 +121,21 @@ func TestCallsRoutes(t *testing.T) {
 		t.Error("nginx: token service must strip the prefix and LiveKit needs WebSocket upgrades")
 	}
 }
+
+func TestClientAPIRoutes(t *testing.T) {
+	var cl map[string]map[string]string
+	json.Unmarshal([]byte(WellKnownClient(cfg())), &cl)
+	if cl["net.hive.honeycomb"]["api"] != "https://matrix.tuparker.com/_honeycomb/client/v1" {
+		t.Errorf("well-known api = %v", cl["net.hive.honeycomb"])
+	}
+	for kind, want := range map[string]string{
+		"caddy":   "reverse_proxy /_honeycomb/* 192.168.1.10:8080",
+		"nginx":   "location /_honeycomb/ {\n        proxy_pass http://192.168.1.10:8080;",
+		"traefik": "PathPrefix(`/_honeycomb/`)",
+	} {
+		c, err := Generate(kind, cfg())
+		if err != nil || !strings.Contains(c.Text, want) {
+			t.Errorf("%s: missing %q\n%s", kind, want, c.Text)
+		}
+	}
+}
