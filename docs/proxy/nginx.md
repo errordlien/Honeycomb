@@ -27,7 +27,7 @@ The `tuparker.com` server block gets two `location =` blocks that return the `.w
 - `client_max_body_size` follows the upload limit in Settings. Raise both together.
 - Certificates: use certbot, acme.sh or Nginx Proxy Manager. If you use Nginx Proxy Manager, add a proxy host for `matrix.tuparker.com` pointing at the Synapse port, and paste the `.well-known` locations into the Advanced tab of the `tuparker.com` host.
 - Test with `nginx -t`, reload with `nginx -s reload`, then run the checks in Honeycomb.
-- With **AI access** on, the config gets a block for its address (such as `ai.tuparker.com`) that sends only `/mcp`, `/oauth/` and two `.well-known` paths to Honeycomb on port 8080. Keep its `proxy_set_header Host` line: Honeycomb needs that name to tell the AI address from its own pages.
+- With **AI access** on, the config sends its paths (such as `/ai/mcp`, `/ai/oauth/` and two `.well-known` ones) to Honeycomb on port 8080. They go in the block of your Matrix address, or in a block of their own if you gave AI access a separate host. Keep its `proxy_set_header Host` line: Honeycomb needs that name to tell AI access from its own pages.
 - nginx uses post-quantum key exchange (`X25519MLKEM768`) by itself when it runs with OpenSSL 3.5 or newer and TLS 1.3 is on. `nginx -V` shows the version; the current official Docker images have it, Ubuntu 24.04 and Debian 12 packages don't. Don't add an `ssl_ecdh_curve` line for it: older OpenSSL doesn't know the name and nginx won't start. The checks in Honeycomb show what each address uses.
 
 ## Honeycomb's own page

@@ -177,7 +177,7 @@ func (s *Service) server(k Key, version string) *mcp.Server {
 // withAccount runs a tool on the session of the key's owner.
 func withAccount[In, Out any](s *Service, k Key, fn func(context.Context, *account, In) (Out, error)) mcp.ToolHandlerFor[In, Out] {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
-		a, err := s.account(ctx, k.User)
+		a, err := s.account(ctx, k)
 		if err != nil {
 			var none Out
 			return nil, none, friendly(err)

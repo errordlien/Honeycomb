@@ -119,7 +119,9 @@ func TestAIValidate(t *testing.T) {
 	base.Auth.PublicURL = "https://auth.example.com/"
 	for u, ok := range map[string]bool{
 		"https://ai.example.com/": true, "https://AI.example.com": true,
-		"": false, "http://ai.example.com/": false, "https://ai.example.com:8443/": false, "https://ai.example.com/mcp": false,
+		"": false, "http://ai.example.com/": false, "https://ai.example.com:8443/": false, "https://ai.example.com/chats": true,
+		"https://matrix.example.com/ai/": true, "https://matrix.example.com/api/ai": true, "https://matrix.example.com//ai": false, "https://matrix.example.com/a%20b": false, "https://matrix.example.com/.well-known/x": false,
+		"https://matrix.example.com/_matrix/ai": false, "https://matrix.example.com/_honeycomb": false, "https://matrix.example.com/ai#x": false, "https://auth.example.com/ai": false, "https://example.com/ai": false,
 		"https://ai.example.com./": false, "https://ai_x.example.com/": false, "https://[::1]/": false, "https://example.com/": false, "https://Matrix.example.com/": false, "https://auth.example.com/": false,
 	} {
 		s := base
@@ -127,6 +129,19 @@ func TestAIValidate(t *testing.T) {
 		if errs := s.validateAI(); (len(errs) == 0) != ok {
 			t.Errorf("%q: %v", u, errs)
 		}
+	}
+}
+
+func TestAIAddress(t *testing.T) {
+	s := Settings{ServerName: "matrix.example.com", PublicBaseURL: "https://matrix.example.com/", AI: AI{Enabled: true, PublicURL: "https://Matrix.example.com/ai/"}}
+	if errs := s.validateAI(); len(errs) != 0 || !s.AIShared() {
+		t.Error("the server name can be the Matrix address too", errs)
+	}
+	if got := s.AI.MCPURL(); got != "https://matrix.example.com/ai/mcp" {
+		t.Error(got)
+	}
+	if got := s.AI.MetadataURL(); got != "https://matrix.example.com/.well-known/oauth-protected-resource/ai/mcp" {
+		t.Error(got)
 	}
 }
 

@@ -278,15 +278,17 @@ func callsChecks(ctx context.Context, client *http.Client, s settings.Settings, 
 
 // aiCheck fetches the public description of the AI endpoint through the proxy.
 func aiCheck(ctx context.Context, client *http.Client, s settings.Settings) Result {
-	base := "https://" + s.AI.Host()
-	r := Result{Name: "AI access at " + base + "/mcp"}
+	r := Result{Name: "AI access at " + s.AI.MCPURL()}
 	var meta struct {
 		Resource string `json:"resource"`
 	}
-	if err := getJSON(ctx, client, base+"/.well-known/oauth-protected-resource/mcp", &meta); err != nil {
+	if err := getJSON(ctx, client, s.AI.MetadataURL(), &meta); err != nil {
 		r.Detail = err.Error()
 		r.Fix = "Add the AI block from the Proxy page, and a DNS record for " + s.AI.Host() + "."
-	} else if meta.Resource != base+"/mcp" {
+		if s.AIShared() {
+			r.Fix = "Update your proxy with the config from the Proxy page. The AI access lines go in the " + s.AI.Host() + " part."
+		}
+	} else if meta.Resource != s.AI.MCPURL() {
 		r.Detail = fmt.Sprintf("It calls itself %q.", meta.Resource)
 		r.Fix = "Check that " + s.AI.Host() + " goes to this Honeycomb."
 	} else {

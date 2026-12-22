@@ -168,14 +168,50 @@ func (s *Settings) EnabledBridges() []Bridge {
 // own chats, with an API key that person made.
 type AI struct {
 	Enabled bool `yaml:"enabled" json:"enabled"`
-	// PublicURL is the address assistants connect to, on a host of its own,
-	// e.g. https://ai.example.com/. Honeycomb answers that host with the MCP
-	// endpoint only, never with its own web UI.
+	// PublicURL is the address assistants connect to: a path on the Matrix
+	// address, e.g. https://matrix.example.com/ai/, or a host of its own.
+	// Honeycomb answers it with AI access only, never with its own web UI.
 	PublicURL string `yaml:"public_url" json:"publicUrl"`
 }
 
 // Host is the host part of PublicURL, or "".
 func (a AI) Host() string { return hostOf(a.PublicURL) }
+
+// Path is the path part of PublicURL without a slash at the end, or "".
+func (a AI) Path() string {
+	u, err := url.Parse(a.PublicURL)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimRight(u.Path, "/")
+}
+
+// Base is PublicURL without a slash at the end, or "".
+func (a AI) Base() string {
+	if a.Host() == "" {
+		return ""
+	}
+	return "https://" + a.Host() + a.Path()
+}
+
+// MCPURL is the address people give their assistant, or "".
+func (a AI) MCPURL() string {
+	if a.Host() == "" {
+		return ""
+	}
+	return a.Base() + "/mcp"
+}
+
+// MetadataURL describes the MCP endpoint. Its own path comes after the
+// well-known part (RFC 9728).
+func (a AI) MetadataURL() string {
+	return "https://" + a.Host() + "/.well-known/oauth-protected-resource" + a.Path() + "/mcp"
+}
+
+// AIShared reports whether AI access is a path on the Matrix address.
+func (s *Settings) AIShared() bool {
+	return s.AI.Path() != "" && s.AI.Host() == hostOf(s.PublicBaseURL)
+}
 
 func hostOf(raw string) string {
 	if raw == "" {
@@ -205,20 +241,31 @@ func (s *Settings) validateAI() []error {
 		return nil
 	}
 	u, err := url.Parse(s.AI.PublicURL)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.Port() != "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.User != nil || !hostnameRe.MatchString(strings.ToLower(u.Host)) {
-		return []error{fmt.Errorf("AI address %q should look like https://ai.example.com/", s.AI.PublicURL)}
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Port() != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil || !hostnameRe.MatchString(strings.ToLower(u.Host)) {
+		return []error{fmt.Errorf("AI address %q should look like https://matrix.example.com/ai/ or https://ai.example.com/", s.AI.PublicURL)}
+	}
+	if path := s.AI.Path(); path != "" && !aiPathRe.MatchString(path) {
+		return []error{fmt.Errorf("the path in the AI address can only have letters, numbers, - and _, like /ai; %q doesn't work", path)}
+	} else if first := strings.Split(path+"/", "/")[1]; first == "_matrix" || first == "_synapse" || first == "_honeycomb" {
+		return []error{fmt.Errorf("Matrix already uses /%s; pick another path for the AI address, like /ai", first)}
 	}
 	// Other services can have the host once AI access is off.
 	if what := s.AIHostTaken(); what != "" && s.AI.Enabled {
-		return []error{fmt.Errorf("the AI address needs a host of its own; %s is already %s", s.AI.Host(), what)}
+		if s.AI.Host() == hostOf(s.PublicBaseURL) {
+			return []error{fmt.Errorf("%s is already %s. Add a path to share the Matrix address, like https://%[1]s/ai/", s.AI.Host(), what)}
+		}
+		return []error{fmt.Errorf("%s is already %s. Use a path on the Matrix address, or a host of its own", s.AI.Host(), what)}
 	}
 	return nil
 }
 
 var hostnameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
+var aiPathRe = regexp.MustCompile(`^(/[A-Za-z0-9_-]+)+$`)
+
 // AIHostTaken says what else uses the AI host, or "". The host answers
-// nothing but AI requests, so sharing it would cut that service off.
+// nothing but AI requests, so sharing it would cut that service off. A path on the Matrix address is
+// the exception.
 func (s *Settings) AIHostTaken() string {
 	taken := map[string]string{
 		"your server name":      strings.ToLower(strings.Split(s.ServerName, ":")[0]),
@@ -226,6 +273,11 @@ func (s *Settings) AIHostTaken() string {
 		"the sign-in address":   hostOf(s.Auth.PublicURL),
 		"the Honeycomb address": hostOf(s.Auth.HoneycombURL),
 		"the calls address":     hostOf(s.Calls.PublicURL),
+	}
+	if s.AIShared() {
+		// The server name can be the same host.
+		delete(taken, "your server name")
+		delete(taken, "the Matrix address")
 	}
 	for what, host := range taken {
 		if host != "" && host == s.AI.Host() {
