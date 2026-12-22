@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/crypto"
 	"maunium.net/go/mautrix/crypto/backup"
+	"maunium.net/go/mautrix/crypto/verificationhelper"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 )
@@ -57,6 +59,46 @@ type person struct {
 	recovery string
 	backup   *backup.MegolmBackupKey
 	version  id.KeyBackupVersion
+
+	// How the app answers a verification request: with emoji compared to
+	// what want returns, nil to decline.
+	verifier *verificationhelper.VerificationHelper
+	want     func() []Emoji
+}
+
+// The app's side of approving AI access.
+func (p *person) VerificationRequested(ctx context.Context, txn id.VerificationTransactionID, _ id.UserID, _ id.DeviceID) {
+	go func() {
+		if p.want == nil {
+			p.verifier.CancelVerification(p.ctx(), txn, event.VerificationCancelCodeUser, "no thanks")
+			return
+		}
+		p.verifier.AcceptVerification(p.ctx(), txn)
+	}()
+}
+func (p *person) ctx() context.Context { return context.Background() }
+func (p *person) VerificationReady(context.Context, id.VerificationTransactionID, id.DeviceID, bool, bool, *verificationhelper.QRCode) {
+}
+func (p *person) VerificationCancelled(context.Context, id.VerificationTransactionID, event.VerificationCancelCode, string) {
+}
+func (p *person) VerificationDone(context.Context, id.VerificationTransactionID, event.VerificationMethod) {
+}
+func (p *person) ShowSAS(_ context.Context, txn id.VerificationTransactionID, symbols []rune, _ []string, _ []int) {
+	go func() {
+		for range 100 {
+			if want := p.want(); len(want) == len(symbols) {
+				for i := range want {
+					if want[i].Symbol != string(symbols[i]) {
+						p.verifier.CancelVerification(p.ctx(), txn, event.VerificationCancelCodeSASMismatch, "different")
+						return
+					}
+				}
+				p.verifier.ConfirmSAS(p.ctx(), txn)
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
 }
 
 func must[T any](t *testing.T) func(T, error) T {
@@ -96,7 +138,7 @@ func newPerson(t *testing.T, url, name string) *person {
 	if reg.Token == "" {
 		t.Fatalf("registering %s failed: HTTP %d", name, resp.StatusCode)
 	}
-	a := must[*account](t)(newAccount(session{User: reg.UserID, DeviceID: reg.Device, Token: reg.Token, PickleKey: "test"}, url))
+	a := must[*account](t)(newAccount(session{User: reg.UserID, DeviceID: reg.Device, Token: reg.Token, chatKeys: chatKeys{PickleKey: "test"}}, url))
 	if err := a.loadCrypto(ctx, filepath.Join(t.TempDir(), name+".db")); err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +153,13 @@ func newPerson(t *testing.T, url, name string) *person {
 	if err := a.mach.SignOwnDevice(ctx, a.mach.OwnIdentity()); err != nil {
 		t.Fatal(err)
 	}
-	a.startSync()
+	a.cli.Crypto = toDeviceOnly{}
+	p.verifier = verificationhelper.NewVerificationHelper(a.cli, a.mach, nil, p, false, false, true)
+	a.cli.Crypto = nil // send encrypts by itself
+	a.startSync(func() { err = p.verifier.Init(ctx) })
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(a.close)
 	return p
 }
@@ -131,6 +179,10 @@ func (p *person) keepBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := p.mach.SSSS.SetEncryptedAccountData(ctx, event.AccountDataMegolmBackupKey, p.backup.Bytes(), key); err != nil {
+		t.Fatal(err)
+	}
+	// Other verified devices can ask for it.
+	if err := p.store.PutSecret(ctx, id.SecretMegolmBackupV1, base64.RawStdEncoding.EncodeToString(p.backup.Bytes())); err != nil {
 		t.Fatal(err)
 	}
 	auth := backup.MegolmAuthData{PublicKey: id.Ed25519(base64.RawStdEncoding.EncodeToString(p.backup.PublicKey().Bytes()))}
@@ -203,7 +255,7 @@ type bearer struct{ token string }
 
 func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
-	r.Host = "ai.ai.test"
+	r.Host = "matrix.ai.test"
 	r.Header.Set("Authorization", "Bearer "+b.token)
 	return http.DefaultTransport.RoundTrip(r)
 }
@@ -211,7 +263,7 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 func connect(t *testing.T, url, token string) *mcp.ClientSession {
 	t.Helper()
 	c := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
-	cs, err := c.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: url + "/mcp", HTTPClient: &http.Client{Transport: bearer{token}}}, nil)
+	cs, err := c.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: url + "/ai/mcp", HTTPClient: &http.Client{Transport: bearer{token}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,8 +298,8 @@ func TestLive(t *testing.T) {
 
 	st := must[*settings.Store](t)(settings.Open(t.TempDir()))
 	must[settings.Settings](t)(st.Update(func(s *settings.Settings) error {
-		s.ServerName, s.SetupComplete = "ai.test", true
-		s.AI = settings.AI{Enabled: true, PublicURL: "https://ai.ai.test/"}
+		s.ServerName, s.PublicBaseURL, s.SetupComplete = "ai.test", "https://matrix.ai.test/", true
+		s.AI = settings.AI{Enabled: true, PublicURL: "https://matrix.ai.test/ai/"}
 		return nil
 	}))
 	dir := t.TempDir()
@@ -259,7 +311,15 @@ func TestLive(t *testing.T) {
 	})
 	srv := httptest.NewServer(svc)
 	defer srv.Close()
-
+	// open is the account a request with key gets.
+	open := func(t *testing.T, key string) *person {
+		a, release, err := svc.account(ctx, must[Key](t)(svc.store.lookup(key)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+		return &person{account: a}
+	}
 	plain := alice.room(t, "Plain chat", false, bob)
 	secret := alice.room(t, "Secret chat", true, bob)
 	private := bob.room(t, "Eve and Bob", true, eve)
@@ -352,8 +412,8 @@ func TestLive(t *testing.T) {
 			t.Fatalf("old message from the backup: %q %+v", e, m)
 		}
 		bob.say(t, secret, "a new secret")
-		aiSide := must[*account](t)(svc.account(ctx, alice.sess.User))
-		(&person{account: aiSide}).sees(t, secret, "a new secret")
+		aiSide := open(t, key)
+		aiSide.sees(t, secret, "a new secret")
 		if e := call(t, cs, "send_message", map[string]any{"chat_id": secret, "text": "sent by the assistant"}, &sent); e != "" {
 			t.Fatal(e)
 		}
@@ -387,8 +447,7 @@ func TestLive(t *testing.T) {
 		must[id.EventID](t)(bob.send(ctx, secret, edit))
 		gone := bob.say(t, secret, "delete me")
 		must[*mautrix.RespSendEvent](t)(bob.cli.RedactEvent(ctx, secret, gone))
-		aiSide := must[*account](t)(svc.account(ctx, alice.sess.User))
-		if m := (&person{account: aiSide}).sees(t, secret, "fixed"); !m.Edited || m.ID != first.String() {
+		if m := open(t, key).sees(t, secret, "fixed"); !m.Edited || m.ID != first.String() {
 			t.Fatalf("edit %+v", m)
 		}
 		var all []string
@@ -411,16 +470,162 @@ func TestLive(t *testing.T) {
 		}
 	})
 
-	t.Run("it survives a restart", func(t *testing.T) {
+	t.Run("what's on disk opens nothing without a key", func(t *testing.T) {
 		svc.closeAccount(alice.sess.User)
+		sess := must[session](t)(svc.readSession(alice.sess.User))
+		if sess.PickleKey != "" || len(sess.BackupKey) > 0 || len(sess.Locked) != 2 {
+			t.Fatalf("stored session: %d locks, keys readable: %v", len(sess.Locked), sess.PickleKey != "")
+		}
+		k := svc.store.keysOf(alice.sess.User)[0] // as stored, without a request
+		a, _, err := svc.account(ctx, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.mach != nil {
+			t.Fatal("the message keys opened without the API key")
+		}
+		if _, err := unlock(seedOf(eveKey), sess.Locked[k.ID], sess.User, sess.DeviceID); err == nil {
+			t.Fatal("eve's key opened alice's lock")
+		}
+	})
+
+	t.Run("messages sent while it was locked can be read", func(t *testing.T) {
+		svc.closeAccount(alice.sess.User)
+		bob.say(t, secret, "while you were out")
 		var m readOut
-		if e := call(t, cs, "read_messages", map[string]any{"chat_id": secret, "limit": 1}, &m); e != "" {
-			t.Fatal(e)
+		if e := call(t, cs, "read_messages", map[string]any{"chat_id": secret, "limit": 1}, &m); e != "" || m.Messages[0].Text != "while you were out" {
+			t.Fatalf("%q %+v", e, m)
 		}
 		if e := call(t, cs, "send_message", map[string]any{"chat_id": secret, "text": "after a restart"}, &sent); e != "" {
 			t.Fatal(e)
 		}
 		bob.sees(t, secret, "after a restart")
+	})
+
+	readsSecret := func(t *testing.T, token string) bool {
+		t.Helper()
+		var m readOut
+		if e := call(t, connect(t, srv.URL, token), "read_messages", map[string]any{"chat_id": secret, "limit": 1}, &m); e != "" {
+			t.Fatal(e)
+		}
+		return m.Messages[0].Kind != "unreadable"
+	}
+
+	t.Run("apps signed in with OAuth open encrypted chats too", func(t *testing.T) {
+		k := must[Key](t)(svc.store.lookup(key))
+		pair := must[tokens](t)(svc.store.addGrant(k.ID, "app", "client", k.seed))
+		svc.closeAccount(alice.sess.User)
+		if !readsSecret(t, pair.access) {
+			t.Error("not with the first token")
+		}
+		next := must[tokens](t)(svc.store.refresh(pair.refresh, "client"))
+		twin := must[tokens](t)(svc.store.refresh(pair.refresh, "client"))
+		for _, p := range []tokens{next, twin} {
+			svc.closeAccount(alice.sess.User)
+			if !readsSecret(t, p.access) {
+				t.Error("not after refreshing")
+			}
+		}
+	})
+
+	t.Run("a newer key waits for another device to approve it", func(t *testing.T) {
+		newer := must[string](t)(svc.CreateKey(ctx, alice.sess.User, "Newer", false))
+		// Even while an older key has the chats open.
+		if !readsSecret(t, key) || readsSecret(t, newer) {
+			t.Fatal("a new key opened encrypted chats by itself")
+		}
+		ends := func(want string) Approval {
+			t.Helper()
+			for range 400 {
+				if a := svc.approvalOf(alice.sess.User); a != nil && (a.State == want || a.State == "failed") {
+					return *a
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			t.Fatalf("still %+v, want %s", svc.approvalOf(alice.sess.User), want)
+			return Approval{}
+		}
+		start := func() {
+			t.Helper()
+			if err := svc.StartApproval(ctx, alice.sess.User); err != nil {
+				t.Fatal(err)
+			}
+		}
+		devices := func() int {
+			q := must[*mautrix.RespQueryKeys](t)(alice.cli.QueryKeys(ctx, &mautrix.ReqQueryKeys{DeviceKeys: mautrix.DeviceKeysRequest{alice.cli.UserID: {}}}))
+			return len(q.DeviceKeys[alice.cli.UserID])
+		}
+		before := devices()
+
+		alice.want = nil
+		start()
+		if a := ends("failed"); !strings.Contains(a.Problem, "declined") {
+			t.Fatalf("%+v", a)
+		}
+		var shown []Emoji
+		alice.want = func() []Emoji { return shown }
+		start()
+		if a := ends("compare"); len(a.Emoji) != 7 {
+			t.Fatalf("%+v", a)
+		}
+		if err := svc.ConfirmApproval(ctx, alice.sess.User, false); err != nil {
+			t.Fatal(err)
+		}
+		if a := ends("failed"); !strings.Contains(a.Problem, "didn't match") {
+			t.Fatalf("%+v", a)
+		}
+		if n := devices(); n != before {
+			t.Fatalf("%d devices after failed tries, %d before", n, before)
+		}
+		if !readsSecret(t, key) || readsSecret(t, newer) {
+			t.Fatal("a failed try changed what the keys open")
+		}
+
+		// The approved device is new, so older messages come from the
+		// backup, which real apps keep up to date.
+		alice.keepBackup(t)
+		var mu sync.Mutex
+		shown = nil
+		alice.want = func() []Emoji { mu.Lock(); defer mu.Unlock(); return shown }
+		start()
+		a := ends("compare")
+		mu.Lock()
+		shown = a.Emoji
+		mu.Unlock()
+		if err := svc.ConfirmApproval(ctx, alice.sess.User, true); err != nil {
+			t.Fatal(err)
+		}
+		if a := ends("done"); a.State != "done" {
+			t.Fatalf("%+v", a)
+		}
+		if s := svc.Status(ctx, alice.sess.User); !s.Connected || !s.Encrypted || !s.History || s.Outdated {
+			t.Fatalf("status %+v", s)
+		}
+		for _, k := range []string{key, readOnly, newer} {
+			if !readsSecret(t, k) {
+				t.Error("a key still can't read")
+			}
+		}
+		if n := devices(); n != before {
+			t.Fatalf("%d devices, want the new one instead of the old one: %d", n, before)
+		}
+		if left, _ := filepath.Glob(svc.signOutPath("*")); len(left) > 0 {
+			t.Errorf("still to sign out: %s", left)
+		}
+		if svc.pending[alice.sess.User].a != nil {
+			t.Error("the finished approval still holds the chat keys")
+		}
+
+		// More devices write than there are one-time keys, while locked.
+		svc.closeAccount(alice.sess.User)
+		dev := id.DeviceID(must[session](t)(svc.readSession(alice.sess.User)).DeviceID)
+		for range 60 {
+			must[*mautrix.RespClaimKeys](t)(eve.cli.ClaimKeys(ctx, &mautrix.ReqClaimKeys{OneTimeKeys: mautrix.OneTimeKeysRequest{alice.cli.UserID: {dev: id.KeyAlgorithmSignedCurve25519}}}))
+		}
+		bob.say(t, secret, "after the one-time keys ran out")
+		if !readsSecret(t, key) {
+			t.Error("no key reached the device once its one-time keys ran out")
+		}
 	})
 
 	t.Run("the latest message skips edits", func(t *testing.T) {

@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/errordlien/honeycomb/internal/settings"
+	"maunium.net/go/mautrix/crypto/backup"
 )
 
 // Backend signs people in to Synapse for AI access.
@@ -36,7 +37,9 @@ type Service struct {
 	oauth    *oauthServer
 
 	mu       sync.Mutex
-	accounts map[string]*account
+	accounts map[string]*account // people whose encrypted chats are open now
+	pending  map[string]*approval
+	trying   map[string]bool // devices being set up, see newDevice
 	ops      map[string]*sync.Mutex
 	limits   map[string][]time.Time
 }
@@ -48,7 +51,7 @@ func New(st *settings.Store, b Backend, dir string, sign func(string) string) (*
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{settings: st, backend: b, dir: dir, store: keys, accounts: map[string]*account{}, ops: map[string]*sync.Mutex{}, limits: map[string][]time.Time{}}
+	s := &Service{settings: st, backend: b, dir: dir, store: keys, accounts: map[string]*account{}, pending: map[string]*approval{}, trying: map[string]bool{}, ops: map[string]*sync.Mutex{}, limits: map[string][]time.Time{}}
 	s.oauth = &oauthServer{svc: s, sign: sign, codes: map[string]authCode{}}
 	s.public = s.newPublicHandler()
 	return s, nil
@@ -72,16 +75,23 @@ func (s *Service) userDir(user string) string {
 	return filepath.Join(s.dir, "users", hex.EncodeToString(h[:16]))
 }
 
-// Session is a person's Matrix session for AI access, kept in their folder.
+// session is a person's Matrix session for AI access, kept in their folder.
 type session struct {
-	User      string `json:"user"`
-	DeviceID  string `json:"deviceId"`
-	Token     string `json:"token"`
-	Encrypted bool   `json:"encrypted"`
-	// PickleKey protects the message keys in crypto.db, BackupKey opens the
-	// person's online key backup so older messages can be read.
-	PickleKey string `json:"pickleKey,omitempty"`
-	BackupKey []byte `json:"backupKey,omitempty"`
+	User     string `json:"user"`
+	DeviceID string `json:"deviceId"`
+	Token    string `json:"token"`
+	// Locked holds the chat keys once for each API key that may read
+	// encrypted chats, by key ID. Only that API key opens it (see lock.go).
+	Locked map[string][]byte `json:"locked,omitempty"`
+	// BackupPublic tells which key backup was opened, or "" for none.
+	BackupPublic string `json:"backupPublic,omitempty"`
+
+	// chatKeys are here only while a request has them unlocked.
+	chatKeys `json:"-"`
+}
+
+func (s *Service) cryptoPath(user, device string) string {
+	return filepath.Join(s.userDir(user), "crypto-"+device+".db")
 }
 
 func (s *Service) readSession(user string) (session, error) {
@@ -111,121 +121,183 @@ func (s *Service) writeSession(sess session) error {
 	return settings.WriteFileAtomic(filepath.Join(dir, "session.json"), data, 0o600)
 }
 
-// newSession signs user in on a fresh device.
-func (s *Service) newSession(ctx context.Context, user string) error {
+// signIn gives user a fresh device that nothing uses yet.
+func (s *Service) signIn(ctx context.Context, user string) (session, error) {
 	device := "HONEYCOMBAI" + strings.ToUpper(hex.EncodeToString([]byte(settings.RandomString(4))))
 	token, err := s.backend.AISession(ctx, user, device)
+	return session{User: user, DeviceID: device, Token: token}, err
+}
+
+// newSession signs user in, without access to encrypted chats.
+func (s *Service) newSession(ctx context.Context, user string) error {
+	sess, err := s.signIn(ctx, user)
 	if err != nil {
 		return err
 	}
-	if err := s.writeSession(session{User: user, DeviceID: device, Token: token}); err != nil {
-		_ = s.backend.EndAISession(ctx, token)
+	if err := s.writeSession(sess); err != nil {
+		_ = s.backend.EndAISession(ctx, sess.Token)
 		return err
 	}
 	return nil
 }
 
-// endSession signs the device out and deletes its keys. The keys go even if
-// signing out fails, so the server can't read encrypted chats any more.
+// endSession signs the device out and deletes its keys. Signing out can
+// happen later if the server doesn't answer now.
 func (s *Service) endSession(ctx context.Context, user string) error {
+	s.dropApproval(user)
 	s.closeAccount(user)
 	sess, readErr := s.readSession(user)
 	if err := os.RemoveAll(s.userDir(user)); err != nil {
 		return err
 	}
-	if readErr != nil {
-		return nil
-	}
-	if err := s.backend.EndAISession(ctx, sess.Token); err != nil {
-		return fmt.Errorf("the message keys are deleted, but signing out failed. Sign the \"Honeycomb AI access\" device out yourself: %w", err)
+	if readErr == nil {
+		s.signOut(ctx, sess)
 	}
 	return nil
 }
 
+// closeAccount locks user's encrypted chats again.
 func (s *Service) closeAccount(user string) {
+	s.closeIf(user, func(*account) bool { return true })
+}
+
+func (s *Service) closeIf(user string, when func(*account) bool) {
 	s.mu.Lock()
 	a := s.accounts[user]
-	delete(s.accounts, user)
+	if a == nil || !when(a) {
+		s.mu.Unlock()
+		return
+	}
+	delete(s.accounts, user) // so no request can start using it
 	s.mu.Unlock()
-	if a != nil {
+	done := make(chan struct{})
+	go func() { a.using.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		// Some request is stuck; it gets an error instead.
+	}
+	a.close()
+}
+
+// idleAfter is how long encrypted chats stay open after the last request.
+const idleAfter = 15 * time.Minute
+
+// account returns the session of the key's owner. Encrypted chats are open
+// in it only if they're unlocked for this key and the request brought it.
+// Callers call release when they're done with it.
+func (s *Service) account(ctx context.Context, k Key) (a *account, release func(), err error) {
+	if a := s.opened(k); a != nil {
+		return a, a.using.Done, nil
+	}
+	defer s.lockUser(k.User)()
+	if a := s.opened(k); a != nil {
+		return a, a.using.Done, nil
+	}
+	sess, err := s.readSession(k.User)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, errNotConnected
+	} else if err != nil {
+		return nil, nil, err
+	}
+	locked := sess.Locked[k.ID]
+	if locked != nil {
+		if sess.chatKeys, err = unlock(k.seed, locked, sess.User, sess.DeviceID); err != nil {
+			log.Printf("AI access for %s with the key %q: %v", k.User, k.Name, err)
+			locked = nil
+		}
+	}
+	a, err = newAccount(sess, s.backend.SynapseURL())
+	if err != nil || locked == nil {
+		return a, func() {}, err
+	}
+	s.closeAccount(k.User)
+	if err := a.openCrypto(ctx, s.cryptoPath(k.User, sess.DeviceID)); err != nil {
 		a.close()
+		return nil, nil, err
 	}
+	a.startSync(nil)
+	a.catchUp(ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a.used = time.Now()
+	a.using.Add(1)
+	s.accounts[k.User] = a
+	return a, a.using.Done, nil
 }
 
-// account returns user's live session, opening it if needed.
-func (s *Service) account(ctx context.Context, user string) (*account, error) {
+// opened returns the owner's session if encrypted chats are open in it and
+// this key may use them. The caller has to release it.
+func (s *Service) opened(k Key) *account {
 	s.mu.Lock()
-	a := s.accounts[user]
-	s.mu.Unlock()
-	if a != nil {
-		return a, nil
+	defer s.mu.Unlock()
+	a := s.accounts[k.User]
+	if a == nil || k.seed == nil || a.sess.Locked[k.ID] == nil {
+		return nil
 	}
-	defer s.lockUser(user)()
-	return s.openAccount(ctx, user)
+	a.used = time.Now()
+	a.using.Add(1)
+	return a
 }
 
-// openAccount is account for callers that hold the user's lock.
-func (s *Service) openAccount(ctx context.Context, user string) (*account, error) {
-	s.mu.Lock()
-	a := s.accounts[user]
-	s.mu.Unlock()
-	if a != nil {
-		return a, nil
-	}
+// owner returns user's session for their My account page. It never opens
+// encrypted chats.
+func (s *Service) owner(user string) (*account, error) {
 	sess, err := s.readSession(user)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, errNotConnected
 	} else if err != nil {
 		return nil, err
 	}
-	a, err = newAccount(sess, s.backend.SynapseURL())
-	if err != nil {
-		return nil, err
-	}
-	if sess.Encrypted {
-		if err := a.openCrypto(ctx, filepath.Join(s.userDir(user), "crypto.db")); err != nil {
-			a.close()
-			return nil, err
-		}
-		a.startSync()
-	}
-	s.mu.Lock()
-	s.accounts[user] = a
-	s.mu.Unlock()
-	return a, nil
+	return newAccount(sess, s.backend.SynapseURL())
 }
 
 var errNotConnected = errors.New("AI access isn't connected to your Matrix account. Open My account in Honeycomb and press Reconnect")
 
-// Refresh opens or closes sessions to match the settings. Encrypted ones
-// stay open so message keys keep arriving.
+// Refresh closes encrypted chats nobody has used for a while, and all of them
+// when AI access is off.
 func (s *Service) Refresh(ctx context.Context) {
-	if st := s.settings.Get(); !st.AI.Enabled || !st.SetupComplete {
-		s.mu.Lock()
-		var users []string
-		for u := range s.accounts {
-			users = append(users, u)
+	st := s.settings.Get()
+	off := !st.AI.Enabled || !st.SetupComplete
+	s.mu.Lock()
+	var idle []string
+	for u, a := range s.accounts {
+		if off || time.Since(a.used) > idleAfter {
+			idle = append(idle, u)
 		}
-		s.mu.Unlock()
-		for _, u := range users {
-			unlock := s.lockUser(u)
-			s.closeAccount(u)
-			unlock()
+	}
+	var pending []string
+	for u := range s.pending {
+		pending = append(pending, u)
+	}
+	s.mu.Unlock()
+	for _, u := range idle {
+		unlock := s.lockUser(u)
+		// A request may have come in since.
+		s.closeIf(u, func(a *account) bool { return off || time.Since(a.used) > idleAfter })
+		unlock()
+	}
+	s.oauth.dropExpired()
+	if off {
+		for _, u := range pending {
+			s.dropApproval(u)
 		}
+	}
+	if !st.SetupComplete {
 		return
 	}
-	for _, u := range s.Users() {
-		if sess, err := s.readSession(u); err != nil || !sess.Encrypted {
-			continue
-		}
-		if _, err := s.account(ctx, u); err != nil {
+	s.sweep(ctx)
+	// Keys from before chats were locked can't unlock anything, and their
+	// sessions hold message keys in the open.
+	for _, u := range s.store.outdated() {
+		log.Printf("AI access for %s: its keys are from an older version, so they were deleted", u)
+		if err := s.Forget(ctx, u); err != nil {
 			log.Printf("AI access for %s: %v", u, err)
 		}
 	}
 }
 
-// Run keeps sessions open until ctx ends. Synapse may still be starting, so
-// it keeps trying.
+// Run looks after open sessions until ctx ends.
 func (s *Service) Run(ctx context.Context) {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
@@ -236,7 +308,14 @@ func (s *Service) Run(ctx context.Context) {
 			s.mu.Lock()
 			all := s.accounts
 			s.accounts = map[string]*account{}
+			var pending []string
+			for u := range s.pending {
+				pending = append(pending, u)
+			}
 			s.mu.Unlock()
+			for _, u := range pending {
+				s.dropApproval(u)
+			}
 			for _, a := range all {
 				a.close()
 			}
@@ -280,6 +359,8 @@ type KeyInfo struct {
 	Created  time.Time  `json:"created"`
 	LastUsed *time.Time `json:"lastUsed"`
 	Apps     []string   `json:"apps"`
+	// Encrypted means the key opens encrypted chats.
+	Encrypted bool `json:"encrypted"`
 }
 
 // Status is the AI access card on My account.
@@ -290,9 +371,9 @@ type Status struct {
 	// Connected is false when the Matrix session ended, for example
 	// because someone signed the device out.
 	Connected bool `json:"connected"`
-	// Encrypted means encrypted chats can be read.
+	// Encrypted means some key can open encrypted chats.
 	Encrypted bool `json:"encrypted"`
-	// History means the key backup is open, so older messages can be read.
+	// History means those keys open the key backup too, for older messages.
 	History bool `json:"history"`
 	// Outdated means the person reset their encryption or key backup since,
 	// so their recovery key is needed again.
@@ -301,21 +382,16 @@ type Status struct {
 	// problems pass on their own.
 	Ended   bool   `json:"ended"`
 	Problem string `json:"problem,omitempty"`
-}
-
-// MCPURL is the address people give their assistant.
-func MCPURL(st settings.Settings) string {
-	if st.AI.Host() == "" {
-		return ""
-	}
-	return "https://" + st.AI.Host() + "/mcp"
+	// Approval is a request to another device that's under way or just ended.
+	Approval *Approval `json:"approval,omitempty"`
 }
 
 func (s *Service) Status(ctx context.Context, user string) Status {
 	st := s.settings.Get()
-	out := Status{Enabled: st.AI.Enabled, URL: MCPURL(st), Keys: []KeyInfo{}}
+	out := Status{Enabled: st.AI.Enabled, URL: st.AI.MCPURL(), Keys: []KeyInfo{}, Approval: s.approvalOf(user)}
+	sess, _ := s.readSession(user)
 	for _, k := range s.store.keysOf(user) {
-		info := KeyInfo{ID: k.ID, Name: k.Name, Hint: k.Hint, CanSend: k.CanSend, Created: k.Created, Apps: s.store.apps(k.ID)}
+		info := KeyInfo{ID: k.ID, Name: k.Name, Hint: k.Hint, CanSend: k.CanSend, Created: k.Created, Apps: s.store.apps(k.ID), Encrypted: sess.Locked[k.ID] != nil}
 		if !k.LastUsed.IsZero() {
 			info.LastUsed = &k.LastUsed
 		}
@@ -324,7 +400,7 @@ func (s *Service) Status(ctx context.Context, user string) Status {
 	if !out.Enabled || len(out.Keys) == 0 {
 		return out
 	}
-	a, err := s.account(ctx, user)
+	a, err := s.owner(user)
 	if err != nil {
 		out.Ended = true
 	} else if err = a.check(ctx); signedOut(err) {
@@ -334,7 +410,7 @@ func (s *Service) Status(ctx context.Context, user string) Status {
 		out.Problem = friendly(err).Error()
 		return out
 	}
-	out.Connected, out.Encrypted, out.History = true, a.sess.Encrypted, len(a.sess.BackupKey) > 0
+	out.Connected, out.Encrypted, out.History = true, len(a.sess.Locked) > 0, a.sess.BackupPublic != ""
 	if out.Encrypted {
 		if verified, history, err := a.current(ctx); err == nil {
 			// A backup this session can't open counts as outdated only if
@@ -385,11 +461,17 @@ func (s *Service) DeleteKey(ctx context.Context, user, id string) error {
 	if len(s.store.keysOf(user)) == 0 {
 		return s.endSession(ctx, user)
 	}
-	return nil
+	s.closeAccount(user)
+	sess, err := s.readSession(user)
+	if err != nil || sess.Locked[id] == nil {
+		return nil
+	}
+	delete(sess.Locked, id)
+	return s.writeSession(sess)
 }
 
-// Reconnect replaces a session that ended. Encrypted chats need the
-// recovery key again afterwards.
+// Reconnect replaces a session that ended. Encrypted chats have to be opened
+// again afterwards.
 func (s *Service) Reconnect(ctx context.Context, user string) error {
 	if err := s.requireOn(); err != nil {
 		return err
@@ -400,7 +482,7 @@ func (s *Service) Reconnect(ctx context.Context, user string) error {
 	defer s.lockUser(user)()
 	// Replacing a session deletes its message keys, so only do it when the
 	// old one is really gone and not while the server is restarting.
-	if a, err := s.openAccount(ctx, user); err == nil {
+	if a, err := s.owner(user); err == nil {
 		if err := a.check(ctx); err == nil {
 			return nil
 		} else if !signedOut(err) {
@@ -423,58 +505,192 @@ func (s *Service) Forget(ctx context.Context, user string) error {
 	return s.endSession(ctx, user)
 }
 
-// EnableEncryption uses the person's recovery key, once, to verify the AI
-// session's device and open their key backup. The recovery key isn't kept.
-// It can be given again after the person reset their encryption.
+// EnableEncryption uses the person's recovery key, once, to open encrypted
+// chats for the API keys they have now. The recovery key isn't kept. It can
+// be given again for newer keys, or after the person reset their encryption.
 func (s *Service) EnableEncryption(ctx context.Context, user, recoveryKey string) error {
+	if err := s.canOpen(user); err != nil {
+		return err
+	}
+	defer s.lockUser(user)()
+	s.dropApproval(user)
+	// Catch typing mistakes before anything changes.
+	a, err := s.owner(user)
+	if err != nil {
+		return err
+	}
+	if _, err := a.checkRecoveryKey(ctx, recoveryKey); err != nil {
+		return friendly(err)
+	}
+	if a, err = s.newDevice(ctx, user); err != nil {
+		return friendly(err)
+	}
+	backupKey, err := a.verify(ctx, recoveryKey)
+	if err == nil {
+		err = s.adopt(ctx, a, backupKey)
+	}
+	if err != nil {
+		s.discard(a)
+		return friendly(err)
+	}
+	return nil
+}
+
+func (s *Service) canOpen(user string) error {
 	if err := s.requireOn(); err != nil {
 		return err
 	}
 	if len(s.store.keysOf(user)) == 0 {
 		return errors.New("make an API key first")
 	}
-	defer s.lockUser(user)()
-	sess, err := s.readSession(user)
-	if errors.Is(err, os.ErrNotExist) {
-		return errNotConnected
-	} else if err != nil {
-		return err
+	return nil
+}
+
+// newDevice signs user in on a fresh device with an empty message key store.
+// Until adopt, the person's session stays as it was. Opening encrypted chats
+// always takes a new device, as nothing here opens the old one's keys.
+func (s *Service) newDevice(ctx context.Context, user string) (*account, error) {
+	sess, err := s.signIn(ctx, user)
+	if err != nil {
+		return nil, err
 	}
-	s.closeAccount(user)
-	db := filepath.Join(s.userDir(user), "crypto.db")
-	again := sess.Encrypted
-	if !again {
-		removeDB(db) // left by an attempt that failed early
-		sess.PickleKey = settings.RandomString(43)
-	}
+	s.mu.Lock()
+	s.trying[sess.DeviceID] = true
+	s.mu.Unlock()
+	sess.PickleKey = settings.RandomString(43)
 	a, err := newAccount(sess, s.backend.SynapseURL())
+	if err == nil {
+		err = os.MkdirAll(s.userDir(user), 0o700)
+	}
+	if err == nil {
+		// So the device can still be signed out if Honeycomb stops halfway.
+		err = s.noteSignOut(sess)
+	}
+	if err == nil {
+		err = a.loadCrypto(ctx, s.cryptoPath(user, sess.DeviceID))
+	}
+	if err != nil {
+		if a == nil {
+			a = &account{sess: sess}
+		}
+		s.discard(a)
+		return nil, err
+	}
+	return a, nil
+}
+
+// discard gets rid of a device that wasn't adopted. An unverified device with
+// keys makes other people's apps warn, or refuse to send, so it can't stay.
+func (s *Service) discard(a *account) {
+	a.close()
+	removeDB(s.cryptoPath(a.sess.User, a.sess.DeviceID))
+	s.signOut(context.Background(), a.sess)
+	s.settled(a.sess)
+}
+
+// settled ends the setup of a device.
+func (s *Service) settled(sess session) {
+	s.mu.Lock()
+	delete(s.trying, sess.DeviceID)
+	s.mu.Unlock()
+}
+
+func (s *Service) signOutPath(device string) string {
+	return filepath.Join(s.dir, "signout", device+".json")
+}
+
+// noteSignOut keeps a device's token until it's signed out, so that no
+// device is left behind on someone's account.
+func (s *Service) noteSignOut(sess session) error {
+	data, err := json.Marshal(session{User: sess.User, DeviceID: sess.DeviceID, Token: sess.Token})
 	if err != nil {
 		return err
 	}
-	backup, published, err := a.verify(ctx, db, recoveryKey)
-	a.close()
-	if err == nil {
-		sess.Encrypted, sess.BackupKey = true, backup
-		err = s.writeSession(sess)
+	if err := os.MkdirAll(filepath.Join(s.dir, "signout"), 0o700); err != nil {
+		return err
 	}
-	if err != nil && again {
-		// What worked before still does.
-		_, _ = s.openAccount(ctx, user)
-		return friendly(err)
+	return settings.WriteFileAtomic(s.signOutPath(sess.DeviceID), data, 0o600)
+}
+
+// signOut signs a device out that isn't in use any more. If the server
+// doesn't answer, Refresh tries again.
+func (s *Service) signOut(ctx context.Context, sess session) {
+	if err := s.noteSignOut(sess); err != nil {
+		log.Printf("AI access for %s: %v", sess.User, err)
 	}
-	if err != nil {
-		removeDB(db)
-		if published {
-			// An unverified device with keys makes other people's apps warn,
-			// or refuse to send, so it doesn't stay.
-			if e := s.endSession(ctx, user); e == nil {
-				_ = s.newSession(ctx, user)
-			}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if err := s.backend.EndAISession(ctx, sess.Token); err != nil {
+		log.Printf("AI access for %s: signing the device %s out, will try again: %v", sess.User, sess.DeviceID, err)
+		return
+	}
+	os.Remove(s.signOutPath(sess.DeviceID))
+}
+
+// sweep signs out what's left to sign out: devices the server didn't answer
+// for, and ones whose setup was cut off.
+func (s *Service) sweep(ctx context.Context) {
+	files, _ := filepath.Glob(s.signOutPath("*"))
+	for _, f := range files {
+		var sess session
+		data, err := os.ReadFile(f)
+		if err != nil || json.Unmarshal(data, &sess) != nil {
+			continue
 		}
-		return friendly(err)
+		s.mu.Lock()
+		busy := s.trying[sess.DeviceID]
+		s.mu.Unlock()
+		if busy {
+			continue
+		}
+		unlock := s.lockUser(sess.User)
+		if cur, err := s.readSession(sess.User); err == nil && cur.DeviceID == sess.DeviceID {
+			os.Remove(f) // its setup did finish
+		} else {
+			removeDB(s.cryptoPath(sess.User, sess.DeviceID))
+			s.signOut(ctx, sess)
+		}
+		unlock()
 	}
-	_, err = s.openAccount(ctx, user)
-	return err
+}
+
+// adopt makes a verified device the person's session and locks its chat keys
+// to each of their API keys. Callers hold the user's lock. The account is
+// closed afterwards: the next request with a key opens it.
+func (s *Service) adopt(ctx context.Context, a *account, backupKey []byte) error {
+	sess := a.sess
+	sess.BackupKey, sess.BackupPublic, sess.Locked = backupKey, "", map[string][]byte{}
+	if len(backupKey) > 0 {
+		key, err := backup.MegolmBackupKeyFromBytes(backupKey)
+		if err != nil {
+			return err
+		}
+		sess.BackupPublic = backupPublic(key)
+	}
+	keys := s.store.keysOf(sess.User)
+	if len(keys) == 0 {
+		return errors.New("make an API key first")
+	}
+	for _, k := range keys {
+		locked, err := sess.lock(k.Public, sess.User, sess.DeviceID)
+		if err != nil {
+			return err
+		}
+		sess.Locked[k.ID] = locked
+	}
+	old, oldErr := s.readSession(sess.User)
+	a.close()
+	if err := s.writeSession(sess); err != nil {
+		return err
+	}
+	os.Remove(s.signOutPath(sess.DeviceID))
+	s.settled(sess)
+	s.closeAccount(sess.User)
+	if oldErr == nil {
+		removeDB(s.cryptoPath(old.User, old.DeviceID))
+		s.signOut(ctx, old)
+	}
+	return nil
 }
 
 func removeDB(path string) {

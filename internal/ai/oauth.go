@@ -29,6 +29,7 @@ const codeTTL = 5 * time.Minute
 
 type authCode struct {
 	keyID, clientID, app, redirect, challenge string
+	seed                                      []byte
 	until                                     time.Time
 }
 
@@ -63,7 +64,7 @@ func (o *oauthServer) client(clientID string) (client, bool) {
 	return c, err == nil && json.Unmarshal(raw, &c) == nil
 }
 
-func (o *oauthServer) base() string { return "https://" + o.svc.settings.Get().AI.Host() }
+func (o *oauthServer) base() string { return o.svc.settings.Get().AI.Base() }
 
 func publicJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -194,7 +195,7 @@ button{font:inherit;font-weight:600;margin-top:16px;padding:10px 18px;border:0;b
 {{if .Fatal}}<h1>Can't connect this app</h1><p>{{.Fatal}}</p>{{else}}
 <h1>Connect {{.App}} to your chats?</h1>
 <p>It will be able to read your chats and, if your key allows it, send messages as you. After this it goes to <strong>{{.Host}}</strong>. If you didn't start this from an app you trust, close this page.</p>
-<form method="post" action="/oauth/authorize">
+<form method="post" action="{{.Action}}">
 {{range $k, $v := .Params}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}
 <label for="key">Your Honeycomb API key</label>
 <input id="key" name="api_key" type="password" autocomplete="off" autofocus required placeholder="hny_…">
@@ -205,8 +206,8 @@ button{font:inherit;font-weight:600;margin-top:16px;padding:10px 18px;border:0;b
 {{end}}</main></html>`))
 
 type authorizeView struct {
-	Fatal, App, Host, Error string
-	Params                  map[string]string
+	Fatal, App, Host, Error, Action string
+	Params                          map[string]string
 }
 
 func (o *oauthServer) authorize(w http.ResponseWriter, r *http.Request) {
@@ -268,7 +269,7 @@ func (o *oauthServer) authorize(w http.ResponseWriter, r *http.Request) {
 		wrong("it's for another server")
 		return
 	}
-	view := authorizeView{App: c.Name, Host: back.Host, Params: map[string]string{}}
+	view := authorizeView{App: c.Name, Host: back.Host, Action: o.svc.settings.Get().AI.Path() + "/oauth/authorize", Params: map[string]string{}}
 	for _, p := range []string{"client_id", "redirect_uri", "response_type", "state", "code_challenge", "code_challenge_method", "resource"} {
 		if v := r.Form.Get(p); v != "" {
 			view.Params[p] = v
@@ -292,15 +293,21 @@ func (o *oauthServer) authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	code := settings.RandomString(43)
+	o.dropExpired()
 	o.mu.Lock()
+	o.codes[hash(code)] = authCode{keyID: key.ID, seed: key.seed, clientID: r.Form.Get("client_id"), app: c.Name, redirect: redirect, challenge: challenge, until: time.Now().Add(codeTTL)}
+	o.mu.Unlock()
+	answer(url.Values{"code": {code}})
+}
+
+func (o *oauthServer) dropExpired() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	for k, v := range o.codes {
 		if time.Now().After(v.until) {
 			delete(o.codes, k)
 		}
 	}
-	o.codes[hash(code)] = authCode{keyID: key.ID, clientID: r.Form.Get("client_id"), app: c.Name, redirect: redirect, challenge: challenge, until: time.Now().Add(codeTTL)}
-	o.mu.Unlock()
-	answer(url.Values{"code": {code}})
 }
 
 func (o *oauthServer) rightResource(res string) bool {
@@ -340,7 +347,7 @@ func (o *oauthServer) token(w http.ResponseWriter, r *http.Request) {
 			oauthError(w, http.StatusBadRequest, "invalid_grant", "the code is wrong or expired")
 			return
 		}
-		t, err = o.svc.store.addGrant(c.keyID, c.app, clientID)
+		t, err = o.svc.store.addGrant(c.keyID, c.app, clientID, c.seed)
 	case "refresh_token":
 		t, err = o.svc.store.refresh(f.Get("refresh_token"), clientID)
 	default:

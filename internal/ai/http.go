@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/errordlien/honeycomb/internal/settings"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -14,16 +15,40 @@ import (
 // Version is Honeycomb's version, shown to assistants.
 var Version = "dev"
 
-// PublicPaths are the only paths the reverse proxy sends here.
-var PublicPaths = []string{"/mcp", "/oauth/", "/.well-known/oauth-protected-resource", "/.well-known/oauth-authorization-server"}
+// The descriptions apps look up before they sign in. With a path in the AI
+// address, that path goes after these.
+var wellKnown = []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-authorization-server"}
+
+// PathPattern matches the only paths the reverse proxy sends here.
+func PathPattern(a settings.AI) string {
+	// [.] and not an escaped dot, which YAML strings don't take.
+	return fmt.Sprintf(`^(%[1]s/(mcp|oauth|[.]well-known)(/|$)|/[.]well-known/oauth-(protected-resource|authorization-server)%[1]s(/|$))`, a.Path())
+}
+
+// route turns a request's path into one the handler knows, or "" when it
+// isn't under the AI address. base is the path of that address.
+func route(base, path string) string {
+	if base == "" {
+		return path
+	}
+	if p, ok := strings.CutPrefix(path, base); ok && strings.HasPrefix(p, "/") {
+		return p
+	}
+	for _, w := range wellKnown {
+		if p, ok := strings.CutPrefix(path, w+base); ok && (p == "" || p[0] == '/') {
+			return w + p
+		}
+	}
+	return ""
+}
 
 const keyInfo = "key"
 
 func (s *Service) newPublicHandler() http.Handler {
 	mux := http.NewServeMux()
 	for _, suffix := range []string{"", "/mcp"} {
-		mux.HandleFunc("GET /.well-known/oauth-protected-resource"+suffix, s.oauth.resourceMetadata)
-		mux.HandleFunc("GET /.well-known/oauth-authorization-server"+suffix, s.oauth.serverMetadata)
+		mux.HandleFunc("GET "+wellKnown[0]+suffix, s.oauth.resourceMetadata)
+		mux.HandleFunc("GET "+wellKnown[1]+suffix, s.oauth.serverMetadata)
 	}
 	mux.HandleFunc("POST /oauth/register", s.oauth.register)
 	mux.HandleFunc("GET /oauth/authorize", s.oauth.authorize)
@@ -62,7 +87,7 @@ func (s *Service) newPublicHandler() http.Handler {
 			r.Header.Set("Authorization", "Bearer "+key)
 		}
 		auth.RequireBearerToken(verify, &auth.RequireBearerTokenOptions{
-			ResourceMetadataURL:    s.oauth.base() + "/.well-known/oauth-protected-resource/mcp",
+			ResourceMetadataURL:    s.settings.Get().AI.MetadataURL(),
 			AllowMissingExpiration: true,
 		})(handler).ServeHTTP(w, r)
 	})
@@ -82,7 +107,11 @@ func (s *Service) Handles(r *http.Request) bool {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
-	return want != "" && strings.EqualFold(strings.TrimSuffix(host, "."), want)
+	if want == "" || !strings.EqualFold(strings.TrimSuffix(host, "."), want) {
+		return false
+	}
+	// The rest of the Matrix address has other uses.
+	return !st.AIShared() || route(st.AI.Path(), r.URL.Path) != ""
 }
 
 // ServeHTTP answers the AI address.
@@ -91,9 +120,13 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "no-referrer")
-	if st := s.settings.Get(); !st.AI.Enabled || !st.SetupComplete {
+	st := s.settings.Get()
+	path := route(st.AI.Path(), r.URL.Path)
+	if !st.AI.Enabled || !st.SetupComplete || path == "" {
 		http.NotFound(w, r)
 		return
 	}
+	r = r.Clone(r.Context())
+	r.URL.Path, r.URL.RawPath = path, ""
 	s.public.ServeHTTP(w, r)
 }
