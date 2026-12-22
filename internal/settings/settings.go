@@ -387,7 +387,6 @@ type Secrets struct {
 // from the Users page.
 const ServiceLocalpart = "honeycomb-service"
 
-
 // Defaults returns settings for a brand-new instance, with fresh secrets.
 func Defaults() *Settings {
 	return &Settings{
