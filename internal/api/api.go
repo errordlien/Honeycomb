@@ -114,6 +114,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.Handle("GET /api/ai", s.authed(s.getAI))
 	mux.Handle("PUT /api/ai", s.authed(s.putAI))
+	mux.Handle("POST /api/ai/forget", s.authed(s.forgetAI))
 
 	mux.Handle("GET /api/users", s.authed(s.listUsers))
 	mux.Handle("POST /api/users", s.authed(s.createUser))

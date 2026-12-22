@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { followJob, get, put, type AIInfo, type Job } from '../lib/api';
+  import { followJob, get, post, put, type AIInfo, type Job } from '../lib/api';
   import JobLog from '../lib/JobLog.svelte';
 
   let info = $state<AIInfo | null>(null);
@@ -26,10 +26,22 @@
   }
 
   async function save(enabled: boolean) {
-    if (!enabled && info?.enabled && info.keys && !confirm('Turn AI access off? Every assistant stops working until you turn it on again. Keys are kept.')) return;
+    if (!enabled && info?.enabled && info.keys && !confirm('Turn AI access off? Every assistant stops working until you turn it on again. Keys are kept until you delete them.')) return;
     error = '';
     try {
       const res = await put<{ job: Job }>('/api/ai', { enabled, publicUrl: enabled ? publicUrl : info?.publicUrl });
+      await followJob(res.job.id, (j) => (job = j));
+      await load();
+    } catch (e) {
+      error = (e as Error).message;
+    }
+  }
+
+  async function forget() {
+    if (!confirm("Delete everyone's API keys, and the keys to their encrypted chats? This can't be undone. People can make new ones if you turn AI access on again.")) return;
+    error = '';
+    try {
+      const res = await post<{ job: Job }>('/api/ai/forget');
       await followJob(res.job.id, (j) => (job = j));
       await load();
     } catch (e) {
@@ -76,6 +88,9 @@
         <button onclick={() => save(false)} disabled={job?.state === 'running'}>Turn AI access off</button>
       {:else}
         <button class="primary" onclick={() => save(true)} disabled={!publicUrl || job?.state === 'running'}>Turn AI access on</button>
+        {#if info.keys}
+          <button class="danger" onclick={forget} disabled={job?.state === 'running'}>Delete all {info.keys} {info.keys === 1 ? 'key' : 'keys'}</button>
+        {/if}
       {/if}
     </div>
   </div>

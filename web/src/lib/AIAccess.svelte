@@ -6,7 +6,7 @@
   let error = $state('');
   let busy = $state(false);
   let name = $state('');
-  let canSend = $state(true);
+  let canSend = $state(false);
   let newKey = $state('');
   let copied = $state('');
   let recoveryKey = $state('');
@@ -175,6 +175,9 @@
                 <span>Recovery key</span>
                 <input type="password" bind:value={recoveryKey} autocomplete="off" spellcheck="false" placeholder="EsT…" />
               </label>
+              {#if !window.isSecureContext}
+                <div class="notice bad">This page isn't on https, so others on your network could see the key as you send it. Open Honeycomb over https first if you can.</div>
+              {/if}
               <button disabled={busy || !recoveryKey.trim()}>{busy ? 'Working…' : 'Open encrypted chats'}</button>
             </form>
           {/if}

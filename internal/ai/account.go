@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/url"
 	"strings"
 	"sync"
@@ -432,6 +433,13 @@ func friendly(err error) error {
 		return errors.New("no such chat or message")
 	case errors.Is(err, mautrix.MLimitExceeded):
 		return errors.New("Synapse is limiting how fast requests can be made; try again shortly")
+	}
+	// Other failures name internal addresses, which only the log needs.
+	var network net.Error
+	var matrix mautrix.HTTPError
+	if errors.As(err, &network) || errors.As(err, &matrix) {
+		log.Printf("AI access: %v", err)
+		return errors.New("the Matrix server didn't answer properly; try again shortly")
 	}
 	return err
 }

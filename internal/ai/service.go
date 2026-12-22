@@ -214,7 +214,7 @@ func (s *Service) Refresh(ctx context.Context) {
 		}
 		return
 	}
-	for _, u := range s.users() {
+	for _, u := range s.Users() {
 		if sess, err := s.readSession(u); err != nil || !sess.Encrypted {
 			continue
 		}
@@ -246,7 +246,8 @@ func (s *Service) Run(ctx context.Context) {
 	}
 }
 
-func (s *Service) users() []string {
+// Users is everyone with an API key.
+func (s *Service) Users() []string {
 	s.store.mu.Lock()
 	defer s.store.mu.Unlock()
 	seen := map[string]bool{}
@@ -262,7 +263,7 @@ func (s *Service) users() []string {
 
 // Counts is how many people and keys there are, for the admin page.
 func (s *Service) Counts() (people, keys int) {
-	people = len(s.users())
+	people = len(s.Users())
 	s.store.mu.Lock()
 	defer s.store.mu.Unlock()
 	return people, len(s.store.cur.Keys)
@@ -403,7 +404,7 @@ func (s *Service) Reconnect(ctx context.Context, user string) error {
 		if err := a.check(ctx); err == nil {
 			return nil
 		} else if !signedOut(err) {
-			return fmt.Errorf("the Matrix server isn't answering right now, so nothing was changed. Try again shortly: %w", err)
+			return fmt.Errorf("the Matrix server isn't answering right now, so nothing was changed: %w", friendly(err))
 		}
 	}
 	if err := s.endSession(ctx, user); err != nil {
@@ -482,14 +483,14 @@ func removeDB(path string) {
 	}
 }
 
-// allow limits how fast a key can send, so an assistant in a loop can't
+// allow limits how fast a person's assistants can send, so an assistant in a loop can't
 // flood someone's contacts.
-func (s *Service) allow(keyID string) bool {
+func (s *Service) allow(user string) bool {
 	const perMinute = 20
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	recent := s.limits[keyID][:0]
-	for _, t := range s.limits[keyID] {
+	recent := s.limits[user][:0]
+	for _, t := range s.limits[user] {
 		if time.Since(t) < time.Minute {
 			recent = append(recent, t)
 		}
@@ -498,6 +499,6 @@ func (s *Service) allow(keyID string) bool {
 	if ok {
 		recent = append(recent, time.Now())
 	}
-	s.limits[keyID] = recent
+	s.limits[user] = recent
 	return ok
 }
