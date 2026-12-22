@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/errordlien/honeycomb/internal/ai"
 	"github.com/errordlien/honeycomb/internal/settings"
 )
 
@@ -18,12 +17,12 @@ func (s *Server) getAI(w http.ResponseWriter, r *http.Request) {
 	st := s.Settings.Get()
 	people, keys := s.AI.Counts()
 	suggested := ""
-	if st.ServerName != "" {
-		suggested = "https://ai." + strings.Split(st.ServerName, ":")[0] + "/"
+	if st.PublicBaseURL != "" {
+		suggested = strings.TrimSuffix(st.PublicBaseURL, "/") + "/ai/"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"enabled": st.AI.Enabled, "publicUrl": st.AI.PublicURL, "suggestedUrl": suggested,
-		"mcpUrl": ai.MCPURL(st), "people": people, "keys": keys,
+		"mcpUrl": st.AI.MCPURL(), "sharedHost": st.PublicHost(), "people": people, "keys": keys,
 	})
 }
 
@@ -33,13 +32,14 @@ func (s *Server) putAI(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	next.PublicURL = strings.TrimSpace(next.PublicURL)
+	// People may paste the address assistants use.
+	next.PublicURL = strings.TrimSuffix(strings.TrimSpace(next.PublicURL), "/mcp")
 	host := r.Host
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
 	if next.Enabled && next.Host() != "" && strings.EqualFold(next.Host(), host) {
-		writeErr(w, http.StatusBadRequest, errors.New("you're using Honeycomb at that address now, and the AI address stops showing this page. Give AI access an address of its own"))
+		writeErr(w, http.StatusBadRequest, errors.New("you're using Honeycomb at that address now. Open Honeycomb by its IP address first, or give AI access another address"))
 		return
 	}
 	probe := s.Settings.Get()
@@ -54,7 +54,7 @@ func (s *Server) putAI(w http.ResponseWriter, r *http.Request) {
 		}
 		s.AI.Refresh(ctx)
 		if next.Enabled {
-			log("AI access is on. Add the AI block from the Proxy page, then people can make API keys on their My account page.")
+			log("AI access is on. Update your proxy from the Proxy page, then people can make API keys on their My account page.")
 		}
 		return nil
 	})
@@ -153,6 +153,38 @@ func (s *Server) encryptMyAI(w http.ResponseWriter, r *http.Request, user string
 	ctx, cancel := aiChange(r)
 	defer cancel()
 	s.myAIDone(w, s.AI.EnableEncryption(ctx, user, strings.TrimSpace(req.RecoveryKey)))
+}
+
+func (s *Server) approveMyAI(w http.ResponseWriter, r *http.Request, user string) {
+	if !s.recentSignIn(w, r) {
+		return
+	}
+	ctx, cancel := aiChange(r)
+	defer cancel()
+	s.myAIDone(w, s.AI.StartApproval(ctx, user))
+}
+
+func (s *Server) confirmMyAI(w http.ResponseWriter, r *http.Request, user string) {
+	if !s.recentSignIn(w, r) {
+		return
+	}
+	var req struct {
+		Same bool `json:"same"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	ctx, cancel := aiChange(r)
+	defer cancel()
+	s.myAIDone(w, s.AI.ConfirmApproval(ctx, user, req.Same))
+}
+
+func (s *Server) cancelMyAI(w http.ResponseWriter, r *http.Request, user string) {
+	ctx, cancel := aiChange(r)
+	defer cancel()
+	s.AI.CancelApproval(ctx, user)
+	s.myAIDone(w, nil)
 }
 
 func (s *Server) myAIDone(w http.ResponseWriter, err error) {

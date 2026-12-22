@@ -452,6 +452,8 @@ export interface AIInfo {
   publicUrl: string;
   suggestedUrl: string;
   mcpUrl: string;
+  /** The Matrix address, which AI access can share. */
+  sharedHost: string;
   people: number;
   keys: number;
 }
@@ -465,6 +467,15 @@ export interface AIKey {
   lastUsed: string | null;
   /** Assistants that signed in with this key. */
   apps: string[] | null;
+  /** The key opens encrypted chats. */
+  encrypted: boolean;
+}
+
+/** A request to another device to open encrypted chats. */
+export interface AIApproval {
+  state: 'waiting' | 'compare' | 'confirmed' | 'finishing' | 'done' | 'failed';
+  emoji?: { symbol: string; name: string }[];
+  problem?: string;
 }
 
 export interface MyAI {
@@ -472,13 +483,14 @@ export interface MyAI {
   url: string;
   keys: AIKey[];
   connected: boolean;
-  /** Encrypted chats can be read. */
+  /** Some key can open encrypted chats. */
   encrypted: boolean;
   /** Older encrypted messages can be read from the key backup. */
   history: boolean;
-  /** The person reset their encryption, so the recovery key is needed again. */
+  /** The person reset their encryption, so the chats have to be opened again. */
   outdated: boolean;
   /** The session is gone and needs Reconnect; other problems pass. */
   ended: boolean;
   problem?: string;
+  approval?: AIApproval;
 }

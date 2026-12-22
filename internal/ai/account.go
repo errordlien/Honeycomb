@@ -38,6 +38,10 @@ type account struct {
 
 	cancel context.CancelFunc
 	synced sync.WaitGroup
+	// caught is closed once the message keys that waited on the server
+	// have come in.
+	caught chan struct{}
+	used   time.Time // guarded by Service.mu
 
 	sendMu sync.Mutex
 
@@ -53,16 +57,18 @@ func newAccount(sess session, homeserver string) (*account, error) {
 	}
 	cli.DeviceID = id.DeviceID(sess.DeviceID)
 	cli.SyncPresence = event.PresenceOffline
-	return &account{sess: sess, cli: cli, missing: map[id.SessionID]time.Time{}}, nil
+	return &account{sess: sess, cli: cli, missing: map[id.SessionID]time.Time{}, caught: make(chan struct{})}, nil
 }
 
 func (a *account) close() {
 	if a.cancel != nil {
 		a.cancel()
 		a.synced.Wait()
+		a.cancel = nil
 	}
 	if a.db != nil {
 		a.db.Close()
+		a.db = nil
 	}
 }
 
@@ -122,9 +128,13 @@ func (a *account) current(ctx context.Context) (verified, history bool, err erro
 	} else if err != nil {
 		return false, false, err
 	}
-	history = a.backup != nil && strings.TrimRight(v.AuthData.PublicKey.String(), "=") ==
-		base64.RawStdEncoding.EncodeToString(a.backup.PublicKey().Bytes())
-	return verified, history, nil
+	return verified, a.sess.BackupPublic != "" && a.sess.BackupPublic == trimmed(v.AuthData.PublicKey), nil
+}
+
+func trimmed(k id.Ed25519) string { return strings.TrimRight(k.String(), "=") }
+
+func backupPublic(k *backup.MegolmBackupKey) string {
+	return base64.RawStdEncoding.EncodeToString(k.PublicKey().Bytes())
 }
 
 // loadCrypto opens the message key store without telling the server anything.
@@ -167,46 +177,51 @@ func (a *account) openCrypto(ctx context.Context, path string) error {
 	return nil
 }
 
-// verify sets the device up for encryption with the person's recovery key.
-// Everything the key unlocks is checked before this device's keys are
-// published; published reports whether that happened.
-func (a *account) verify(ctx context.Context, db, recoveryKey string) (backupKey []byte, published bool, err error) {
-	if err := a.loadCrypto(ctx, db); err != nil {
-		return nil, false, err
-	}
-	keyID, meta, err := a.mach.SSSS.GetDefaultKeyData(ctx)
+// checkRecoveryKey opens the person's secret storage with their recovery key.
+func (a *account) checkRecoveryKey(ctx context.Context, recoveryKey string) (*ssss.Key, error) {
+	keyID, meta, err := ssss.NewSSSSMachine(a.cli).GetDefaultKeyData(ctx)
 	if errors.Is(err, ssss.ErrNoDefaultKeyID) || errors.Is(err, mautrix.MNotFound) {
-		return nil, false, errors.New("your account has no recovery key yet. Set one up in Nectar under Settings, Encryption, then come back")
+		return nil, errors.New("your account has no recovery key yet. Set one up in Nectar under Settings, Encryption, then come back")
 	} else if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	key, err := meta.VerifyRecoveryKey(keyID, recoveryKey)
 	if err != nil && !errors.Is(err, ssss.ErrUnverifiableKey) {
-		return nil, false, errors.New("that isn't your recovery key. It's the long code you saved when you set up encryption, not your password")
+		return nil, errors.New("that isn't your recovery key. It's the long code you saved when you set up encryption, not your password")
+	}
+	return key, nil
+}
+
+// verify sets the device up for encryption with the person's recovery key
+// and returns the key to their online key backup, if they have one.
+func (a *account) verify(ctx context.Context, recoveryKey string) (backupKey []byte, err error) {
+	key, err := a.checkRecoveryKey(ctx, recoveryKey)
+	if err != nil {
+		return nil, err
 	}
 	if err := a.mach.FetchCrossSigningKeysFromSSSS(ctx, key); err != nil {
-		return nil, false, fmt.Errorf("the recovery key didn't open your account's signing keys: %w", err)
+		return nil, fmt.Errorf("the recovery key didn't open your account's signing keys: %w", err)
 	}
 	// The private signing keys are only needed for the one signature below.
 	defer func() { a.mach.CrossSigningKeys = nil }()
 	master, selfSigning, _, err := a.ownKeys(ctx)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if ours := a.mach.CrossSigningKeys.PublicKeys(); master != ours.MasterKey || selfSigning != ours.SelfSigningKey {
-		return nil, false, errors.New("the recovery key is for an older encryption identity. Use the one from your latest reset")
+		return nil, errors.New("the recovery key is for an older encryption identity. Use the one from your latest reset")
 	}
 	backupKey, err = a.fetchBackupKey(ctx, key)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if err := a.mach.ShareKeys(ctx, -1); err != nil {
-		return nil, true, fmt.Errorf("publishing the device's keys: %w", err)
+		return nil, fmt.Errorf("publishing the device's keys: %w", err)
 	}
 	if err := a.mach.SignOwnDevice(ctx, a.mach.OwnIdentity()); err != nil {
-		return nil, true, fmt.Errorf("verifying the device: %w", err)
+		return nil, fmt.Errorf("verifying the device: %w", err)
 	}
-	return backupKey, true, nil
+	return backupKey, nil
 }
 
 // fetchBackupKey returns the key to the online key backup, or nil when the
@@ -232,15 +247,27 @@ func (a *account) fetchBackupKey(ctx context.Context, key *ssss.Key) ([]byte, er
 }
 
 // startSync receives message keys from other devices as they're made. It
-// asks for no rooms at all, so it costs Synapse next to nothing.
-func (a *account) startSync() {
+// asks for no rooms at all, so it costs Synapse next to nothing. setup can
+// add more handlers.
+func (a *account) startSync(setup func()) {
 	syncer := mautrix.NewDefaultSyncer()
 	none := &mautrix.FilterPart{NotTypes: []event.Type{{Type: "*"}}}
 	// Synapse refuses wildcards for rooms, and an empty list means all of
 	// them, so ask for one that doesn't exist.
 	syncer.FilterJSON = &mautrix.Filter{AccountData: none, Presence: none, Room: &mautrix.RoomFilter{Rooms: []id.RoomID{"!none:honeycomb.invalid"}}}
 	syncer.OnSync(a.mach.ProcessSyncResponse)
+	var once sync.Once
+	syncer.OnSync(func(_ context.Context, resp *mautrix.RespSync, _ string) bool {
+		// Synapse sends at most 100 at a time.
+		if len(resp.ToDevice.Events) < 100 {
+			once.Do(func() { close(a.caught) })
+		}
+		return true
+	})
 	a.cli.Syncer = syncer
+	if setup != nil {
+		setup()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
 	a.synced.Go(func() {
@@ -260,6 +287,16 @@ func (a *account) startSync() {
 			}
 		}
 	})
+}
+
+// catchUp waits a little for the message keys sent while nobody was
+// connected. Synapse keeps them until then.
+func (a *account) catchUp(ctx context.Context) {
+	select {
+	case <-a.caught:
+	case <-ctx.Done():
+	case <-time.After(5 * time.Second):
+	}
 }
 
 // decrypt opens an encrypted event, fetching its key from the online backup
@@ -338,7 +375,7 @@ func (a *account) fetchFromBackup(ctx context.Context, room id.RoomID, sess id.S
 	}
 }
 
-var errEncryptedOff = errors.New("this chat is encrypted. To let your assistant use encrypted chats, open My account in Honeycomb and add your recovery key under AI access")
+var errEncryptedOff = errors.New("this chat is encrypted. To let your assistant use encrypted chats, open My account in Honeycomb and open them for its API key under AI access")
 
 // send posts a text message as the account's owner, encrypted if the chat is.
 func (a *account) send(ctx context.Context, room id.RoomID, content *event.MessageEventContent) (id.EventID, error) {

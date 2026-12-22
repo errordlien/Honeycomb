@@ -58,6 +58,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/me/ai/keys/{key}/delete", s.userAuthed(s.deleteMyKey))
 	mux.Handle("POST /api/me/ai/reconnect", s.userAuthed(s.reconnectMyAI))
 	mux.Handle("POST /api/me/ai/encryption", s.userAuthed(s.encryptMyAI))
+	mux.Handle("POST /api/me/ai/approval", s.userAuthed(s.approveMyAI))
+	mux.Handle("POST /api/me/ai/approval/confirm", s.userAuthed(s.confirmMyAI))
+	mux.Handle("POST /api/me/ai/approval/cancel", s.userAuthed(s.cancelMyAI))
 	mux.Handle("GET /api/me/bridges/{id}/provision/{path...}", s.userAuthed(s.myProvision))
 	mux.Handle("POST /api/me/bridges/{id}/provision/{path...}", s.userAuthed(s.myProvision))
 

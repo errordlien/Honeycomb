@@ -38,7 +38,7 @@
   }
 
   async function forget() {
-    if (!confirm("Delete everyone's API keys, and the keys to their encrypted chats? This can't be undone. People can make new ones if you turn AI access on again.")) return;
+    if (!confirm("Delete everyone's API keys, and what opens their encrypted chats? This can't be undone. People can make new ones if you turn AI access on again.")) return;
     error = '';
     try {
       const res = await post<{ job: Job }>('/api/ai/forget');
@@ -76,10 +76,10 @@
     {/if}
     <label>
       <span>AI address</span>
-      <input type="url" bind:value={publicUrl} placeholder="https://ai.example.com/" spellcheck="false" />
+      <input type="url" bind:value={publicUrl} placeholder="https://matrix.example.com/ai/" spellcheck="false" />
       <small>
-        Its own subdomain. ChatGPT and Claude connect from their own servers, so it has to be reachable from the internet.
-        Honeycomb answers nothing but AI access there; these admin pages stay where they are.
+        A path on your Matrix address, or a subdomain of its own. ChatGPT and Claude connect from their own servers, so it
+        has to be reachable from the internet. Only AI access answers there; these admin pages stay where they are.
       </small>
     </label>
     <div class="row">
@@ -98,8 +98,15 @@
   <div class="card">
     <h2>To finish the setup</h2>
     <ol>
-      <li>Add a DNS record for <code>{host || 'ai.example.com'}</code>, like the one for your Matrix address.</li>
-      <li>Copy the AI access block from <a href="#proxy">Proxy &amp; checks</a> into your proxy, then run the checks there.</li>
+      {#if host !== info.sharedHost}
+        <li>Add a DNS record for <code>{host || 'ai.example.com'}</code>, like the one for your Matrix address.</li>
+        <li>Copy the AI access block from <a href="#proxy">Proxy &amp; checks</a> into your proxy, then run the checks there.</li>
+      {:else}
+        <li>
+          Copy the AI access lines from the <code>{host}</code> part of <a href="#proxy">Proxy &amp; checks</a> into the same part
+          of your proxy, then run the checks there. No new DNS record is needed.
+        </li>
+      {/if}
       <li>Make a key on <a href="#me">My account</a> and connect your assistant.</li>
     </ol>
   </div>
@@ -109,8 +116,9 @@
     <ul>
       <li>Whatever an assistant reads goes to the company that runs it, including what other people wrote in the chat.</li>
       <li>
-        Encrypted chats, which includes bridged ones, stay closed until a person adds their recovery key. From then on
-        this server holds the keys to read that person's encrypted messages. Deleting their last API key deletes them.
+        Encrypted chats, which includes bridged ones, stay closed until a person opens them from another device or with
+        their recovery key. What opens them is locked with that person's API keys, which this server doesn't keep, so it
+        can only read them while an assistant is connected and for 15 minutes after.
       </li>
       <li>API keys aren't in backups. After a restore, people make new ones.</li>
     </ul>

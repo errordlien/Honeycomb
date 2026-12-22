@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -10,6 +11,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -218,7 +222,7 @@ func TestOAuthRefusals(t *testing.T) {
 func TestAIHostIsolation(t *testing.T) {
 	svc := testService(t)
 	for host, want := range map[string]bool{"ai.example.com": true, "AI.example.com:443": true, "ai.example.com.": true, "example.com": false, "192.168.1.10:8080": false, "": false} {
-		if got := svc.Handles(&http.Request{Host: host}); got != want {
+		if got := svc.Handles(&http.Request{Host: host, URL: &url.URL{Path: "/x"}}); got != want {
 			t.Errorf("Handles(%q) = %v", host, got)
 		}
 	}
@@ -228,7 +232,7 @@ func TestAIHostIsolation(t *testing.T) {
 		}
 	}
 	svc.settings.Update(func(s *settings.Settings) error { s.AI.Enabled = false; return nil })
-	if r := do(svc, "GET", "/.well-known/oauth-authorization-server", "", ""); r.StatusCode != 404 || !svc.Handles(&http.Request{Host: "ai.example.com"}) {
+	if r := do(svc, "GET", "/.well-known/oauth-authorization-server", "", ""); r.StatusCode != 404 || !svc.Handles(&http.Request{Host: "ai.example.com", URL: &url.URL{Path: "/"}}) {
 		t.Error("the AI address must stay closed when AI access is off")
 	}
 	if _, err := svc.CreateKey(t.Context(), "@a:example.com", "k", true); err == nil {
@@ -242,7 +246,7 @@ func TestAIAddressReused(t *testing.T) {
 		s.AI.Enabled, s.Auth.HoneycombURL = false, "https://ai.example.com/"
 		return nil
 	})
-	if svc.Handles(&http.Request{Host: "ai.example.com"}) {
+	if svc.Handles(&http.Request{Host: "ai.example.com", URL: &url.URL{Path: "/"}}) {
 		t.Error("the old AI address still hides what took it over")
 	}
 }
@@ -294,5 +298,141 @@ func TestSendLimit(t *testing.T) {
 	}
 	if n != 20 || !svc.allow("b") {
 		t.Fatalf("allowed %d", n)
+	}
+}
+
+// On the Matrix address only AI access's own paths are taken.
+func TestSharedAddress(t *testing.T) {
+	svc := testService(t)
+	svc.settings.Update(func(s *settings.Settings) error {
+		s.PublicBaseURL, s.AI.PublicURL = "https://matrix.example.com/", "https://matrix.example.com/api/ai/"
+		return nil
+	})
+	pattern := regexp.MustCompile(PathPattern(svc.settings.Get().AI))
+	for path, want := range map[string]int{
+		"/api/ai/mcp": 401, "/api/ai/oauth/authorize": 400,
+		"/.well-known/oauth-protected-resource/api/ai/mcp": 200, "/.well-known/oauth-authorization-server/api/ai": 200,
+		"/api/ai/.well-known/oauth-authorization-server": 200,
+		"/mcp": 0, "/api/state": 0, "/api/ai2/mcp": 0, "/api/ai": 0, "/": 0, "/_matrix/client/versions": 0,
+		"/.well-known/oauth-authorization-server": 0, "/.well-known/oauth-authorization-server/api/ai2": 0, "/.well-known/matrix/client": 0,
+	} {
+		handled := svc.Handles(&http.Request{Host: "matrix.example.com", URL: &url.URL{Path: path}})
+		if handled != (want != 0) || pattern.MatchString(path) != handled {
+			t.Errorf("%s: handled %v, proxied %v", path, handled, pattern.MatchString(path))
+		}
+		if want != 0 {
+			if r := do(svc, "GET", path, "", ""); r.StatusCode != want {
+				t.Errorf("%s: HTTP %d, want %d", path, r.StatusCode, want)
+			}
+		}
+	}
+	const base = "https://matrix.example.com/api/ai"
+	if m := decode(t, do(svc, "GET", "/.well-known/oauth-authorization-server/api/ai", "", "")); m["issuer"] != base || m["token_endpoint"] != base+"/oauth/token" {
+		t.Errorf("metadata %v", m)
+	}
+	m := decode(t, do(svc, "GET", "/.well-known/oauth-protected-resource/api/ai/mcp", "", ""))
+	if m["resource"] != base+"/mcp" {
+		t.Errorf("metadata %v", m)
+	}
+	if h := do(svc, "POST", "/api/ai/mcp", "application/json", "{}").Header.Get("WWW-Authenticate"); !strings.Contains(h, "https://matrix.example.com/.well-known/oauth-protected-resource/api/ai/mcp") {
+		t.Errorf("WWW-Authenticate %q", h)
+	}
+	reg := decode(t, do(svc, "POST", "/api/ai/oauth/register", "application/json", `{"redirect_uris":["https://app.example/cb"]}`))
+	q := url.Values{"client_id": {reg["client_id"].(string)}, "response_type": {"code"}, "code_challenge": {strings.Repeat("c", 43)}, "code_challenge_method": {"S256"}, "resource": {base + "/mcp"}}
+	page, _ := io.ReadAll(do(svc, "GET", "/api/ai/oauth/authorize?"+q.Encode(), "", "").Body)
+	if !strings.Contains(string(page), `action="/api/ai/oauth/authorize"`) {
+		t.Errorf("sign-in form: %s", page)
+	}
+}
+
+// The tokens an app gets carry the API key's seed, and nothing stored does.
+func TestLocks(t *testing.T) {
+	svc := testService(t)
+	const user = "@a:example.com"
+	secret, err := svc.CreateKey(t.Context(), user, "k", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, _ := svc.store.lookup(secret)
+	want := chatKeys{PickleKey: "pickle", BackupKey: []byte("backup")}
+	locked, err := want.lock(k.Public, user, "DEV")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opens := func(token string) bool {
+		k, err := svc.store.lookup(token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := unlock(k.seed, locked, user, "DEV")
+		return err == nil && got.PickleKey == "pickle" && string(got.BackupKey) == "backup"
+	}
+	pair, err := svc.store.addGrant(k.ID, "app", "client", k.seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := svc.store.refresh(pair.refresh, "client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	twin, err := svc.store.refresh(pair.refresh, "client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	last, err := svc.store.refresh(next.refresh, "client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, token := range map[string]string{"key": secret, "parallel refresh": twin.access, "second refresh": last.access} {
+		if !opens(token) {
+			t.Errorf("%s doesn't open the lock", name)
+		}
+	}
+	if _, err := unlock(k.seed, locked, user, "OTHER"); err == nil {
+		t.Error("the lock opened for another device")
+	}
+	if _, err := unlock(nil, locked, user, "DEV"); err == nil {
+		t.Error("the lock opened without a seed")
+	}
+	stored, _ := os.ReadFile(svc.store.path)
+	for _, seed := range [][]byte{k.seed, []byte(secret), []byte(last.access)} {
+		if bytes.Contains(stored, seed) || bytes.Contains(stored, []byte(base64.StdEncoding.EncodeToString(seed))) {
+			t.Error("a secret is stored")
+		}
+	}
+}
+
+// Keys from before chats were locked go, with their sessions.
+func TestOldKeysGo(t *testing.T) {
+	svc := testService(t)
+	svc.CreateKey(t.Context(), "@a:example.com", "k", true)
+	svc.CreateKey(t.Context(), "@b:example.com", "k", true)
+	svc.store.update(func(s *stateFile) error { s.Keys[0].Public = nil; return nil })
+	svc.Refresh(t.Context())
+	if u := svc.Users(); len(u) != 1 || u[0] != "@b:example.com" {
+		t.Errorf("left: %v", u)
+	}
+	if _, err := svc.readSession("@a:example.com"); err == nil {
+		t.Error("the old session is still there")
+	}
+}
+
+// A device whose setup was cut off is signed out at the next start.
+func TestSweep(t *testing.T) {
+	svc := testService(t)
+	const user = "@a:example.com"
+	svc.CreateKey(t.Context(), user, "k", true)
+	sess, _ := svc.readSession(user)
+	os.WriteFile(svc.tryPath(user, "CUTOFF"), []byte("syt_y"), 0o600)
+	os.WriteFile(svc.tryPath(user, sess.DeviceID), []byte(sess.Token), 0o600)
+	svc.trying["BUSY"] = true
+	os.WriteFile(svc.tryPath(user, "BUSY"), []byte("syt_z"), 0o600)
+	svc.Refresh(t.Context())
+	if n := svc.backend.(*fakeBackend).ended; n != 1 {
+		t.Errorf("signed out %d devices", n)
+	}
+	left, _ := filepath.Glob(svc.tryPath(user, "*"))
+	if len(left) != 1 || filepath.Base(left[0]) != "new-BUSY" {
+		t.Errorf("left %v", left)
 	}
 }

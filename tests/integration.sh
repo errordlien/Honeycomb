@@ -157,10 +157,12 @@ assert u["diskTotal"]>0, u
 ' || fail "usage figures missing"
 
 # --- AI access ----------------------------------------------------------------
+AIHOST=matrix.honeycomb.test
+AI=/ai
 # aicurl <key> <curl args…>: a request to the public AI address.
-aicurl() { local key=$1; shift; curl -sS -H "Host: ai.honeycomb.test" -H "Authorization: Bearer $key" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' "$@"; }
-aitool() { aicurl "$1" -X POST "$B/mcp" -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$2\",\"arguments\":$3}}"; }
-aistatus() { curl -s -o /dev/null -w '%{http_code}' -H "Host: ai.honeycomb.test" "$@"; }
+aicurl() { local key=$1; shift; curl -sS -H "Host: $AIHOST" -H "Authorization: Bearer $key" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' "$@"; }
+aitool() { aicurl "$1" -X POST "$B$AI/mcp" -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$2\",\"arguments\":$3}}"; }
+aistatus() { curl -s -o /dev/null -w '%{http_code}' -H "Host: $AIHOST" "$@"; }
 
 step "AI access: turning it on"
 api -X POST "$B/api/users" -d '{"username":"dave","password":"dave-password-1"}' | job_wait | tail -1 | grep -q succeeded || fail "creating dave failed"
@@ -168,18 +170,18 @@ DJAR="$DATA.dave-cookies"
 dapi() { curl -sS -b "$DJAR" -c "$DJAR" -H 'Content-Type: application/json' "$@"; }
 dapi -X POST "$B/api/me/login" -d '{"username":"dave","password":"dave-password-1"}' | grep -q '"user"' || fail "dave can't sign in to the portal"
 dapi -X POST "$B/api/me/ai/keys" -d '{"name":"early","canSend":true}' | grep -q "turned off" || fail "key made while AI access is off"
-dapi -X PUT "$B/api/ai" -d '{"enabled":true,"publicUrl":"https://ai.honeycomb.test/"}' | grep -q "sign in first" || fail "a portal user turned AI access on"
-api -X PUT "$B/api/ai" -d '{"enabled":true,"publicUrl":"https://matrix.honeycomb.test/"}' | grep -q "host of its own" || fail "AI access took the Matrix address"
-result=$(api -X PUT "$B/api/ai" -d '{"enabled":true,"publicUrl":"https://ai.honeycomb.test/"}' | job_wait); echo "$result"
+dapi -X PUT "$B/api/ai" -d '{"enabled":true,"publicUrl":"https://matrix.honeycomb.test/ai/"}' | grep -q "sign in first" || fail "a portal user turned AI access on"
+api -X PUT "$B/api/ai" -d '{"enabled":true,"publicUrl":"https://matrix.honeycomb.test/"}' | grep -q "Add a path" || fail "AI access took the whole Matrix address"
+result=$(api -X PUT "$B/api/ai" -d '{"enabled":true,"publicUrl":"https://matrix.honeycomb.test/ai/"}' | job_wait); echo "$result"
 [ "$(echo "$result" | tail -1)" = succeeded ] || fail "turning AI access on failed"
-api "$B/api/proxy/caddy" | grep -q "ai.honeycomb.test" || fail "no AI block in the Caddyfile"
+api "$B/api/proxy/caddy" | grep -q "@ai path_regexp ^(/ai/" || fail "no AI lines in the Caddyfile"
 
 step "AI access: the public address shows nothing of Honeycomb's own"
-for path in / /api/state /api/login /api/me; do
+for path in /ai/ /ai/api/state /ai/api/login /ai/api/me; do
   [ "$(aistatus "$B$path")" = 404 ] || fail "$path answered on the AI address"
 done
-[ "$(aistatus -X POST "$B/mcp")" = 401 ] || fail "MCP answered without a key"
-curl -fsS -H "Host: ai.honeycomb.test" "$B/.well-known/oauth-authorization-server" | grep -q '"registration_endpoint":"https://ai.honeycomb.test/oauth/register"' || fail "no OAuth metadata"
+[ "$(aistatus -X POST "$B$AI/mcp")" = 401 ] || fail "MCP answered without a key"
+curl -fsS -H "Host: $AIHOST" "$B/.well-known/oauth-authorization-server/ai" | grep -q '"registration_endpoint":"https://matrix.honeycomb.test/ai/oauth/register"' || fail "no OAuth metadata"
 
 step "AI access: dave's key reads and answers dave's chats"
 DTOK=$(ulogin "http://127.0.0.1:$SYNAPSE_PORT" dave dave-password-1 | jq_py 'd["access_token"]')
@@ -195,10 +197,10 @@ aitool "$KEY" send_message "{\"chat_id\":\"$ROOM\",\"text\":\"Friday works\"}" |
 mx "http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/v3/rooms/$ROOM/messages?dir=b&limit=5" | grep -q "Friday works" || fail "the assistant's message didn't arrive"
 
 step "AI access: off closes it at once, on brings the keys back"
-api -X PUT "$B/api/ai" -d '{"enabled":false,"publicUrl":"https://ai.honeycomb.test/"}' | job_wait | tail -1 | grep -q succeeded || fail "turning AI access off failed"
+api -X PUT "$B/api/ai" -d '{"enabled":false,"publicUrl":"https://matrix.honeycomb.test/ai/"}' | job_wait | tail -1 | grep -q succeeded || fail "turning AI access off failed"
 aitool "$KEY" list_chats '{}' | grep -q "Dinner plans" && fail "AI access still answers while off"
-[ "$(aistatus "$B/api/state")" = 404 ] || fail "the AI address shows Honeycomb while AI access is off"
-api -X PUT "$B/api/ai" -d '{"enabled":true,"publicUrl":"https://ai.honeycomb.test/"}' | job_wait | tail -1 | grep -q succeeded || fail "turning AI access back on failed"
+[ "$(aistatus -X POST "$B$AI/mcp")" = 404 ] || fail "the AI address answers while AI access is off"
+api -X PUT "$B/api/ai" -d '{"enabled":true,"publicUrl":"https://matrix.honeycomb.test/ai/"}' | job_wait | tail -1 | grep -q succeeded || fail "turning AI access back on failed"
 aitool "$KEY" list_chats '{}' | grep -q "Dinner plans" || fail "dave's key didn't come back"
 
 # --- Bridges ------------------------------------------------------------------
