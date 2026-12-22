@@ -58,7 +58,7 @@ docker network create "$NET" >/dev/null
 docker run -d --name honeycomb-it-proxy --network "$NET" \
   -e CONTAINERS=1 -e IMAGES=1 -e NETWORKS=1 -e POST=1 -e ALLOW_START=1 -e ALLOW_STOP=1 -e ALLOW_RESTARTS=1 -e ALLOW_LOGS=1 -e DISABLE_IPV6=1 \
   -v /var/run/docker.sock:/var/run/docker.sock:ro --read-only --tmpfs /run \
-  linuxserver/socket-proxy:latest >/dev/null
+  "$(proxy_image)" >/dev/null
 docker run -d --name honeycomb-it --network "$NET" -p "127.0.0.1:$PORT:8080" \
   -e DOCKER_HOST=tcp://honeycomb-it-proxy:2375 -e HONEYCOMB_HOST_DATA_DIR="$DATA" \
   -v "$DATA:/data" "$IMAGE" >/dev/null
@@ -442,7 +442,10 @@ step "Backups: settings, back up now, the list"
 api -X PUT "$B/api/backups/settings" -d '{"folder":"relative","schedule":"daily","hour":3,"keep":2,"media":true}' | grep -q "full path" || fail "relative backup folder accepted"
 api -X PUT "$B/api/backups/settings" -d '{"folder":"","schedule":"off","hour":4,"keep":2,"media":true}' | grep -q '"keep":2' || fail "backup settings not saved"
 api -X POST "$B/api/restore" -d '{"folder":"/tmp","name":"x"}' | grep -q "already installed" || fail "restore allowed over an installed Honeycomb"
-for _ in 1 2 3; do
+api -X PUT "$B/api/backups/settings" -d '{"folder":"","schedule":"off","hour":4,"keep":2,"media":true,"newPassword":"short"}' | grep -q "at least" || fail "short backup password accepted"
+for i in 1 2 3; do
+  # The last one, which gets restored, is encrypted.
+  [ $i = 3 ] && { api -X PUT "$B/api/backups/settings" -d '{"folder":"","schedule":"off","hour":4,"keep":2,"media":true,"newPassword":"backup-password-1"}' | grep -q '"password":true' || fail "backup password not saved"; }
   result=$(api -X POST "$B/api/backups/run" -d '{}' | job_wait); echo "$result" | tail -4
   [ "$(echo "$result" | tail -1)" = succeeded ] || fail "backup failed"
   sleep 1
@@ -453,11 +456,16 @@ import json,sys
 d=json.load(sys.stdin); b=d["backups"]
 assert len(b)==2, "keep=2 should leave two backups, found %d" % len(b)
 assert "synapse" in b[0]["databases"], b[0]
+assert b[0]["encrypted"] and not b[1]["encrypted"] and d["password"], d
 assert b[0]["media"] and b[0]["bytes"] > 0, b[0]
 assert d["settings"]["lastRun"] and not d["settings"]["lastError"], d["settings"]' || fail "backup list wrong"
 NAME=$(echo "$BK" | jq_py 'd["backups"][0]["name"]')
 DBS=$(echo "$BK" | jq_py '" ".join(d["backups"][0]["databases"])')
 USERS_BEFORE=$(api "$B/api/users" | jq_py 'sorted(u["id"] for u in d["users"])')
+echo "$BK" | grep -q backup-password-1 && fail "the backup password is shown"
+[ "$(sudo stat -c %a "$DATA/backups/$NAME" "$DATA/backups/$(echo "$BK" | jq_py 'd["backups"][1]["name"]')" | sort -u)" = 700 ] || fail "others can open the backups"
+sudo ls "$DATA/backups/$NAME/data.tar.gz.age" "$DATA/backups/$NAME/media.tar.age" "$DATA/backups/$NAME/postgres/synapse.dump.age" >/dev/null || fail "the backup isn't encrypted"
+[ -z "$(sudo find "$DATA/backups/$NAME" -type f ! -name '*.age' ! -name manifest.json)" ] || fail "the encrypted backup has readable files"
 KEY_BEFORE=$(sudo cat "$DATA/synapse/signing.key" 2>/dev/null || cat "$DATA/synapse/signing.key")
 (sudo ls "$DATA/backups/$NAME" 2>/dev/null || ls "$DATA/backups/$NAME") | tr '\n' ' '; echo
 
@@ -483,7 +491,9 @@ rm -f "$JAR"
 TOKEN=$(docker logs honeycomb-it 2>&1 | sed -n 's/.*Setup token: //p' | head -1)
 api -X POST "$B/api/setup/admin" -d "{\"token\":\"$TOKEN\",\"password\":\"temporary-pw-123\"}" | grep -q '"ok":true' || fail "admin setup on the fresh Honeycomb failed"
 api -X POST "$B/api/restore/list" -d "{\"folder\":\"$DATA/backups\"}" | grep -q -- "$NAME" || fail "backup not found from the setup page"
-RJOB=$(api -X POST "$B/api/restore" -d "{\"folder\":\"$DATA/backups\",\"name\":\"$NAME\"}")
+result=$(api -X POST "$B/api/restore" -d "{\"folder\":\"$DATA/backups\",\"name\":\"$NAME\",\"password\":\"not-the-password\"}" | job_wait)
+echo "$result" | grep -q "backup password is wrong" || fail "a wrong backup password: $result"
+RJOB=$(api -X POST "$B/api/restore" -d "{\"folder\":\"$DATA/backups\",\"name\":\"$NAME\",\"password\":\"backup-password-1\"}")
 echo "$RJOB" | grep -q '"job"' || fail "restore didn't start: $RJOB"
 # The backup's admin password takes over part-way, which ends this session.
 RID=$(echo "$RJOB" | jq_py 'd["job"]["id"]')

@@ -148,7 +148,7 @@ docker network create "$NET" >/dev/null
 docker run -d --name honeycomb-it-proxy --network "$NET" \
   -e CONTAINERS=1 -e IMAGES=1 -e NETWORKS=1 -e POST=1 -e ALLOW_START=1 -e ALLOW_STOP=1 -e ALLOW_RESTARTS=1 -e ALLOW_LOGS=1 -e DISABLE_IPV6=1 \
   -v /var/run/docker.sock:/var/run/docker.sock:ro --read-only --tmpfs /run \
-  linuxserver/socket-proxy:latest >/dev/null
+  "$(proxy_image)" >/dev/null
 docker run -d --name honeycomb-it --network "$NET" -p "127.0.0.1:$PORT:8080" \
   -e DOCKER_HOST=tcp://honeycomb-it-proxy:2375 -e HONEYCOMB_HOST_DATA_DIR="$DATA" \
   -v "$DATA:/data" "$IMAGE" >/dev/null

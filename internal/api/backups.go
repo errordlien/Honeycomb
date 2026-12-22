@@ -3,8 +3,11 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"unicode/utf8"
 
+	"github.com/errordlien/honeycomb/internal/auth"
 	"github.com/errordlien/honeycomb/internal/settings"
 )
 
@@ -17,6 +20,7 @@ func (s *Server) getBackups(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"settings": st.Backup,
+		"password": st.Backup.Password != "",
 		"folder":   s.Stack.BackupFolder(st),
 		"backups":  list,
 		"error":    msg,
@@ -24,9 +28,19 @@ func (s *Server) getBackups(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) putBackupSettings(w http.ResponseWriter, r *http.Request) {
-	var b settings.Backup
-	if err := readJSON(r, &b); err != nil {
+	var req struct {
+		settings.Backup
+		// NewPassword replaces the backup password; "" turns encryption
+		// off, and leaving it out changes nothing.
+		NewPassword *string `json:"newPassword"`
+	}
+	if err := readJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	b := req.Backup
+	if p := req.NewPassword; p != nil && *p != "" && utf8.RuneCountInString(*p) < auth.MinPassword {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("the backup password needs at least %d characters", auth.MinPassword))
 		return
 	}
 	if err := b.Validate(); err != nil {
@@ -35,6 +49,10 @@ func (s *Server) putBackupSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	saved, err := s.Settings.Update(func(cur *settings.Settings) error {
 		b.LastRun, b.LastError = cur.Backup.LastRun, cur.Backup.LastError
+		b.Password = cur.Backup.Password
+		if req.NewPassword != nil {
+			b.Password = *req.NewPassword
+		}
 		cur.Backup = b
 		return nil
 	})
@@ -42,7 +60,7 @@ func (s *Server) putBackupSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"settings": saved.Backup, "folder": s.Stack.BackupFolder(saved)})
+	writeJSON(w, http.StatusOK, map[string]any{"settings": saved.Backup, "password": saved.Backup.Password != "", "folder": s.Stack.BackupFolder(saved)})
 }
 
 func (s *Server) runBackup(w http.ResponseWriter, r *http.Request) {
@@ -78,14 +96,15 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Folder string `json:"folder"`
-		Name   string `json:"name"`
+		Folder   string `json:"folder"`
+		Name     string `json:"name"`
+		Password string `json:"password"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
 	s.startJob(w, "Restore a backup", func(ctx context.Context, log func(string, ...any)) error {
-		return s.Stack.Restore(ctx, req.Folder, req.Name, log)
+		return s.Stack.Restore(ctx, req.Folder, req.Name, req.Password, log)
 	})
 }

@@ -3,6 +3,7 @@ module github.com/errordlien/honeycomb
 go 1.27.0
 
 require (
+	filippo.io/age v1.4.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	go.mau.fi/util v0.12.0
 	golang.org/x/crypto v0.62.0
@@ -13,6 +14,7 @@ require (
 
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
+	filippo.io/hpke v0.4.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect
 	github.com/google/uuid v1.6.0 // indirect

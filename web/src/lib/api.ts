@@ -422,10 +422,13 @@ export interface BackupInfo {
   media: boolean;
   bytes: number;
   reason: string;
+  encrypted?: boolean;
 }
 
 export interface BackupsInfo {
   settings: BackupSettings;
+  /** Whether new backups are encrypted. */
+  password: boolean;
   folder: string;
   backups: BackupInfo[] | null;
   error: string;
