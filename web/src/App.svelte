@@ -13,6 +13,8 @@
   import Calls from './pages/Calls.svelte';
   import Users from './pages/Users.svelte';
   import Usage from './pages/Usage.svelte';
+  import Backups from './pages/Backups.svelte';
+  import Updates from './pages/Updates.svelte';
   import Portal from './pages/Portal.svelte';
 
   let info = $state<State | null>(null);
@@ -30,6 +32,8 @@
     { id: 'signin', label: 'Sign-in' },
     { id: 'push', label: 'Push' },
     { id: 'calls', label: 'Calls' },
+    { id: 'backups', label: 'Backups' },
+    { id: 'updates', label: 'Updates' },
     { id: 'settings', label: 'Settings' },
     { id: 'proxy', label: 'Proxy & checks' },
     { id: 'advanced', label: 'Advanced' },
@@ -103,6 +107,10 @@
       <Users />
     {:else if page === 'usage'}
       <Usage />
+    {:else if page === 'backups'}
+      <Backups />
+    {:else if page === 'updates'}
+      <Updates />
     {:else if page === 'settings'}
       <SettingsPage />
     {:else if page === 'proxy'}

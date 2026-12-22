@@ -3,6 +3,7 @@
   import SettingsForm from '../lib/SettingsForm.svelte';
   import JobLog from '../lib/JobLog.svelte';
   import ImportWizard from '../lib/ImportWizard.svelte';
+  import RestoreWizard from '../lib/RestoreWizard.svelte';
 
   let { info, onchange }: { info: State; onchange: () => void } = $props();
 
@@ -34,7 +35,7 @@
   // Step 2: server settings, then install.
   let settings = $state<Settings | null>(null);
   let job = $state<Job | null>(null);
-  let mode = $state<'fresh' | 'import'>('fresh');
+  let mode = $state<'fresh' | 'import' | 'restore'>('fresh');
 
   // Load the settings once the admin is signed in (right after step 1, or
   // when coming back to an unfinished setup).
@@ -116,10 +117,16 @@
           <strong>Import an existing server</strong>
           <span class="muted">Move your Synapse and bridges into Honeycomb.</span>
         </button>
+        <button type="button" class={{ selected: mode === 'restore' }} onclick={() => (mode = 'restore')}>
+          <strong>Restore a backup</strong>
+          <span class="muted">Bring back a Honeycomb from one of its backups.</span>
+        </button>
       </div>
 
       {#if mode === 'import'}
         <ImportWizard {settings} {onchange} />
+      {:else if mode === 'restore'}
+        <RestoreWizard {onchange} />
       {:else}
         <form onsubmit={install}>
           <SettingsForm bind:settings initial />
@@ -138,7 +145,7 @@
 
 <style>
   .setup { max-width: 820px; margin: 0 auto; }
-  .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 20px; }
+  .modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 20px; }
   .modes button { text-align: left; display: grid; gap: 4px; padding: 14px; }
   .modes button.selected { border-color: var(--honey); background: #2c2338; }
   .small { font-size: 13px; margin-top: 10px; }

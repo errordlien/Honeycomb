@@ -5,9 +5,9 @@
 # Then open http://<this machine>:8080 and enter the setup token from
 # `docker compose logs honeycomb`.
 #
-# HONEYCOMB_DATA must be the same absolute path on the host and in
-# HONEYCOMB_HOST_DATA_DIR: Honeycomb starts Synapse and PostgreSQL as sibling
-# containers, and the host's Docker needs host paths for their volumes.
+# Honeycomb starts Synapse and PostgreSQL as sibling containers, and the
+# host's Docker needs host paths for their volumes. Honeycomb finds the host
+# path of /data by itself; HONEYCOMB_HOST_DATA_DIR sets it by hand.
 
 services:
   socket-proxy:

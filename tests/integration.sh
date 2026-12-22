@@ -30,6 +30,7 @@ cleanup() {
   docker rm -f $(docker ps -aq --filter label=net.hive.honeycomb.managed) >/dev/null 2>&1 || true
   docker rm -f honeycomb-it honeycomb-it-proxy honeycomb-synapse honeycomb-postgres honeycomb-mas honeycomb-sygnal honeycomb-livekit honeycomb-lk-jwt >/dev/null 2>&1 || true
   docker network rm "$NET" honeycomb >/dev/null 2>&1 || true
+  [ -n "${DATA2:-}" ] && { sudo rm -rf "$DATA2" 2>/dev/null || rm -rf "$DATA2" 2>/dev/null || true; }
   exit $status
 }
 trap cleanup EXIT
@@ -37,6 +38,7 @@ trap cleanup EXIT
 step() { echo; echo "== $*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 api() { curl -sS -b "$JAR" -c "$JAR" -H 'Content-Type: application/json' "$@"; }
+jq_py() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 job_wait() {
   local id; id=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["job"]["id"])')
   for _ in $(seq 1 200); do
@@ -66,6 +68,9 @@ TOKEN=$(docker logs honeycomb-it 2>&1 | sed -n 's/.*Setup token: //p' | head -1)
 [ -n "$TOKEN" ] || fail "no setup token in the log"
 api -X POST "$B/api/setup/admin" -d '{"token":"wrong","password":"integration-test-pw"}' | grep -q error || fail "wrong token accepted"
 api -X POST "$B/api/setup/admin" -d "{\"token\":\"$TOKEN\",\"password\":\"integration-test-pw\"}" | grep -q '"ok":true' || fail "admin setup failed"
+# A scheduled backup would make the other jobs wait; the backup checks at
+# the end turn it back on.
+api -X PUT "$B/api/backups/settings" -d '{"folder":"","schedule":"off","hour":3,"keep":7,"media":false}' | grep -q '"schedule":"off"' || fail "turning scheduled backups off failed"
 
 step "Saving settings and installing"
 api -X PUT "$B/api/settings" -d "{\"serverName\":\"honeycomb.test\",\"publicBaseUrl\":\"https://matrix.honeycomb.test/\",\"synapse\":{\"image\":\"matrixdotorg/synapse:v1.167.1\",\"hostPort\":$SYNAPSE_PORT,\"maxUploadMb\":100,\"federation\":true,\"urlPreviews\":true,\"presence\":true,\"scheduledSend\":true},\"proxy\":{\"kind\":\"caddy\"},\"host\":{\"uid\":991,\"gid\":991}}" >/dev/null
@@ -358,6 +363,77 @@ result=$(api -X POST "$B/api/calls/disable" -d '{}' | job_wait)
 [ "$(echo "$result" | tail -1)" = succeeded ] || fail "turning calls off failed"
 docker inspect honeycomb-livekit >/dev/null 2>&1 && fail "LiveKit still running"
 curl -fsS "$B/.well-known/matrix/client" | grep -q rtc_foci && fail "rtc_foci still in well-known"
+
+step "Backups: settings, back up now, the list"
+api -X PUT "$B/api/backups/settings" -d '{"folder":"relative","schedule":"daily","hour":3,"keep":2,"media":true}' | grep -q "full path" || fail "relative backup folder accepted"
+api -X PUT "$B/api/backups/settings" -d '{"folder":"","schedule":"off","hour":4,"keep":2,"media":true}' | grep -q '"keep":2' || fail "backup settings not saved"
+api -X POST "$B/api/restore" -d '{"folder":"/tmp","name":"x"}' | grep -q "already installed" || fail "restore allowed over an installed Honeycomb"
+for _ in 1 2 3; do
+  result=$(api -X POST "$B/api/backups/run" -d '{}' | job_wait); echo "$result" | tail -4
+  [ "$(echo "$result" | tail -1)" = succeeded ] || fail "backup failed"
+  sleep 1
+done
+BK=$(api "$B/api/backups"); echo "$BK" | head -c 600; echo
+echo "$BK" | python3 -c '
+import json,sys
+d=json.load(sys.stdin); b=d["backups"]
+assert len(b)==2, "keep=2 should leave two backups, found %d" % len(b)
+assert "synapse" in b[0]["databases"], b[0]
+assert b[0]["media"] and b[0]["bytes"] > 0, b[0]
+assert d["settings"]["lastRun"] and not d["settings"]["lastError"], d["settings"]' || fail "backup list wrong"
+NAME=$(echo "$BK" | jq_py 'd["backups"][0]["name"]')
+DBS=$(echo "$BK" | jq_py '" ".join(d["backups"][0]["databases"])')
+USERS_BEFORE=$(api "$B/api/users" | jq_py 'sorted(u["id"] for u in d["users"])')
+KEY_BEFORE=$(sudo cat "$DATA/synapse/signing.key" 2>/dev/null || cat "$DATA/synapse/signing.key")
+(sudo ls "$DATA/backups/$NAME" 2>/dev/null || ls "$DATA/backups/$NAME") | tr '\n' ' '; echo
+
+step "Updates: everything is on the tested versions"
+UP=$(api "$B/api/updates"); echo "$UP" | head -c 400; echo
+echo "$UP" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+s={u["service"]:u["state"] for u in d["services"]}
+assert s["synapse"]=="current", s
+assert d["honeycomb"]["current"], d' || fail "updates list wrong"
+result=$(api -X POST "$B/api/updates" -d '{"services":["synapse"]}' | job_wait)
+echo "$result" | grep -q "no update for synapse" || fail "updating a current service should be refused"
+
+step "Restore into a fresh Honeycomb (host folder found from its own mounts)"
+docker rm -f honeycomb-it $(docker ps -aq --filter label=net.hive.honeycomb.managed) >/dev/null
+DATA2=$(mktemp -d "${RUNNER_TEMP:-/tmp}/honeycomb-restore.XXXXXX")
+docker run -d --name honeycomb-it --network "$NET" -p "127.0.0.1:$PORT:8080" \
+  -e DOCKER_HOST=tcp://honeycomb-it-proxy:2375 -v "$DATA2:/data" "$IMAGE" >/dev/null
+for _ in $(seq 1 60); do curl -fs "$B/api/state" >/dev/null && break; sleep 1; done
+docker logs honeycomb-it 2>&1 | grep -q "is $DATA2 on the host" || fail "host data folder not detected"
+rm -f "$JAR"
+TOKEN=$(docker logs honeycomb-it 2>&1 | sed -n 's/.*Setup token: //p' | head -1)
+api -X POST "$B/api/setup/admin" -d "{\"token\":\"$TOKEN\",\"password\":\"temporary-pw-123\"}" | grep -q '"ok":true' || fail "admin setup on the fresh Honeycomb failed"
+api -X POST "$B/api/restore/list" -d "{\"folder\":\"$DATA/backups\"}" | grep -q "$NAME" || fail "backup not found from the setup page"
+RJOB=$(api -X POST "$B/api/restore" -d "{\"folder\":\"$DATA/backups\",\"name\":\"$NAME\"}")
+echo "$RJOB" | grep -q '"job"' || fail "restore didn't start: $RJOB"
+# The backup's admin password takes over part-way, which ends this session.
+RID=$(echo "$RJOB" | jq_py 'd["job"]["id"]')
+for _ in $(seq 1 200); do
+  api "$B/api/state" | grep -q '"authenticated":false' && break
+  api "$B/api/jobs/$RID" | grep -q '"state":"failed"' && { echo "$RJOB" | job_wait; fail "restore failed early"; }
+  sleep 3
+done
+api -X POST "$B/api/login" -d '{"password":"temporary-pw-123"}' | grep -q '"ok":true' && fail "the temporary admin password still works"
+api -X POST "$B/api/login" -d '{"password":"integration-test-pw"}' | grep -q '"ok":true' || fail "the backup's admin password doesn't work"
+result=$(echo "$RJOB" | job_wait); echo "$result"
+[ "$(echo "$result" | tail -1)" = succeeded ] || fail "restore failed"
+api "$B/api/state" | grep -q '"setupComplete":true' || fail "not installed after the restore"
+[ "$(api "$B/api/users" | jq_py 'sorted(u["id"] for u in d["users"])')" = "$USERS_BEFORE" ] || fail "users differ after the restore"
+[ "$(sudo cat "$DATA2/synapse/signing.key" 2>/dev/null || cat "$DATA2/synapse/signing.key")" = "$KEY_BEFORE" ] || fail "signing key differs"
+curl -fsS "http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/versions" >/dev/null || fail "Synapse isn't answering"
+for db in $DBS; do
+  docker exec honeycomb-postgres psql -U synapse -d "$db" -Atc "select count(*) from information_schema.tables where table_schema='public'" | grep -qv '^0$' || fail "$db is empty"
+done
+api "$B/api/services" | python3 -c '
+import json,sys
+d=json.load(sys.stdin); d=d["services"] if isinstance(d,dict) else d
+bad=[s["name"] for s in d if s.get("exists") and s.get("state")!="running"]
+sys.exit("not running: %s" % bad if bad else 0)' || fail "services not running after the restore"
 
 echo
 echo "All integration checks passed."

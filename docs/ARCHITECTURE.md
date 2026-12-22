@@ -120,6 +120,16 @@ Two services: `livekit` (container `honeycomb-livekit`, `livekit/livekit-server`
 - The Advanced guard keeps `port`, `keys`, the webhook and the media ports as the Calls page sets them. LiveKit has no offline checker, so a bad config shows up as a failed health check and rolls back.
 - The self-test uses the appservice token (a valid access token for `@_lk_jwt_service`) to read `/rtc/transports` and to post a token request for a room nobody's in: any answer other than `M_UNRECOGNIZED` or a 502 proves Synapse forwards to lk-jwt-service.
 
+## Backups, restore and updates
+
+`internal/stack/backup.go`. A backup runs in a throwaway PostgreSQL-image container on the `honeycomb` network with the data folder mounted read-only and the backup folder read-write: `pg_dump -Fc` per database, then `tar` of the data folder minus `postgres/`, `synapse/media_store`, `import/`, `bridges/.examples` and `backups/`, an optional `media.tar`, and `manifest.json`. It writes to `<name>.partial` and renames at the end, so a half-made backup never shows in the list; pruning (also in a helper container) deletes the oldest beyond the number to keep and any leftover `.partial`. `cmd/honeycomb` checks `BackupDue` every minute and starts the scheduled backup as a normal job; it only starts within four hours of the chosen hour, so a missed one doesn't land in the middle of the day.
+
+Restore only runs before setup is complete. It removes the half-made PostgreSQL, unpacks the data folder (the settings file included, which `Store.Reload` reads back), starts PostgreSQL with the backup's password, recreates each database and its role, `pg_restore`s it with `--role`, regenerates the bridges' example configs and reconciles.
+
+`internal/stack/updates.go` compares each service's image in the settings with the one this release pins. Only a same-repository, numerically older tag counts as an update; anything else is "custom" and left alone. An update makes a database-only backup, then goes through the usual apply path for that service (ApplySettings, ApplyAuth, ApplyPush, ApplyCalls, or a bridge refresh), so the old image comes back if the new one doesn't start.
+
+Honeycomb finds its own host data path by inspecting its own container (hostname, or `HONEYCOMB_CONTAINER`) and reading the source of the `/data` mount.
+
 ## Labels
 
 Everything Honeycomb creates carries `net.hive.honeycomb.managed=true`. It refuses to replace a container with the same name that lacks this label, so it can't clobber something you set up by hand.

@@ -8,12 +8,13 @@ Honeycomb is a self-hosted Matrix server you run and configure entirely from a w
 
 ## Status
 
-This is **milestone 5**: everything from M1 (the controller, a fresh install of Synapse and PostgreSQL, simple settings, the Advanced YAML editor with validation and automatic rollback, reverse proxy configs), M2 (the mautrix bridges) and M3 (sign-in through Matrix Authentication Service with any OpenID Connect provider, Sygnal push for Nectar, Matrix calls with screen sharing through LiveKit), M4 (users, usage and a page where each person connects their own bridges), plus importing an existing Synapse server and its bridges. See [the roadmap](#roadmap) for what comes next.
+This is **milestone 6**: everything from M1 (the controller, a fresh install of Synapse and PostgreSQL, simple settings, the Advanced YAML editor with validation and automatic rollback, reverse proxy configs), M2 (the mautrix bridges) and M3 (sign-in through Matrix Authentication Service with any OpenID Connect provider, Sygnal push for Nectar, Matrix calls with screen sharing through LiveKit), M4 (users, usage and a page where each person connects their own bridges), importing an existing Synapse server and its bridges (M5), plus an Unraid template, daily backups with restore, and one-click updates (M6). See [the roadmap](#roadmap) for what comes next.
 
 | Works now | Coming next |
 |---|---|
-| Fresh install wizard | Unraid template, backups, one-click updates (M6) |
-| Import an existing Synapse and its bridges, with a dry run | Add bridge accounts from inside Nectar (M7) |
+| Fresh install wizard | Add bridge accounts from inside Nectar (M7) |
+| Import an existing Synapse and its bridges, with a dry run | |
+| Unraid template, daily backups, restore into a fresh Honeycomb, one-click updates | |
 | Synapse + PostgreSQL, pinned and health-checked | |
 | Simple settings for the options that matter | |
 | Advanced view: edit the real YAML, validate, apply, roll back | |
@@ -28,7 +29,17 @@ This is **milestone 5**: everything from M1 (the controller, a fresh install of 
 
 ## Install
 
-Honeycomb runs as one container that starts the other services next to it. It needs Docker access, which it gets through a [socket proxy](https://github.com/linuxserver/docker-socket-proxy) that only allows container, image and network actions.
+Honeycomb runs as one container that starts the other services next to it, so it needs Docker access: the Docker socket, or a [socket proxy](https://github.com/linuxserver/docker-socket-proxy) that only allows container, image and network actions. Either way Honeycomb can start containers with any folder of the server mounted, so only give it to a machine you control; the proxy mostly stops it from running commands inside other containers.
+
+### Unraid
+
+1. In Unraid's **Docker** tab, open **Add Container** and paste this into **Template**:
+   `https://raw.githubusercontent.com/errordlien/Honeycomb/main/deploy/unraid/honeycomb.xml`
+   (or download [the template](deploy/unraid/honeycomb.xml) to `/boot/config/plugins/dockerMan/templates-user/my-Honeycomb.xml`).
+2. Check the data folder (default `/mnt/user/appdata/honeycomb`) and the time zone, and press **Apply**.
+3. Open the container's log (the icon in the Docker tab) for the one-time setup token, then open the Web UI.
+
+Honeycomb's own services appear in the Docker tab as `honeycomb-synapse`, `honeycomb-postgres`, `honeycomb-bridge-whatsapp` and so on, with no template: manage them from Honeycomb, not from there. To use a socket proxy instead of the socket, remove the Docker socket path and set **Docker host** (advanced) to the proxy, such as `tcp://socket-proxy:2375`.
 
 ### Docker Compose (any Linux host, or Unraid with the Compose plugin)
 
@@ -40,11 +51,11 @@ docker compose logs honeycomb   # shows the one-time setup token
 
 Open `http://<your server>:8080`, enter the setup token, choose an admin password and fill in the setup form.
 
-`HONEYCOMB_DATA` must be an absolute path, and it must be the same path inside and outside the container (the compose file handles this). Honeycomb's services are started by the host's Docker, which needs host paths for their volumes.
+`HONEYCOMB_DATA` must be an absolute path. Honeycomb's services are started by the host's Docker, which needs host paths for their volumes: Honeycomb asks Docker for the host path of its `/data` folder, and `HONEYCOMB_HOST_DATA_DIR` sets it by hand if that fails.
 
 ### Moving an existing server in
 
-Choose **Import an existing server** in the setup form instead of filling it in. See [Importing](#importing) below.
+Choose **Import an existing server** in the setup form instead of filling it in. See [Importing](#importing) below. To bring back a Honeycomb from a backup, choose **Restore a backup** (see [Backups](#backups)).
 
 ### Then
 
@@ -163,6 +174,25 @@ What apps see:
 
 By default people on other Matrix servers can join your calls but send their own media through their own server; tick the option to let them use yours.
 
+## Backups
+
+The **Backups** page backs up every night at 3am by default (the `TZ` variable's time) and keeps the last seven. A backup is a folder named `honeycomb-YYYYMMDD-HHMMSS` that holds:
+
+- a dump of each database (Synapse, MAS and every bridge), made while everything keeps running;
+- the data folder without the database files and uploads: Honeycomb's settings and secrets, the admin password, the signing key, every config and override, and the bridges' own files;
+- the uploads (`media.tar`), only if you tick **Include uploaded files**, since every backup holds a full copy;
+- `manifest.json`, which says when and by which Honeycomb version it was made.
+
+The default folder is `backups` inside the data folder. Pick one on another disk, or copy it off the machine, so a dead disk doesn't take the backups too. On Unraid a share such as `/mnt/user/backups/honeycomb` works well.
+
+To restore, start a fresh Honeycomb with an empty data folder, create the temporary admin, choose **Restore a backup** and point it at the backup folder. It brings everything back as it was, including the admin password from the backup, and starts every service. Without `media.tar`, copy `synapse/media_store` back yourself.
+
+## Updates
+
+Each Honeycomb release is tested with particular versions of Synapse, MAS, Sygnal, LiveKit and the bridges. After you update Honeycomb (on Unraid: **apply update** in the Docker tab), the **Updates** page lists the services with a newer tested version. **Back up and update** backs up the databases, then moves each service over, and a service that doesn't start on the new version goes back to the old one. Bridges you haven't given your own image follow Honeycomb's versions on their own. An image you set yourself in the Advanced view is left alone. PostgreSQL isn't updated here, since a new major version needs its data moved.
+
+The page also tells you when a new Honeycomb release is out. It asks GitHub at most every six hours; set `HONEYCOMB_UPDATE_CHECK=off` to stop that.
+
 ## Development
 
 ```sh
@@ -173,7 +203,7 @@ HONEYCOMB_DATA_DIR=/tmp/hc HONEYCOMB_HOST_DATA_DIR=/tmp/hc go run ./cmd/honeycom
 
 For UI work, run `npm run dev` in `web/` (it proxies `/api` to `127.0.0.1:8080`).
 
-`tests/integration.sh <image>` does a real install behind the socket proxy, then checks validation, apply and rollback, and adds, edits, rolls back and removes a WhatsApp bridge (`SKIP_BRIDGES=1` skips that part), then moves sign-in to MAS and checks that sessions and passwords survive (`SKIP_MAS=1` skips that), then sets up push with a made-up Firebase key, and finally turns calls on, checks what Synapse advertises, rolls back a broken LiveKit config and turns calls off. CI runs it on every pull request. `HC_KEEP=1` leaves a passing run up on port 18080 (admin password `integration-test-pw`) to try the UI against.
+`tests/integration.sh <image>` does a real install behind the socket proxy, then checks validation, apply and rollback, and adds, edits, rolls back and removes a WhatsApp bridge (`SKIP_BRIDGES=1` skips that part), then moves sign-in to MAS and checks that sessions and passwords survive (`SKIP_MAS=1` skips that), then sets up push with a made-up Firebase key, turns calls on, checks what Synapse advertises, rolls back a broken LiveKit config and turns calls off, and finally makes backups, checks the updates list, and restores the newest backup into a fresh Honeycomb that finds its own host folder. CI runs it on every pull request. `HC_KEEP=1` leaves a passing run up on port 18080 (admin password `integration-test-pw`) to try the UI against.
 
 `tests/import.sh <image>` builds an old server the usual Docker way (Synapse, PostgreSQL and a WhatsApp bridge, each in its own container on its own network), fills it with accounts, a room, a message and an upload, then imports it into a fresh Honeycomb and checks that passwords, old access tokens, messages, media, the signing key and the bridge's identity, settings and data all came across. CI runs it too.
 
@@ -185,8 +215,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it fits together.
 2. **M2** Bridges, with Nectar's settings preset and browser logins
 3. **M3** MAS login with any OIDC provider, Sygnal push, and Matrix calls
 4. **M4** Users and usage: create users, CPU, memory and storage per service and per user, bridges per user, and a page for every user
-5. **M5** Import and migrate an existing Synapse and its bridges (this release)
-6. **M6** Ready for others: Unraid template, backups, updates, docs
+5. **M5** Import and migrate an existing Synapse and its bridges
+6. **M6** Ready for others: Unraid template, backups, updates, docs (this release)
 7. **M7** Nectar integration
 8. Later: IRC, WeChat, Synapse workers
 
