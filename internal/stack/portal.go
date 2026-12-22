@@ -2,12 +2,15 @@ package stack
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/errordlien/honeycomb/internal/bridges"
 	"github.com/errordlien/honeycomb/internal/settings"
@@ -163,4 +166,81 @@ func (m *Manager) RemoveDevice(ctx context.Context, userID, deviceID string) err
 		return err
 	}
 	return synapseCall(ctx, http.MethodDelete, "/_synapse/admin/v2/users/"+url.PathEscape(userID)+"/devices/"+url.PathEscape(deviceID), tok, nil, nil)
+}
+
+// tokenCache remembers which Matrix access tokens Synapse vouched for, so
+// apps calling Honeycomb don't cost a whoami each time. Keyed by a hash,
+// never the token itself.
+var tokenCache = struct {
+	sync.Mutex
+	m map[[32]byte]tokenEntry
+}{m: map[[32]byte]tokenEntry{}}
+
+type tokenEntry struct {
+	user    string
+	expires time.Time
+}
+
+// UserForToken asks Synapse whose access token this is (which also works
+// for tokens from MAS). Results are kept for two minutes.
+func (m *Manager) UserForToken(ctx context.Context, token string) (string, error) {
+	if token == "" {
+		return "", errors.New("no access token")
+	}
+	key := sha256.Sum256([]byte(token))
+	now := time.Now()
+	tokenCache.Lock()
+	if e, ok := tokenCache.m[key]; ok && now.Before(e.expires) {
+		tokenCache.Unlock()
+		return e.user, nil
+	}
+	tokenCache.Unlock()
+
+	var out struct {
+		UserID  string `json:"user_id"`
+		IsGuest bool   `json:"is_guest"`
+	}
+	if err := synapseCall(ctx, http.MethodGet, "/_matrix/client/v3/account/whoami", token, nil, &out); err != nil {
+		var se *synapseError
+		if errors.As(err, &se) && se.Status == http.StatusUnauthorized {
+			return "", errors.New("that access token isn't valid")
+		}
+		return "", err
+	}
+	s := m.settings.Get()
+	if out.IsGuest || !strings.HasSuffix(out.UserID, ":"+s.ServerName) || strings.HasPrefix(out.UserID, "@"+settings.ServiceLocalpart+":") {
+		return "", errors.New("this account can't use Honeycomb")
+	}
+	tokenCache.Lock()
+	defer tokenCache.Unlock()
+	if len(tokenCache.m) > 10000 {
+		for k, e := range tokenCache.m {
+			if now.After(e.expires) {
+				delete(tokenCache.m, k)
+			}
+		}
+	}
+	tokenCache.m[key] = tokenEntry{user: out.UserID, expires: now.Add(2 * time.Minute)}
+	return out.UserID, nil
+}
+
+// ClientBridge is one bridge as apps see it.
+type ClientBridge struct {
+	ID        string `json:"id"`
+	Type      string `json:"type"`
+	Title     string `json:"title"`
+	LoginHint string `json:"loginHint,omitempty"`
+}
+
+// ClientBridges lists the bridges people can log in to.
+func ClientBridges(s settings.Settings) []ClientBridge {
+	out := []ClientBridge{}
+	for _, b := range s.EnabledBridges() {
+		cb := ClientBridge{ID: b.ID, Type: b.Type, Title: bridgeTitle(b)}
+		if t, ok := bridges.Lookup(b.Type); ok {
+			cb.LoginHint = t.LoginHint
+		}
+		out = append(out, cb)
+	}
+	return out
 }

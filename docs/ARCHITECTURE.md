@@ -130,6 +130,10 @@ Restore only runs before setup is complete. It removes the half-made PostgreSQL,
 
 Honeycomb finds its own host data path by inspecting its own container (hostname, or `HONEYCOMB_CONTAINER`) and reading the source of the `/data` mount.
 
+## The client API (for Nectar)
+
+`internal/api/client.go`, under `/_honeycomb/client/v1` on the Matrix address. The generated proxy configs forward only `/_honeycomb/` to Honeycomb, so the admin pages stay on the LAN port. `GET info` is open (apps use it to find Honeycomb); the rest needs `Authorization: Bearer <Matrix access token>`. Honeycomb asks Synapse's `whoami` whose token it is (this works for MAS tokens too) and keeps the answer for two minutes, keyed by a SHA-256 of the token. Guests, other servers' users and the service account are refused. `GET bridges` lists the enabled bridges; `bridges/{id}/provision/{path}` goes through the same `provisionAs` and route allow-list as the portal, with `user_id` set to the token's owner. Errors use the Matrix shape (`errcode`, `error`). `/.well-known/matrix/client` carries `"net.hive.honeycomb": {"api": ".../_honeycomb/client/v1"}`.
+
 ## Labels
 
 Everything Honeycomb creates carries `net.hive.honeycomb.managed=true`. It refuses to replace a container with the same name that lacks this label, so it can't clobber something you set up by hand.

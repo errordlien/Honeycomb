@@ -45,6 +45,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/auth/callback", s.masCallback)
 
 	// The user portal: people signed in with their own Matrix account.
+	s.clientRoutes(mux)
 	mux.HandleFunc("POST /api/me/login", s.portalLogin)
 	mux.Handle("GET /api/me", s.userAuthed(s.myAccount))
 	mux.Handle("POST /api/me/devices/{device}/remove", s.userAuthed(s.removeMyDevice))

@@ -8,13 +8,14 @@ Honeycomb is a self-hosted Matrix server you run and configure entirely from a w
 
 ## Status
 
-This is **milestone 6**: everything from M1 (the controller, a fresh install of Synapse and PostgreSQL, simple settings, the Advanced YAML editor with validation and automatic rollback, reverse proxy configs), M2 (the mautrix bridges) and M3 (sign-in through Matrix Authentication Service with any OpenID Connect provider, Sygnal push for Nectar, Matrix calls with screen sharing through LiveKit), M4 (users, usage and a page where each person connects their own bridges), importing an existing Synapse server and its bridges (M5), plus an Unraid template, daily backups with restore, and one-click updates (M6). See [the roadmap](#roadmap) for what comes next.
+This is **milestone 7**: everything from M1 (the controller, a fresh install of Synapse and PostgreSQL, simple settings, the Advanced YAML editor with validation and automatic rollback, reverse proxy configs), M2 (the mautrix bridges) and M3 (sign-in through Matrix Authentication Service with any OpenID Connect provider, Sygnal push for Nectar, Matrix calls with screen sharing through LiveKit), M4 (users, usage and a page where each person connects their own bridges), importing an existing Synapse server and its bridges (M5), an Unraid template, daily backups with restore, and one-click updates (M6), plus bridge logins from inside Nectar (M7). See [the roadmap](#roadmap) for what comes next.
 
 | Works now | Coming next |
 |---|---|
-| Fresh install wizard | Add bridge accounts from inside Nectar (M7) |
+| Fresh install wizard | |
 | Import an existing Synapse and its bridges, with a dry run | |
 | Unraid template, daily backups, restore into a fresh Honeycomb, one-click updates | |
+| Connect bridges from inside Nectar (Android signs in to Messenger, Instagram and LinkedIn in the app) | |
 | Synapse + PostgreSQL, pinned and health-checked | |
 | Simple settings for the options that matter | |
 | Advanced view: edit the real YAML, validate, apply, roll back | |
@@ -174,6 +175,12 @@ What apps see:
 
 By default people on other Matrix servers can join your calls but send their own media through their own server; tick the option to let them use yours.
 
+## Nectar
+
+Nectar finds Honeycomb by itself and adds **Settings > Bridges** (on Windows, **Bridges** in the menu). People connect WhatsApp, Signal, Messenger, Instagram, LinkedIn and the rest there, as themselves, without opening Honeycomb's page. On Android, cookie logins open the network's own sign-in page inside Nectar and hand the login to the bridge, so nobody copies cookies by hand.
+
+This needs one extra line in your reverse proxy: `/_honeycomb/` on the Matrix address goes to Honeycomb's port 8080. The configs on the **Proxy** page include it. Only Honeycomb's app API answers there, never the admin pages, and every call needs the person's own Matrix access token. `/.well-known/matrix/client` says where it is (`net.hive.honeycomb`).
+
 ## Backups
 
 The **Backups** page backs up every night at 3am by default (the `TZ` variable's time) and keeps the last seven. A backup is a folder named `honeycomb-YYYYMMDD-HHMMSS` that holds:
@@ -220,8 +227,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it fits together.
 3. **M3** MAS login with any OIDC provider, Sygnal push, and Matrix calls
 4. **M4** Users and usage: create users, CPU, memory and storage per service and per user, bridges per user, and a page for every user
 5. **M5** Import and migrate an existing Synapse and its bridges
-6. **M6** Ready for others: Unraid template, backups, updates, docs (this release)
-7. **M7** Nectar integration
+6. **M6** Ready for others: Unraid template, backups, updates, docs
+7. **M7** Nectar integration: bridge logins from inside the app (this release)
 8. Later: IRC, WeChat, Synapse workers
 
 ## Licence
