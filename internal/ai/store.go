@@ -297,11 +297,20 @@ func (s *stateFile) trimGrants(keyID string) {
 func (st *store) refresh(token, clientID string) (tokens, error) {
 	t := newTokens()
 	h, now := hash(token), time.Now().UTC()
+	replayed := false
 	err := st.update(func(s *stateFile) error {
 		for i := range s.Grants {
 			g := &s.Grants[i]
 			current := g.Refresh == h
 			previous := g.PrevRefresh == h && now.Before(g.PrevUntil)
+			if g.PrevRefresh == h && !previous && g.ClientHash == hash(clientID) {
+				// An old token turning up late may be a stolen copy, so the
+				// app has to sign in again.
+				keyID := g.KeyID
+				s.Grants = slices.DeleteFunc(s.Grants, func(o Grant) bool { return o.KeyID == keyID && o.ClientHash == hash(clientID) })
+				replayed = true
+				return nil
+			}
 			if (!current && !previous) || g.ClientHash != hash(clientID) {
 				continue
 			}
@@ -319,5 +328,8 @@ func (st *store) refresh(token, clientID string) (tokens, error) {
 		}
 		return errBadToken
 	})
+	if err == nil && replayed {
+		return tokens{}, errBadToken
+	}
 	return t, err
 }

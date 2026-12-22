@@ -158,7 +158,7 @@ func (s *Service) server(k Key, version string) *mcp.Server {
 		if len(in.Text) > 30000 {
 			return sendOut{}, errors.New("the message is too long")
 		}
-		if !s.allow(k.ID) {
+		if !s.allow(k.User) {
 			return sendOut{}, errors.New("too many messages in a minute; wait before sending more")
 		}
 		content := &event.MessageEventContent{MsgType: event.MsgText, Body: in.Text}

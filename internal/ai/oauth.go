@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -102,6 +103,10 @@ func (o *oauthServer) serverMetadata(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// redirectHostRe keeps anything out of a host that would mean something in
+// the page's security policy.
+var redirectHostRe = regexp.MustCompile(`^([a-zA-Z0-9._-]+|\[[0-9a-fA-F:]+\])(:[0-9]{1,5})?$`)
+
 func loopback(host string) bool {
 	ip := net.ParseIP(host)
 	return host == "localhost" || (ip != nil && ip.IsLoopback())
@@ -113,6 +118,9 @@ func checkRedirect(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" || len(raw) > 500 {
 		return errors.New("redirect_uris must be full addresses")
+	}
+	if !redirectHostRe.MatchString(u.Host) {
+		return errors.New("redirect_uris have a host that isn't valid")
 	}
 	if u.Scheme == "https" || (u.Scheme == "http" && loopback(u.Hostname())) {
 		return nil
@@ -243,16 +251,21 @@ func (o *oauthServer) authorize(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		http.Redirect(w, r, back.String(), http.StatusSeeOther)
 	}
+	// Anyone can register an app, so nobody is sent to its address before
+	// they've agreed; mistakes in the request are shown here instead.
+	wrong := func(why string) {
+		show(http.StatusBadRequest, authorizeView{Fatal: "The app's request isn't right: " + why + "."}, "")
+	}
 	challenge := r.Form.Get("code_challenge")
 	switch {
 	case r.Form.Get("response_type") != "code":
-		answer(url.Values{"error": {"unsupported_response_type"}})
+		wrong("it has to ask for a code")
 		return
 	case r.Form.Get("code_challenge_method") != "S256" || len(challenge) != 43:
-		answer(url.Values{"error": {"invalid_request"}, "error_description": {"PKCE with S256 is required"}})
+		wrong("it has to use PKCE with S256")
 		return
 	case !o.rightResource(r.Form.Get("resource")):
-		answer(url.Values{"error": {"invalid_target"}})
+		wrong("it's for another server")
 		return
 	}
 	view := authorizeView{App: c.Name, Host: back.Host, Params: map[string]string{}}

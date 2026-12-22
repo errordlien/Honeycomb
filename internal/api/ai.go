@@ -60,6 +60,24 @@ func (s *Server) putAI(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// forgetAI deletes everyone's keys and sessions, for an admin who turned AI
+// access off for good.
+func (s *Server) forgetAI(w http.ResponseWriter, r *http.Request) {
+	if s.Settings.Get().AI.Enabled {
+		writeErr(w, http.StatusConflict, errors.New("turn AI access off first"))
+		return
+	}
+	s.startJob(w, "Delete all AI keys", func(ctx context.Context, log func(string, ...any)) error {
+		for _, u := range s.AI.Users() {
+			if err := s.AI.Forget(ctx, u); err != nil {
+				log("Warning: %s: %v", u, err)
+			}
+		}
+		log("Deleted every API key and the message keys behind them")
+		return nil
+	})
+}
+
 // Portal side: a person's own keys. The Matrix ID always comes from the
 // session, never from the request.
 
@@ -75,7 +93,19 @@ func (s *Server) myAI(w http.ResponseWriter, r *http.Request, user string) {
 	writeJSON(w, http.StatusOK, s.AI.Status(ctx, user))
 }
 
+// recentSignIn guards what gives an assistant lasting access.
+func (s *Server) recentSignIn(w http.ResponseWriter, r *http.Request) bool {
+	if s.Auth.FreshSignIn(r, 30*time.Minute) {
+		return true
+	}
+	writeErr(w, http.StatusForbidden, errors.New("to keep your chats safe, this needs a recent sign-in. Sign out of Honeycomb, sign in again and do it within 30 minutes"))
+	return false
+}
+
 func (s *Server) createMyKey(w http.ResponseWriter, r *http.Request, user string) {
+	if !s.recentSignIn(w, r) {
+		return
+	}
 	var req struct {
 		Name    string `json:"name"`
 		CanSend bool   `json:"canSend"`
@@ -101,12 +131,18 @@ func (s *Server) deleteMyKey(w http.ResponseWriter, r *http.Request, user string
 }
 
 func (s *Server) reconnectMyAI(w http.ResponseWriter, r *http.Request, user string) {
+	if !s.recentSignIn(w, r) {
+		return
+	}
 	ctx, cancel := aiChange(r)
 	defer cancel()
 	s.myAIDone(w, s.AI.Reconnect(ctx, user))
 }
 
 func (s *Server) encryptMyAI(w http.ResponseWriter, r *http.Request, user string) {
+	if !s.recentSignIn(w, r) {
+		return
+	}
 	var req struct {
 		RecoveryKey string `json:"recoveryKey"`
 	}

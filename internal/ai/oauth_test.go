@@ -143,6 +143,15 @@ func TestOAuthSignIn(t *testing.T) {
 	if r := do(svc, "POST", "/oauth/token", form, ref.Encode()); r.StatusCode != 400 || decode(t, r)["error"] != "invalid_grant" {
 		t.Fatal("an old refresh token still works")
 	}
+	// Someone else may hold it, so the app is signed out.
+	if _, err := svc.store.lookup(next["access_token"].(string)); err == nil {
+		t.Fatal("a replayed refresh token left the app signed in")
+	}
+	clientID, verifier, answer = signIn(t, svc, key, redirect)
+	loc, _ = url.Parse(answer.Header.Get("Location"))
+	swap.Set("client_id", clientID)
+	swap.Set("code", loc.Query().Get("code"))
+	next = decode(t, do(svc, "POST", "/oauth/token", form, swap.Encode()))
 
 	// A refresh token isn't a way in by itself, and an access token can't
 	// be used to connect more apps.
@@ -168,7 +177,7 @@ func TestOAuthSignIn(t *testing.T) {
 func TestOAuthRefusals(t *testing.T) {
 	svc := testService(t)
 	key, _ := svc.CreateKey(t.Context(), "@a:example.com", "k", true)
-	for _, u := range []string{"http://evil.example/cb", "javascript:alert(1)", "https://user@evil.example/", "/cb", "ftp://localhost/"} {
+	for _, u := range []string{"http://evil.example/cb", "javascript:alert(1)", "https://user@evil.example/", "/cb", "ftp://localhost/", "https://a;script-src.example/"} {
 		if r := do(svc, "POST", "/oauth/register", "application/json", `{"redirect_uris":["`+u+`"]}`); r.StatusCode != 400 {
 			t.Errorf("registered %s", u)
 		}
@@ -190,10 +199,10 @@ func TestOAuthRefusals(t *testing.T) {
 			t.Errorf("%v: HTTP %d to %q", bad, r.StatusCode, r.Header.Get("Location"))
 		}
 	}
-	if r := get(url.Values{"code_challenge_method": {"plain"}}); !strings.Contains(r.Header.Get("Location"), "error=invalid_request") {
+	if r := get(url.Values{"code_challenge_method": {"plain"}}); r.StatusCode != 400 || r.Header.Get("Location") != "" {
 		t.Error("PKCE plain accepted")
 	}
-	if r := get(url.Values{"resource": {"https://other.example/mcp"}}); !strings.Contains(r.Header.Get("Location"), "error=invalid_target") {
+	if r := get(url.Values{"resource": {"https://other.example/mcp"}}); r.StatusCode != 400 || r.Header.Get("Location") != "" {
 		t.Error("another resource accepted")
 	}
 	// The wrong verifier burns the code.

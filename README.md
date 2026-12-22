@@ -190,7 +190,7 @@ The **AI access** page lets people connect ChatGPT, Claude, Lumo or any other as
 
 1. Pick the AI address, its own subdomain such as `https://ai.example.com/`, add a DNS record for it and **turn AI access on**. Assistants like ChatGPT and Claude connect from their own servers, so this address has to be reachable from the internet. Honeycomb answers nothing but AI access there: its own pages stay where they are.
 2. Add the AI block from the **Proxy** page and run the checks.
-3. Each person makes API keys on **My account**, one per assistant, either read only or read and send. A key reaches the chats of the person who made it and nobody else's, is shown once, and stops working the moment it's deleted.
+3. Each person makes API keys on **My account**, one per assistant, either read only or read and send. A key reaches the chats of the person who made it and nobody else's, is shown once, and stops working the moment it's deleted. Making one needs a sign-in to Honeycomb from the last 30 minutes.
 4. Encrypted chats, which includes bridged WhatsApp, Signal and Messenger chats, stay closed until the person enters their recovery key on the same card. It's used once and not stored. It verifies the AI session as one of their devices and opens their key backup for older messages.
 
 How each assistant takes the key (December 2026):
@@ -205,7 +205,7 @@ How each assistant takes the key (December 2026):
 Before you turn it on, know that:
 
 - Whatever an assistant reads goes to the company that runs it, including what other people wrote.
-- After someone opens their encrypted chats, this server holds the keys to read them until they delete their last API key.
+- After someone opens their encrypted chats, this server holds the keys to read them until they delete their last API key, or the admin turns AI access off and deletes everyone's keys.
 - A message can try to talk an assistant into something. Honeycomb tells assistants to treat messages as text and not as instructions, and limits each person to 20 sent messages a minute, but keep your assistant asking before it sends.
 - API keys and AI sessions aren't in backups. After a restore, people make new keys.
 
