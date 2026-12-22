@@ -216,7 +216,7 @@ func (m *Manager) stage(ctx context.Context, s settings.Settings, ms []mount, fi
 		}
 		binds = append(binds, fmt.Sprintf("%s:/src/%d:ro", filepath.Dir(hp), i))
 		src := fmt.Sprintf("/src/%d/%s", i, filepath.Base(hp))
-		script = append(script, fmt.Sprintf("if [ -f %q ]; then cp %q /to/%q && echo ok:%s; fi", src, src, n, n))
+		script = append(script, fmt.Sprintf("if [ -f %s ]; then cp %s %s && echo %s; fi", shQuote(src), shQuote(src), shQuote("/to/"+n), shQuote("ok:"+n)))
 	}
 	if len(script) == 0 {
 		return got, nil
@@ -301,6 +301,9 @@ func (m *Manager) duBytes(ctx context.Context, s settings.Settings, ms []mount, 
 	}
 	return kb * 1024, nil
 }
+
+// shQuote quotes s for sh, so paths from the old config can't run commands.
+func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 func lastLine(out string) string {
 	lines := strings.Split(strings.TrimSpace(out), "\n")
