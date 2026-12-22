@@ -224,3 +224,57 @@ export interface CallsTest {
   detail: string;
   fix?: string;
 }
+
+export interface MatrixUser {
+  id: string;
+  displayName: string;
+  admin: boolean;
+  deactivated: boolean;
+  locked: boolean;
+  createdAt: number;
+  mediaBytes: number;
+  mediaCount: number;
+  bridges: string[];
+  you: boolean;
+}
+
+export interface UserList {
+  users: MatrixUser[];
+  mas: boolean;
+  note?: string;
+}
+
+export interface Invite {
+  token: string;
+  usesLeft: number | null;
+  expiresAt: number | null;
+  completed: number;
+}
+
+export interface ServiceUsage {
+  name: string;
+  title: string;
+  running: boolean;
+  cpuPercent: number;
+  memBytes: number;
+  fileBytes: number;
+  dbBytes: number;
+}
+
+export interface UsageInfo {
+  services: ServiceUsage[];
+  mediaBytes: number;
+  diskFree: number;
+  diskTotal: number;
+  memTotal: number;
+  note?: string;
+}
+
+/** Formats a byte count the way people read storage: 1.4 GB. */
+export function bytes(n: number): string {
+  if (!n) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1000)));
+  const v = n / 1000 ** i;
+  return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+}

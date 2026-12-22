@@ -11,6 +11,8 @@
   import SignIn from './pages/SignIn.svelte';
   import Push from './pages/Push.svelte';
   import Calls from './pages/Calls.svelte';
+  import Users from './pages/Users.svelte';
+  import Usage from './pages/Usage.svelte';
 
   let info = $state<State | null>(null);
   let loadError = $state('');
@@ -21,6 +23,8 @@
 
   const nav = [
     { id: 'dashboard', label: 'Dashboard' },
+    { id: 'users', label: 'Users' },
+    { id: 'usage', label: 'Usage' },
     { id: 'bridges', label: 'Bridges' },
     { id: 'signin', label: 'Sign-in' },
     { id: 'push', label: 'Push' },
@@ -65,7 +69,6 @@
         {/each}
       </nav>
     {/if}
-    <div class="grow"></div>
     {#if info?.authenticated}
       <button onclick={logout}>Sign out</button>
     {/if}
@@ -88,6 +91,10 @@
       <Push />
     {:else if page === 'calls'}
       <Calls />
+    {:else if page === 'users'}
+      <Users />
+    {:else if page === 'usage'}
+      <Usage />
     {:else if page === 'settings'}
       <SettingsPage />
     {:else if page === 'proxy'}
@@ -106,12 +113,12 @@
 </div>
 
 <style>
-  .shell { max-width: 1100px; margin: 0 auto; padding: 0 20px; }
-  header { display: flex; align-items: center; gap: 24px; padding: 18px 0; border-bottom: 1px solid var(--line); margin-bottom: 24px; flex-wrap: wrap; }
+  .shell { max-width: 1240px; margin: 0 auto; padding: 0 20px; }
+  header { display: flex; align-items: center; gap: 16px; padding: 18px 0; border-bottom: 1px solid var(--line); margin-bottom: 24px; flex-wrap: wrap; }
   .brand { display: flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; font-weight: 700; font-size: 1.15rem; }
   .brand img { border-radius: 8px; }
-  nav { display: flex; gap: 4px; flex-wrap: wrap; }
-  nav a { color: var(--muted); text-decoration: none; padding: 6px 12px; border-radius: 8px; }
+  nav { display: flex; gap: 2px; flex-wrap: wrap; flex: 1; min-width: 0; }
+  nav a { color: var(--muted); text-decoration: none; padding: 6px 10px; border-radius: 8px; white-space: nowrap; }
   nav a:hover { color: var(--text); }
   nav a.active { color: var(--text); background: var(--ink-3); }
   main { min-height: 70vh; }

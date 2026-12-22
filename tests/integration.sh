@@ -103,6 +103,34 @@ step "History has both changes"
 n=$(api "$B/api/config/synapse/history" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["history"]))')
 [ "$n" -ge 2 ] || fail "expected 2+ history entries, got $n"
 
+step "Users: create, password, admin, deactivate, invites and usage"
+ulogin() { curl -sS -H 'Content-Type: application/json' -X POST "$1/_matrix/client/v3/login" -d "{\"type\":\"m.login.password\",\"identifier\":{\"type\":\"m.id.user\",\"user\":\"$2\"},\"password\":\"$3\"}"; }
+result=$(api -X POST "$B/api/users" -d '{"username":"Bob","displayName":"Bob","password":"bob-password-1"}' | job_wait); echo "$result"
+[ "$(echo "$result" | tail -1)" = succeeded ] || fail "creating bob failed"
+ulogin "http://127.0.0.1:$SYNAPSE_PORT" bob bob-password-1 | grep -q access_token || fail "bob can't sign in"
+result=$(api -X POST "$B/api/users" -d '{"username":"bob","password":"bob-password-9"}' | job_wait)
+echo "$result" | grep -q "already exists" || fail "existing user overwritten"
+result=$(api -X POST "$B/api/users/%40bob%3Ahoneycomb.test/change" -d '{"action":"password","password":"bob-password-2"}' | job_wait)
+[ "$(echo "$result" | tail -1)" = succeeded ] || fail "password change failed"
+ulogin "http://127.0.0.1:$SYNAPSE_PORT" bob bob-password-2 | grep -q access_token || fail "new password doesn't work"
+ulogin "http://127.0.0.1:$SYNAPSE_PORT" bob bob-password-1 | grep -q access_token && fail "old password still works"
+USERS=$(api "$B/api/users"); echo "$USERS" | head -c 400; echo
+echo "$USERS" | grep -q '"@bob:honeycomb.test"' || fail "bob not listed"
+echo "$USERS" | grep -q 'honeycomb-service' && fail "service account listed"
+INV=$(api -X POST "$B/api/invites" -d '{"days":7}'); echo "$INV"
+code=$(echo "$INV" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+api "$B/api/invites" | grep -q "$code" || fail "invite not listed"
+api -X POST "$B/api/invites/$code/delete" -d '{}' | grep -q '"ok":true' || fail "invite not removed"
+result=$(api -X POST "$B/api/users/%40bob%3Ahoneycomb.test/change" -d '{"action":"deactivate"}' | job_wait)
+[ "$(echo "$result" | tail -1)" = succeeded ] || fail "deactivating failed"
+ulogin "http://127.0.0.1:$SYNAPSE_PORT" bob bob-password-2 | grep -q access_token && fail "deactivated user can sign in"
+api "$B/api/usage" | python3 -c '
+import json,sys
+u=json.load(sys.stdin); s={x["name"]:x for x in u["services"]}
+assert s["synapse"]["running"] and s["synapse"]["memBytes"]>0 and s["synapse"]["dbBytes"]>0, s["synapse"]
+assert u["diskTotal"]>0, u
+' || fail "usage figures missing"
+
 # --- Bridges ------------------------------------------------------------------
 # Needs dock.mau.dev/mautrix/whatsapp (pulled by Honeycomb, or pre-pulled).
 if [ "${SKIP_BRIDGES:-0}" != 1 ]; then
@@ -239,6 +267,21 @@ policy:
   echo "$result" | grep -q "Rolled back" || fail "no MAS rollback"
   NEW=$(login "http://127.0.0.1:$MAS_PORT" alice-password-1 | token)
   whoami "$NEW" | grep -q '@alice:honeycomb.test' || fail "MAS login broken after rollback"
+
+  step "Users through MAS"
+  result=$(api -X POST "$B/api/users" -d '{"username":"carol","password":"carol-password-1"}' | job_wait); echo "$result"
+  okj "$result" || fail "creating carol in MAS failed"
+  ulogin "http://127.0.0.1:$MAS_PORT" carol carol-password-1 | grep -q access_token || fail "carol can't sign in through MAS"
+  MUSERS=$(api "$B/api/users"); echo "$MUSERS" | head -c 600; echo
+  echo "$MUSERS" | grep -q '"@carol:honeycomb.test"' || fail "carol not listed under MAS"
+  api "$B/api/users" | grep -q '"mas":true' || fail "users page doesn't know about MAS"
+  result=$(api -X POST "$B/api/users/%40carol%3Ahoneycomb.test/change" -d '{"action":"password","password":"carol-password-2"}' | job_wait)
+  okj "$result" || fail "MAS password change failed"
+  ulogin "http://127.0.0.1:$MAS_PORT" carol carol-password-2 | grep -q access_token || fail "new MAS password doesn't work"
+  result=$(api -X POST "$B/api/users/%40carol%3Ahoneycomb.test/change" -d '{"action":"deactivate"}' | job_wait)
+  okj "$result" || fail "MAS deactivate failed"
+  ulogin "http://127.0.0.1:$MAS_PORT" carol carol-password-2 | grep -q access_token && fail "locked MAS user can sign in"
+  api -X POST "$B/api/invites" -d '{"days":1}' | grep -q '"token"' || fail "MAS invite failed"
 fi
 
 step "Push: Firebase key, Sygnal and the test button"

@@ -88,6 +88,13 @@ Sygnal is the service `sygnal` (container `honeycomb-sygnal`, `matrixdotorg/sygn
 - The test button posts a notification for a made-up pushkey straight to Sygnal. Sygnal must get a Google token and call FCM, which rejects the device: a `200` with the pushkey in `rejected` proves the key, project and API. `502` means FCM refused the key; other errors mean Sygnal couldn't get a token.
 - The outside check posts `{"notification":{"devices":[]}}` through the proxy. Only Sygnal answers that with `400 No devices in notification`, without calling Google.
 
+## Users and usage
+
+- Honeycomb keeps its own Synapse admin account, `@honeycomb-service` (`settings.ServiceLocalpart`), with a random password and a token in `honeycomb.yaml`. `adminToken` checks the token with `GET /_synapse/admin/v2/users/<it>` and replaces it when it stops working: without MAS by shared-secret registration (or a password login if the account exists), with MAS by `mas-cli manage register-user` and `issue-compatibility-token --yes-i-want-to-grant-synapse-admin-privileges`. The account is hidden from the Users page, as are users matching any bridge's exclusive namespace and the bridge bots.
+- Without MAS, users change through Synapse's admin API (`PUT /_synapse/admin/v2/users`, `reset_password` with `logout_devices`, `deactivate` without erasing, registration tokens). With MAS, Synapse turns those endpoints off, so Honeycomb runs `mas-cli manage register-user`, `set-password` plus `kill-sessions`, `promote-admin`/`demote-admin`, `lock-user --deactivate`, `unlock-user --reactivate` and `issue-user-registration-token` in throwaway MAS containers. mas-cli can't list registration tokens, so MAS invites can be made but not listed.
+- Uploads per person come from `/_synapse/admin/v1/statistics/users/media`. Bridged accounts come from each enabled bridge's `user_login` table (bridgev2), read with one `psql -At` run that switches between databases.
+- Usage reads Docker's one-shot container stats (CPU as the docker CLI computes it, memory without the inactive page cache), walks each service's folder, and asks PostgreSQL for `pg_database_size`. Database sizes are inside PostgreSQL's own folder, so they aren't added to the total.
+
 ## Calls (MatrixRTC)
 
 Two services: `livekit` (container `honeycomb-livekit`, `livekit/livekit-server`, config `calls/livekit.yaml` from `render.LiveKitBase`, editable in Advanced) and `lk-jwt` (container `honeycomb-lk-jwt`, `ghcr.io/element-hq/lk-jwt-service`, configured through environment variables only).

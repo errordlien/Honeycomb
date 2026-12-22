@@ -12,7 +12,7 @@ This is **milestone 3**: everything from M1 (the controller, a fresh install of 
 
 | Works now | Coming next |
 |---|---|
-| Fresh install wizard | Create users, a user portal; CPU, memory and storage per service and per user (M4) |
+| Fresh install wizard | A user portal: people sign in and connect their own bridges (rest of M4) |
 | Synapse + PostgreSQL, pinned and health-checked | Import an existing Synapse and its bridges (M5) |
 | Simple settings for the options that matter | Unraid template, backups, one-click updates (M6) |
 | Advanced view: edit the real YAML, validate, apply, roll back | Add bridge accounts from inside Nectar (M7) |
@@ -20,6 +20,8 @@ This is **milestone 3**: everything from M1 (the controller, a fresh install of 
 | Bridges: WhatsApp, Signal, Messenger, Instagram, LinkedIn, Google Messages, with logins in the browser | |
 | Sign-in through MAS: passwords and any OIDC provider (Authentik, Google, GitHub), accounts moved over from Synapse | |
 | Push for Nectar through Sygnal and Firebase, with a test button | |
+| Users: create, invite, reset passwords, make admin, deactivate, with or without MAS | |
+| Usage: CPU, memory, files and database per service; uploads and bridged accounts per person | |
 | Voice and video calls and screen sharing in Matrix rooms (LiveKit + lk-jwt-service), for Nectar, Element and Element Call | |
 
 ## Install
@@ -95,6 +97,20 @@ The **Push** page runs [Sygnal](https://github.com/matrix-org/sygnal), which wak
 2. **Turn push on**, then add the `/_matrix/push/` route from the **Proxy** page. Nectar sends pushes to `/_matrix/push/v1/notify` on your Matrix address.
 3. **Send a test push** sends one for a made-up device. Google has to accept the key and Firebase has to answer, so it proves everything short of a real phone. The **Proxy & checks** page also checks the route from outside.
 
+## Users
+
+The **Users** page lists everyone with an account (bridge bots and ghosts are left out) with their uploads and the accounts they've connected through bridges, and lets you create accounts, set a new password (which signs them out everywhere), make or remove admins, deactivate and reactivate. **Invites** are one-use sign-up codes for when sign-up is on with invites required.
+
+![Users](docs/images/users.png)
+
+Honeycomb uses its own hidden admin account, `@honeycomb-service`, for Synapse's admin API. Before sign-in moves to MAS, changes go through Synapse; afterwards accounts live in MAS, so creating, passwords, admin rights, locking and invites go through `mas-cli`, and Synapse still provides the list and storage figures.
+
+## Usage
+
+The **Usage** page shows each service's CPU and memory (from Docker), its folder in the data directory and its database size, plus the disk's free space. Storage per person is on the Users page.
+
+![Usage](docs/images/usage.png)
+
 ## Calls
 
 The **Calls** page runs [LiveKit](https://github.com/livekit/livekit) (the media server) and [lk-jwt-service](https://github.com/element-hq/lk-jwt-service) (which gives people in a room a ticket to its call), and sets up Synapse to offer them to apps. This is MatrixRTC, the standard Matrix calls use in Element Call, Element X and Nectar. It only works in Matrix rooms: bridged chats can't carry calls.
@@ -134,7 +150,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it fits together.
 1. **M1** Core and fresh install
 2. **M2** Bridges, with Nectar's settings preset and browser logins
 3. **M3** MAS login with any OIDC provider, Sygnal push, and Matrix calls (this release)
-4. **M4** Users and usage: create users, CPU, memory and storage per service and per user, bridges per user
+4. **M4** Users and usage: create users, CPU, memory and storage per service and per user, bridges per user (users and usage done; user portal next)
 5. **M5** Import and migrate an existing Synapse and its bridges
 6. **M6** Ready for others: Unraid template, backups, updates, docs
 7. **M7** Nectar integration
