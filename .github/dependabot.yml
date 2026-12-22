@@ -9,8 +9,8 @@ version: 2
 registries:
   # Dependabot only reaches hosts it knows or that are named here, public or
   # not. The bridges' images are on the first one, which sends everyone to the
-  # second for a pass, even without an account. Empty
-  # credentials mean none.
+  # second for a pass, even without an account. The
+  # empty credentials are required, and mean there's no account.
   bridges:
     type: docker-registry
     url: https://dock.mau.dev
