@@ -174,15 +174,15 @@ func previewBlacklist() []any {
 }
 
 // AppserviceFiles lists the registration files of the enabled bridges, plus
-// the shared double-puppet appservice when any bridge is enabled, plus
+// the shared double-puppet appservice when bridges or AI access need it, plus
 // lk-jwt-service when calls are on.
 func AppserviceFiles(s settings.Settings) []any {
 	var files []any
-	if enabled := s.EnabledBridges(); len(enabled) > 0 {
+	if s.NeedsDoublePuppet() {
 		files = append(files, "/data/"+AppserviceDir+"/doublepuppet.yaml")
-		for _, b := range enabled {
-			files = append(files, "/data/"+AppserviceDir+"/"+b.ID+".yaml")
-		}
+	}
+	for _, b := range s.EnabledBridges() {
+		files = append(files, "/data/"+AppserviceDir+"/"+b.ID+".yaml")
 	}
 	if callsHostOK(s) {
 		files = append(files, "/data/"+AppserviceDir+"/"+CallsRegistrationFile)

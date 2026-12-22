@@ -1,0 +1,234 @@
+package ai
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/errordlien/honeycomb/internal/settings"
+)
+
+func testSign(msg string) string { return hash("test secret " + msg) }
+
+type fakeBackend struct{ ended int }
+
+func (*fakeBackend) AISession(context.Context, string, string) (string, error) { return "syt_x", nil }
+func (f *fakeBackend) EndAISession(context.Context, string) error              { f.ended++; return nil }
+func (*fakeBackend) SynapseURL() string                                        { return "http://127.0.0.1:1" }
+
+func testService(t *testing.T) *Service {
+	t.Helper()
+	st, err := settings.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Update(func(s *settings.Settings) error {
+		s.ServerName, s.SetupComplete = "example.com", true
+		s.AI = settings.AI{Enabled: true, PublicURL: "https://ai.example.com/"}
+		return nil
+	})
+	svc, err := New(st, &fakeBackend{}, t.TempDir(), testSign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return svc
+}
+
+func do(svc *Service, method, target, contentType, body string) *http.Response {
+	r := httptest.NewRequest(method, "https://ai.example.com"+target, strings.NewReader(body))
+	if contentType != "" {
+		r.Header.Set("Content-Type", contentType)
+	}
+	w := httptest.NewRecorder()
+	svc.ServeHTTP(w, r)
+	return w.Result()
+}
+
+func decode(t *testing.T, r *http.Response) map[string]any {
+	t.Helper()
+	var out map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+const form = "application/x-www-form-urlencoded"
+
+// signIn walks an app through registration and the sign-in page.
+func signIn(t *testing.T, svc *Service, key, redirect string) (clientID, verifier string, answer *http.Response) {
+	t.Helper()
+	reg := decode(t, do(svc, "POST", "/oauth/register", "application/json", `{"client_name":"ChatGPT","redirect_uris":["`+redirect+`"],"token_endpoint_auth_method":"none"}`))
+	clientID, _ = reg["client_id"].(string)
+	verifier = strings.Repeat("v", 50)
+	sum := sha256.Sum256([]byte(verifier))
+	q := url.Values{"client_id": {clientID}, "redirect_uri": {redirect}, "response_type": {"code"}, "state": {"st&1"},
+		"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"}, "resource": {"https://ai.example.com/mcp"}}
+	page := do(svc, "GET", "/oauth/authorize?"+q.Encode(), "", "")
+	html, _ := io.ReadAll(page.Body)
+	if page.StatusCode != 200 || !strings.Contains(string(html), "Connect ChatGPT to your chats?") {
+		t.Fatalf("sign-in page: HTTP %d %s", page.StatusCode, html)
+	}
+	q.Set("api_key", key)
+	return clientID, verifier, do(svc, "POST", "/oauth/authorize", form, q.Encode())
+}
+
+func TestOAuthSignIn(t *testing.T) {
+	svc := testService(t)
+	const user, redirect = "@a:example.com", "https://chatgpt.com/connector_platform_oauth_redirect"
+	key, err := svc.CreateKey(t.Context(), user, "ChatGPT", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Without a key the app is pointed at the sign-in.
+	r := do(svc, "POST", "/mcp", "application/json", "{}")
+	if r.StatusCode != 401 || !strings.Contains(r.Header.Get("WWW-Authenticate"), `resource_metadata="https://ai.example.com/.well-known/oauth-protected-resource/mcp"`) {
+		t.Fatalf("HTTP %d %q", r.StatusCode, r.Header.Get("WWW-Authenticate"))
+	}
+	if m := decode(t, do(svc, "GET", "/.well-known/oauth-protected-resource/mcp", "", "")); m["resource"] != "https://ai.example.com/mcp" {
+		t.Fatalf("metadata %v", m)
+	}
+
+	if _, _, bad := signIn(t, svc, "hny_wrong", redirect); bad.StatusCode != 401 {
+		t.Fatalf("a wrong key got HTTP %d", bad.StatusCode)
+	}
+	clientID, verifier, answer := signIn(t, svc, key, redirect)
+	loc, _ := url.Parse(answer.Header.Get("Location"))
+	if answer.StatusCode != 303 || loc.Host != "chatgpt.com" || loc.Query().Get("state") != "st&1" || loc.Query().Get("iss") != "https://ai.example.com" {
+		t.Fatalf("HTTP %d to %s", answer.StatusCode, loc)
+	}
+	if strings.Contains(loc.String(), key) {
+		t.Fatal("the key was sent to the app")
+	}
+	swap := url.Values{"grant_type": {"authorization_code"}, "client_id": {clientID}, "code": {loc.Query().Get("code")}, "redirect_uri": {redirect}, "code_verifier": {verifier}}
+	tok := decode(t, do(svc, "POST", "/oauth/token", form, swap.Encode()))
+	access, _ := tok["access_token"].(string)
+	if k, err := svc.store.lookup(access); err != nil || k.User != user {
+		t.Fatalf("access token: %v %v", k, err)
+	}
+	if again := do(svc, "POST", "/oauth/token", form, swap.Encode()); again.StatusCode != 400 {
+		t.Fatal("a code worked twice")
+	}
+	if apps := svc.store.apps(svc.store.keysOf(user)[0].ID); len(apps) != 1 || apps[0] != "ChatGPT" {
+		t.Fatalf("apps %v", apps)
+	}
+
+	// Refreshing gives a new pair and ends the old access token.
+	ref := url.Values{"grant_type": {"refresh_token"}, "client_id": {clientID}, "refresh_token": {tok["refresh_token"].(string)}}
+	next := decode(t, do(svc, "POST", "/oauth/token", form, ref.Encode()))
+	if _, err := svc.store.lookup(next["access_token"].(string)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.store.lookup(access); err == nil {
+		t.Fatal("the old access token still works")
+	}
+	svc.store.update(func(s *stateFile) error { s.Grants[0].PrevUntil = time.Now().Add(-time.Second); return nil })
+	if r := do(svc, "POST", "/oauth/token", form, ref.Encode()); r.StatusCode != 400 || decode(t, r)["error"] != "invalid_grant" {
+		t.Fatal("an old refresh token still works")
+	}
+
+	// A refresh token isn't a way in by itself, and an access token can't
+	// be used to connect more apps.
+	if _, err := svc.store.lookup(next["refresh_token"].(string)); err == nil {
+		t.Fatal("a refresh token opened the chats")
+	}
+	if _, _, r := signIn(t, svc, next["access_token"].(string), redirect); r.StatusCode != 401 {
+		t.Fatal("an access token connected another app")
+	}
+
+	// Deleting the key disconnects the app and signs the session out.
+	if err := svc.DeleteKey(t.Context(), user, svc.store.keysOf(user)[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.store.lookup(next["access_token"].(string)); !errors.Is(err, errBadToken) {
+		t.Fatal("the app outlived its key")
+	}
+	if n := svc.backend.(*fakeBackend).ended; n != 1 {
+		t.Fatalf("sessions ended: %d", n)
+	}
+}
+
+func TestOAuthRefusals(t *testing.T) {
+	svc := testService(t)
+	key, _ := svc.CreateKey(t.Context(), "@a:example.com", "k", true)
+	for _, u := range []string{"http://evil.example/cb", "javascript:alert(1)", "https://user@evil.example/", "/cb", "ftp://localhost/"} {
+		if r := do(svc, "POST", "/oauth/register", "application/json", `{"redirect_uris":["`+u+`"]}`); r.StatusCode != 400 {
+			t.Errorf("registered %s", u)
+		}
+	}
+	clientID, _, answer := signIn(t, svc, key, "http://localhost:3000/callback")
+	loc, _ := url.Parse(answer.Header.Get("Location"))
+	get := func(change url.Values) *http.Response {
+		q := url.Values{"client_id": {clientID}, "redirect_uri": {"http://localhost:3000/callback"}, "response_type": {"code"}, "code_challenge": {strings.Repeat("c", 43)}, "code_challenge_method": {"S256"}}
+		for k := range change {
+			q.Set(k, change.Get(k))
+		}
+		return do(svc, "GET", "/oauth/authorize?"+q.Encode(), "", "")
+	}
+	if r := get(url.Values{"redirect_uri": {"http://localhost:4999/callback"}}); r.StatusCode != 200 {
+		t.Errorf("another local port: HTTP %d", r.StatusCode)
+	}
+	for _, bad := range []url.Values{{"redirect_uri": {"https://evil.example/"}}, {"redirect_uri": {"http://localhost:3000/other"}}, {"client_id": {clientID + "x"}}, {"client_id": {"nope"}}} {
+		if r := get(bad); r.StatusCode != 400 || r.Header.Get("Location") != "" {
+			t.Errorf("%v: HTTP %d to %q", bad, r.StatusCode, r.Header.Get("Location"))
+		}
+	}
+	if r := get(url.Values{"code_challenge_method": {"plain"}}); !strings.Contains(r.Header.Get("Location"), "error=invalid_request") {
+		t.Error("PKCE plain accepted")
+	}
+	if r := get(url.Values{"resource": {"https://other.example/mcp"}}); !strings.Contains(r.Header.Get("Location"), "error=invalid_target") {
+		t.Error("another resource accepted")
+	}
+	// The wrong verifier burns the code.
+	swap := url.Values{"grant_type": {"authorization_code"}, "client_id": {clientID}, "code": {loc.Query().Get("code")}, "code_verifier": {"wrong"}}
+	for range 2 {
+		if r := do(svc, "POST", "/oauth/token", form, swap.Encode()); r.StatusCode != 400 {
+			t.Error("wrong verifier accepted")
+		}
+		swap.Set("code_verifier", strings.Repeat("v", 50))
+	}
+}
+
+func TestAIHostIsolation(t *testing.T) {
+	svc := testService(t)
+	for host, want := range map[string]bool{"ai.example.com": true, "AI.example.com:443": true, "ai.example.com.": true, "example.com": false, "192.168.1.10:8080": false, "": false} {
+		if got := svc.Handles(&http.Request{Host: host}); got != want {
+			t.Errorf("Handles(%q) = %v", host, got)
+		}
+	}
+	for _, p := range []string{"/", "/api/state", "/api/login", "/assets/x.js"} {
+		if r := do(svc, "GET", p, "", ""); r.StatusCode != 404 {
+			t.Errorf("%s answered HTTP %d on the AI address", p, r.StatusCode)
+		}
+	}
+	svc.settings.Update(func(s *settings.Settings) error { s.AI.Enabled = false; return nil })
+	if r := do(svc, "GET", "/.well-known/oauth-authorization-server", "", ""); r.StatusCode != 404 || !svc.Handles(&http.Request{Host: "ai.example.com"}) {
+		t.Error("the AI address must stay closed when AI access is off")
+	}
+	if _, err := svc.CreateKey(t.Context(), "@a:example.com", "k", true); err == nil {
+		t.Error("made a key while AI access is off")
+	}
+}
+
+func TestSendLimit(t *testing.T) {
+	svc := testService(t)
+	n := 0
+	for range 50 {
+		if svc.allow("a") {
+			n++
+		}
+	}
+	if n != 20 || !svc.allow("b") {
+		t.Fatalf("allowed %d", n)
+	}
+}

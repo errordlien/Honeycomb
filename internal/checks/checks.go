@@ -78,6 +78,10 @@ func Run(ctx context.Context, s settings.Settings) []Result {
 		out = append(out, callsChecks(ctx, client, s, host)...)
 	}
 
+	if s.AI.Enabled {
+		out = append(out, aiCheck(ctx, client, s))
+	}
+
 	if s.Synapse.Federation {
 		r = Result{Name: "Federation"}
 		var wks struct {
@@ -268,4 +272,24 @@ func callsChecks(ctx context.Context, client *http.Client, s settings.Settings, 
 	}
 	out = append(out, r)
 	return out
+}
+
+// aiCheck fetches the public description of the AI endpoint through the proxy.
+func aiCheck(ctx context.Context, client *http.Client, s settings.Settings) Result {
+	base := "https://" + s.AI.Host()
+	r := Result{Name: "AI access at " + base + "/mcp"}
+	var meta struct {
+		Resource string `json:"resource"`
+	}
+	if err := getJSON(ctx, client, base+"/.well-known/oauth-protected-resource/mcp", &meta); err != nil {
+		r.Detail = err.Error()
+		r.Fix = "Add the AI block from the Proxy page, and a DNS record for " + s.AI.Host() + "."
+	} else if meta.Resource != base+"/mcp" {
+		r.Detail = fmt.Sprintf("It calls itself %q.", meta.Resource)
+		r.Fix = "Check that " + s.AI.Host() + " goes to this Honeycomb."
+	} else {
+		r.OK = true
+		r.Detail = "Honeycomb answers through your proxy."
+	}
+	return r
 }

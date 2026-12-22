@@ -116,7 +116,10 @@ func (m *Manager) backup(ctx context.Context, reason string, media bool, log fun
 		log("Including uploaded files; this can take a while")
 	}
 	// Everything that can be rebuilt (or is the backups themselves) stays out.
-	excludes := []string{"./postgres", "./synapse/media_store", "./import", "./bridges/.examples", "./backups", "./synapse/homeserver.pid"}
+	excludes := []string{"./postgres", "./synapse/media_store", "./import", "./bridges/.examples", "./backups", "./synapse/homeserver.pid",
+		// Live sessions and message keys. An old copy would clash with the
+		// real one, so people make a new API key after a restore.
+		"./ai"}
 	var ex []string
 	for _, e := range excludes {
 		ex = append(ex, "--exclude="+e)

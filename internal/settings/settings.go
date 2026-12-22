@@ -65,6 +65,9 @@ type Settings struct {
 	// Calls is Matrix voice and video calling and screen sharing (MatrixRTC).
 	Calls Calls `yaml:"calls" json:"-"`
 
+	// AI lets people connect AI assistants to their own chats (MCP).
+	AI AI `yaml:"ai" json:"-"`
+
 	// Backup is where and when Honeycomb backs itself up.
 	Backup Backup `yaml:"backup" json:"-"`
 
@@ -152,6 +155,65 @@ func (s *Settings) EnabledBridges() []Bridge {
 		}
 	}
 	return out
+}
+
+// AI is the MCP endpoint that lets AI assistants read and answer a person's
+// own chats, with an API key that person made.
+type AI struct {
+	Enabled bool `yaml:"enabled" json:"enabled"`
+	// PublicURL is the address assistants connect to, on a host of its own,
+	// e.g. https://ai.example.com/. Honeycomb answers that host with the MCP
+	// endpoint only, never with its own web UI.
+	PublicURL string `yaml:"public_url" json:"publicUrl"`
+}
+
+// Host is the host part of PublicURL, or "".
+func (a AI) Host() string { return hostOf(a.PublicURL) }
+
+func hostOf(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
+}
+
+// NeedsDoublePuppet reports whether Synapse needs the shared appservice that
+// can sign in as local users: for bridges, and for AI access while Synapse
+// still handles sign-in itself (with MAS, mas-cli issues those sessions).
+func (s *Settings) NeedsDoublePuppet() bool {
+	return len(s.EnabledBridges()) > 0 || (s.AI.Enabled && !s.Auth.Enabled)
+}
+
+func (s *Settings) validateAI() []error {
+	if s.AI.PublicURL == "" {
+		if s.AI.Enabled {
+			return []error{errors.New("the AI address is required")}
+		}
+		return nil
+	}
+	u, err := url.Parse(s.AI.PublicURL)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Port() != "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.User != nil {
+		return []error{fmt.Errorf("AI address %q should look like https://ai.example.com/", s.AI.PublicURL)}
+	}
+	// The host answers nothing but AI requests, so sharing one with another
+	// service would cut that service off.
+	taken := map[string]string{
+		"your server name":      strings.ToLower(strings.Split(s.ServerName, ":")[0]),
+		"the Matrix address":    hostOf(s.PublicBaseURL),
+		"the sign-in address":   hostOf(s.Auth.PublicURL),
+		"the Honeycomb address": hostOf(s.Auth.HoneycombURL),
+		"the calls address":     hostOf(s.Calls.PublicURL),
+	}
+	for what, host := range taken {
+		if host != "" && host == s.AI.Host() {
+			return []error{fmt.Errorf("the AI address needs a host of its own; %s is already %s", host, what)}
+		}
+	}
+	return nil
 }
 
 type Registration struct {
@@ -527,6 +589,7 @@ func (s *Settings) Validate() error {
 		errs = append(errs, fmt.Errorf("push app ID %q should look like app.nectar.android.fcm", s.Push.AppID))
 	}
 	errs = append(errs, s.Calls.validate()...)
+	errs = append(errs, s.validateAI()...)
 	switch s.Proxy.Kind {
 	case "caddy", "nginx", "traefik", "none":
 	default:
