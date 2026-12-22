@@ -18,6 +18,7 @@ import (
 type Result struct {
 	Name   string `json:"name"`
 	OK     bool   `json:"ok"`
+	Warn   bool   `json:"warn,omitempty"` // not OK, but nothing is broken
 	Detail string `json:"detail"`
 	Fix    string `json:"fix,omitempty"`
 }
@@ -106,6 +107,7 @@ func Run(ctx context.Context, s settings.Settings) []Result {
 		}
 		out = append(out, r)
 	}
+	out = append(out, pqCheck(ctx, httpsAddrs(s), s.Proxy.Kind, nil))
 	return out
 }
 

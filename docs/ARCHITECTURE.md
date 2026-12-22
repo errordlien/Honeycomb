@@ -29,7 +29,7 @@ Honeycomb is a single Go binary with the web UI built in. It runs in its own con
 | `internal/stack` | Owns the services: install, reconcile, validate, apply with health check and rollback, history. Adds, turns on and off, and removes bridges. |
 | `internal/bridges` | The bridge catalogue (pinned images), each bridge's generated config and Synapse registration, and the guard rails for bridge edits. |
 | `internal/proxy` | Generates Caddy, nginx and Traefik config, and the `.well-known` bodies. |
-| `internal/checks` | DNS, client API, `.well-known` and federation checks from outside. |
+| `internal/checks` | DNS, client API, `.well-known`, federation and post-quantum key exchange checks from outside. |
 | `internal/ai` | AI access: API keys, the OAuth sign-in page, the MCP tools, and the Matrix sessions (with encryption) they use. |
 | `internal/auth` | Setup token, admin password (bcrypt), signed session cookie, login throttling. |
 | `internal/api` | JSON API and the embedded UI. Also serves `/.well-known/matrix/*` publicly. |
@@ -159,3 +159,4 @@ Everything Honeycomb creates carries `net.hive.honeycomb.managed=true`. It refus
 - Provider client secrets and MAS's keys stay in `honeycomb.yaml` and `mas/config.yaml` (both `0600`) and are never sent to the browser.
 - AI access is the one part of Honeycomb meant for the open internet. It's limited to its own host and paths, and to one person's chats per key. Once a person opens their encrypted chats, `ai/users/` holds keys that decrypt them, so anyone with root on the server can read them. The folder is left out of backups.
 - API writes require `Content-Type: application/json` and a `SameSite=Strict` session cookie, which blocks cross-site requests.
+- Honeycomb never terminates public TLS, so whether a connection uses post-quantum key exchange (`X25519MLKEM768`) is up to the reverse proxy. `internal/checks/pq.go` connects to each public address with Go's defaults and reports what the proxy picked; anything else is a warning, not a failure. This covers connections only: Matrix's end-to-end encryption isn't post-quantum until the spec is ([matrix-spec#2491](https://github.com/matrix-org/matrix-spec/issues/2491)).

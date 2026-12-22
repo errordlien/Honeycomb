@@ -258,7 +258,7 @@ func caddy(s settings.Settings) Config {
 		Kind:     "caddy",
 		Filename: "Caddyfile",
 		Text:     b.String(),
-		Notes:    "Caddy gets TLS certificates by itself. Federation runs over port 443 through the .well-known delegation, so port 8448 isn't needed. Reload Caddy after pasting.",
+		Notes:    "Caddy gets TLS certificates by itself. Federation runs over port 443 through the .well-known delegation, so port 8448 isn't needed. Caddy 2.10 and newer use post-quantum key exchange by default. Reload Caddy after pasting.",
 	}
 }
 
@@ -437,7 +437,7 @@ server {
 		Kind:     "nginx",
 		Filename: "honeycomb.conf",
 		Text:     b.String(),
-		Notes:    "Don't add a trailing slash or URI to proxy_pass: Synapse needs the raw request path. Test with `nginx -t`, then reload.",
+		Notes:    "Don't add a trailing slash or URI to proxy_pass: Synapse needs the raw request path. Post-quantum key exchange is automatic when nginx runs with OpenSSL 3.5 or newer. Test with `nginx -t`, then reload.",
 	}
 }
 
@@ -569,6 +569,6 @@ func traefik(s settings.Settings) Config {
 		Kind:     "traefik",
 		Filename: "honeycomb.yml",
 		Text:     b.String(),
-		Notes:    "Traefik can't return a fixed body, so .well-known requests go to Honeycomb (port 8080), which serves only those two files publicly; the rest of its UI is not routed. Rename websecure if your 443 entrypoint is called something else.",
+		Notes:    "Traefik can't return a fixed body, so .well-known requests go to Honeycomb (port 8080), which serves only those two files publicly; the rest of its UI is not routed. Rename websecure if your 443 entrypoint is called something else. Traefik 3.5 and newer use post-quantum key exchange by default.",
 	}
 }
