@@ -7,9 +7,10 @@
 # after it's published never reaches us. Security fixes don't wait.
 version: 2
 updates:
-  # Synapse, MAS, Sygnal, LiveKit, lk-jwt-service and the bridges.
+  # Synapse, MAS, Sygnal, LiveKit, lk-jwt-service and the bridges, plus the
+  # socket proxy people start Honeycomb with.
   - package-ecosystem: docker-compose
-    directory: /internal/images
+    directories: [/internal/images, /deploy]
     schedule:
       interval: daily
       time: '05:00'
