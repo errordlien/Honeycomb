@@ -156,6 +156,69 @@ func (m *Manager) Account(ctx context.Context, userID string) (MyAccount, error)
 	return acc, nil
 }
 
+// CheckAccount returns an error unless userID is an open account on this server.
+func (m *Manager) CheckAccount(ctx context.Context, userID string) error {
+	closed, err := m.accountClosed(ctx, userID)
+	if err != nil {
+		var se *synapseError
+		if errors.As(err, &se) && se.Status == http.StatusNotFound {
+			return fmt.Errorf("there's no account called %s on this server yet. Create it on the Users page first", userID)
+		}
+		return fmt.Errorf("couldn't check that %s exists: %w", userID, err)
+	}
+	if closed {
+		return fmt.Errorf("%s is deactivated or locked", userID)
+	}
+	return nil
+}
+
+func (m *Manager) accountClosed(ctx context.Context, userID string) (bool, error) {
+	tok, err := m.adminToken(ctx)
+	if err != nil {
+		return false, err
+	}
+	var u struct {
+		Deactivated bool `json:"deactivated"`
+		Locked      bool `json:"locked"`
+	}
+	err = synapseCall(ctx, http.MethodGet, "/_synapse/admin/v2/users/"+url.PathEscape(userID), tok, nil, &u)
+	return u.Deactivated || u.Locked, err
+}
+
+// closedCache remembers for a minute whether an account was open.
+var closedCache = struct {
+	sync.Mutex
+	m map[string]closedEntry
+}{m: map[string]closedEntry{}}
+
+type closedEntry struct {
+	closed  bool
+	expires time.Time
+}
+
+// AccountClosed reports whether userID was deactivated or locked, wherever
+// that happened. While Synapse can't be asked, nothing of theirs works
+// anyway, so the answer is no.
+func (m *Manager) AccountClosed(ctx context.Context, userID string) bool {
+	now := time.Now()
+	closedCache.Lock()
+	e, ok := closedCache.m[userID]
+	closedCache.Unlock()
+	if ok && now.Before(e.expires) {
+		return e.closed
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	closed, err := m.accountClosed(ctx, userID)
+	if err != nil {
+		return false
+	}
+	closedCache.Lock()
+	defer closedCache.Unlock()
+	closedCache.m[userID] = closedEntry{closed: closed, expires: now.Add(time.Minute)}
+	return closed
+}
+
 // RemoveDevice signs one of the user's devices out (before MAS only).
 func (m *Manager) RemoveDevice(ctx context.Context, userID, deviceID string) error {
 	if m.settings.Get().Auth.Enabled {

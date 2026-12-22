@@ -10,6 +10,8 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -41,6 +43,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/setup/admin", s.setupAdmin)
 	mux.HandleFunc("POST /api/login", s.login)
 	mux.HandleFunc("POST /api/logout", s.logout)
+	mux.HandleFunc("POST /api/logout-everywhere", s.logoutEverywhere)
+	mux.HandleFunc("POST /api/auth/link", s.linkAdmin)
 	mux.HandleFunc("GET /api/auth/login", s.masLogin)
 	mux.HandleFunc("GET /api/auth/callback", s.masCallback)
 
@@ -197,12 +201,40 @@ func readJSON(r *http.Request, v any) error {
 	return dec.Decode(v)
 }
 
-func remoteAddr(r *http.Request) string {
+// remoteAddr is the address a request comes from, for counting failed
+// sign-ins. A trusted proxy's word is taken for who it forwards for; anyone
+// else could write what they like in that header.
+func (s *Server) remoteAddr(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
 	}
+	trusted, err := s.Settings.Get().Proxy.TrustedPrefixes()
+	if err != nil || !within(host, trusted) {
+		return host
+	}
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	// The nearest hop is last; earlier ones may be made up by the visitor.
+	for i := len(hops) - 1; i >= 0; i-- {
+		hop, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
+		if err != nil {
+			break
+		}
+		host = hop.Unmap().String()
+		if !within(host, trusted) {
+			break
+		}
+	}
 	return host
+}
+
+func within(host string, prefixes []netip.Prefix) bool {
+	a, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	a = a.Unmap().WithZone("")
+	return slices.ContainsFunc(prefixes, func(p netip.Prefix) bool { return p.Contains(a) })
 }
 
 // --- auth & setup ------------------------------------------------------------
@@ -217,8 +249,12 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		"masLogin":      masLoginReady(st),
 		"user":          s.Auth.User(r),
 		"portalMas":     portalMASReady(st),
+		"linkAdmin":     s.canLinkAdmin(r, st),
 	}
 	if s.Auth.Authenticated(r) {
+		// Helps the admin fill in the proxy's address in Settings.
+		out["peer"], _, _ = net.SplitHostPort(r.RemoteAddr)
+		out["client"] = s.remoteAddr(r)
 		if j, ok := s.Jobs.Active(); ok {
 			out["activeJob"] = j
 		}
@@ -236,21 +272,21 @@ func (s *Server) setupAdmin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, errors.New("an admin password is already set; sign in instead"))
 		return
 	}
-	key := remoteAddr(r) + "#setup"
-	if s.Auth.Throttled(key) {
+	key := "setup " + s.remoteAddr(r)
+	if !s.Auth.Attempt(key) {
 		writeErr(w, http.StatusTooManyRequests, auth.ErrTooMany)
 		return
 	}
 	if !s.Auth.CheckSetupToken(req.Token) {
-		s.Auth.Fail(key)
 		writeErr(w, http.StatusForbidden, errors.New("that setup token is wrong. Find it in the Honeycomb container's log"))
 		return
 	}
+	s.Auth.Succeed(key)
 	if err := s.Auth.SetPassword(req.Password); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	s.Auth.IssueSession(w, r)
+	s.Auth.IssueSession(w, r, "")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -260,7 +296,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := s.Auth.CheckPassword(remoteAddr(r), req.Password); err != nil {
+	if err := s.Auth.CheckPassword(s.remoteAddr(r), req.Password); err != nil {
 		code := http.StatusUnauthorized
 		if errors.Is(err, auth.ErrTooMany) {
 			code = http.StatusTooManyRequests
@@ -268,14 +304,24 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, code, err)
 		return
 	}
-	s.Auth.IssueSession(w, r)
+	s.Auth.IssueSession(w, r, "")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
-	s.Auth.ClearSession(w)
-	s.Auth.ClearUserSession(w)
+	s.Auth.SignOut(w, r)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// logoutEverywhere ends every session of whoever asks, on every browser.
+func (s *Server) logoutEverywhere(w http.ResponseWriter, r *http.Request) {
+	if u := s.Auth.User(r); u != "" {
+		s.Auth.EndUser(u)
+	}
+	if s.Auth.Authenticated(r) {
+		s.Auth.EndAdmins()
+	}
+	s.logout(w, r)
 }
 
 // --- settings & install --------------------------------------------------------
@@ -298,6 +344,13 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if err := next.Validate(); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
+	}
+	if cur.SetupComplete && next.AdminUser != "" && next.AdminUser != cur.AdminUser {
+		// The bridges give this name admin rights, so it must be somebody's already.
+		if err := s.Stack.CheckAccount(r.Context(), next.AdminUser); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
 	}
 	if !cur.SetupComplete {
 		saved, err := s.Settings.Update(func(st *settings.Settings) error { *st = next; return nil })

@@ -13,6 +13,7 @@ Honeycomb is a single Go binary with the web UI built in. It runs in its own con
             synapse/         homeserver.yaml, signing.key, media_store,
                              appservices/ (bridge registrations)
             bridges/<id>/    each bridge's config.yaml
+            sessions.json    who is signed in to Honeycomb (token hashes)
             ai/              API key hashes and AI sessions
             postgres/        database files
 ```
@@ -31,7 +32,7 @@ Honeycomb is a single Go binary with the web UI built in. It runs in its own con
 | `internal/proxy` | Generates Caddy, nginx and Traefik config, and the `.well-known` bodies. |
 | `internal/checks` | DNS, client API, `.well-known`, federation and post-quantum key exchange checks from outside. |
 | `internal/ai` | AI access: API keys, the OAuth sign-in page, the MCP tools, and the Matrix sessions (with encryption) they use. |
-| `internal/auth` | Setup token, admin password (bcrypt), signed session cookie, login throttling. |
+| `internal/auth` | Setup token, admin password (bcrypt), sessions, login throttling. |
 | `internal/api` | JSON API and the embedded UI. Also serves `/.well-known/matrix/*` publicly. |
 | `web/` | Svelte 5 + Vite single-page app, embedded at build time. |
 
@@ -106,8 +107,8 @@ Sygnal is the service `sygnal` (container `honeycomb-sygnal`, `matrixdotorg/sygn
 
 ## The user portal
 
-- A second cookie, `honeycomb_user` (`<expiry>.<base64 Matrix ID>.<HMAC>`, `SameSite=Strict`, signed with the same key as the admin session), marks someone signed in to their own page. `authed` only accepts the admin session, so the portal cookie reaches nothing but `/api/me/*`. `userAuthed` accepts either, acting as the admin's own Matrix ID for the admin.
-- Before MAS, `POST /api/me/login` logs in to Synapse with the password (throttled like the admin password), takes the `user_id`, and logs that access token out again. With MAS, the existing OAuth flow is open to everyone: the callback gives the admin's Matrix ID the admin session and anyone else the portal one.
+- A second cookie, `honeycomb_user` (`SameSite=Strict`), marks someone signed in to their own page. `authed` only accepts the admin session, so the portal cookie reaches nothing but `/api/me/*`. `userAuthed` accepts either, acting as the admin's own Matrix ID for the admin.
+- Before MAS, `POST /api/me/login` logs in to Synapse with the password (throttled like the admin password, but counted separately, so nobody using the portal can lock the admin out), takes the `user_id`, and logs that access token out again. With MAS, the existing OAuth flow is open to everyone: the callback gives the linked admin account (see Security) the admin session and anyone else the portal one.
 - `/api/me/bridges/{id}/provision/*` is the same allow-listed login proxy as the admin's, with `user_id` set to the signed-in person, so bridges keep each person's logins apart. In the browser, `BridgeLogin` with bridge `me/<id>` uses it.
 - `GET /api/me` combines Synapse's admin API (profile, devices, media statistics) with the bridges' `user_login` tables. Devices can be signed out from the portal only before MAS; with MAS that's on MAS's own account page.
 
@@ -166,9 +167,11 @@ Everything Honeycomb creates carries `net.hive.honeycomb.managed=true`. It refus
 ## Security notes
 
 - The socket proxy limits Docker API sections, not individual containers. Honeycomb itself only touches containers it labelled, but anything that can reach the proxy can manage any container on the host. Keep the proxy on a network only Honeycomb joins (the compose file does).
-- The local root admin password protects the UI. It's permanent and checked by Honeycomb alone (bcrypt in `honeycomb.yaml`), so it works when MAS, Synapse or the provider is down. Once sign-in goes through MAS and Honeycomb's address is set, the admin can also sign in with their Matrix account: Honeycomb is a confidential OAuth client in MAS (authorization code with PKCE, state in a signed 10-minute cookie), swaps the code with MAS over the Docker network, and only lets in the Matrix ID set as the admin. Put the UI behind your LAN or VPN, not on the open internet.
+- The local root admin password protects the UI. It's permanent and checked by Honeycomb alone (bcrypt in `honeycomb.yaml`), so it works when MAS, Synapse or the provider is down. Once sign-in goes through MAS and Honeycomb's address is set, the admin can also sign in with their Matrix account: Honeycomb is a confidential OAuth client in MAS (authorization code with PKCE, state in a signed 10-minute cookie), swaps the code with MAS over the Docker network, and only lets in the account linked as the admin. Linking happens once: whoever signs in with the Matrix ID set as the admin gets their portal, which asks for the admin password, and Honeycomb then remembers MAS's permanent ID (`sub`) for that account. The name alone never opens the admin side. Put the UI behind your LAN or VPN, not on the open internet.
 - The LiveKit API secret and the call appservice tokens stay in `honeycomb.yaml`, `calls/livekit.yaml` and the registration file, and are never sent to the browser. The token service is public (apps need it) but only hands out tokens to people Synapse says are in the room.
 - Provider client secrets and MAS's keys stay in `honeycomb.yaml` and `mas/config.yaml` (both `0600`) and are never sent to the browser.
 - AI access is the one part of Honeycomb meant for the open internet. It's limited to its own host and paths, and to one person's chats per key. Once a person opens their encrypted chats, `ai/users/` holds keys that decrypt them, so anyone with root on the server can read them. The folder is left out of backups.
+- Sessions live on the server in `sessions.json` (mode 0600, only hashes of the tokens): 7 days for the admin side, 24 hours for the portal. Signing out, "Sign out everywhere", a new password, deactivating an account and a new admin password all end them at once, copies of the cookie included. An account deactivated or locked elsewhere loses its portal session within a minute. Backups leave the file out.
+- Failed sign-ins are counted per address. Behind a reverse proxy everyone shares the proxy's address, unless `proxy.trusted` names it; only then is `X-Forwarded-For` believed, and only its last hop that isn't trusted itself.
 - API writes require `Content-Type: application/json` and a `SameSite=Strict` session cookie, which blocks cross-site requests.
 - Honeycomb never terminates public TLS, so whether a connection uses post-quantum key exchange (`X25519MLKEM768`) is up to the reverse proxy. `internal/checks/pq.go` connects to each public address with Go's defaults and reports what the proxy picked; anything else is a warning, not a failure. This covers connections only: Matrix's end-to-end encryption isn't post-quantum until the spec is ([matrix-spec#2491](https://github.com/matrix-org/matrix-spec/issues/2491)).

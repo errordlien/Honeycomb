@@ -18,7 +18,7 @@ func TestMASAdminLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	username := "admin"
+	username, subject := "admin", "01X"
 	mas := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/oauth2/token":
@@ -30,7 +30,7 @@ func TestMASAdminLogin(t *testing.T) {
 			}
 			json.NewEncoder(w).Encode(map[string]string{"access_token": "tok"})
 		case "/oauth2/userinfo":
-			json.NewEncoder(w).Encode(map[string]string{"sub": "01X", "username": username})
+			json.NewEncoder(w).Encode(map[string]string{"sub": subject, "username": username})
 		}
 	}))
 	defer mas.Close()
@@ -82,10 +82,53 @@ func TestMASAdminLogin(t *testing.T) {
 		return false
 	}
 
+	cookie := func(rec *httptest.ResponseRecorder, name string) *http.Cookie {
+		for _, c := range rec.Result().Cookies() {
+			if c.Name == name && c.MaxAge > 0 {
+				return c
+			}
+		}
+		return nil
+	}
+	link := func(c *http.Cookie, pw string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/api/auth/link", strings.NewReader(`{"password":"`+pw+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		if c != nil {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Having the admin's name isn't enough: the account must be linked with
+	// the admin password first.
 	c, state := login()
+	first := callback(c, state, "good-code")
+	if first.Code != 200 || session(first) {
+		t.Fatalf("an unlinked account got the admin side: %d %s", first.Code, first.Body)
+	}
+	user := cookie(first, "honeycomb_user")
+	if rec := link(nil, "a-long-enough-password"); rec.Code != http.StatusForbidden {
+		t.Errorf("linked without a session: %d", rec.Code)
+	}
+	if rec := link(user, "wrong"); rec.Code != http.StatusUnauthorized || session(rec) {
+		t.Errorf("linked with a wrong password: %d", rec.Code)
+	}
+	if rec := link(user, "a-long-enough-password"); rec.Code != 200 || !session(rec) {
+		t.Fatalf("linking failed: %d %s", rec.Code, rec.Body)
+	}
+	c, state = login()
 	if rec := callback(c, state, "good-code"); rec.Code != 200 || !session(rec) {
 		t.Fatalf("admin sign-in failed: %d %s", rec.Code, rec.Body)
 	}
+	// The same name on another MAS account isn't the admin.
+	subject = "01Y"
+	c, state = login()
+	if rec := callback(c, state, "good-code"); session(rec) {
+		t.Error("another account with the admin's name got the admin side")
+	}
+	subject = "01X"
 	c, state = login()
 	if rec := callback(c, "other-state", "good-code"); rec.Code == 200 || session(rec) {
 		t.Error("wrong state accepted")
@@ -106,7 +149,7 @@ func TestMASAdminLogin(t *testing.T) {
 
 	mas = httptest.NewServer(mas.Config.Handler)
 	defer mas.Close()
-	username = "alice"
+	username, subject = "alice", "01Z"
 	c, state = login()
 	// Anyone else gets only their own portal, never the admin session.
 	rec = callback(c, state, "good-code")

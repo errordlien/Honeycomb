@@ -4,6 +4,8 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+
+	"github.com/errordlien/honeycomb/internal/auth"
 )
 
 // The user portal. Anyone with an account on this server can sign in with
@@ -14,6 +16,10 @@ import (
 // or the admin's own Matrix account when the admin is signed in.
 func (s *Server) portalUser(r *http.Request) string {
 	if u := s.Auth.User(r); u != "" {
+		if s.Stack != nil && s.Stack.AccountClosed(r.Context(), u) {
+			s.Auth.EndUser(u)
+			return ""
+		}
 		return u
 	}
 	if s.Auth.Authenticated(r) {
@@ -36,11 +42,6 @@ func (s *Server) userAuthed(fn func(http.ResponseWriter, *http.Request, string))
 // portalLogin checks a Matrix password with Synapse (before MAS). With MAS
 // people sign in through /api/auth/login instead.
 func (s *Server) portalLogin(w http.ResponseWriter, r *http.Request) {
-	remote := remoteAddr(r)
-	if s.Auth.Throttled(remote) {
-		writeErr(w, http.StatusTooManyRequests, errors.New("too many failed attempts; wait 15 minutes"))
-		return
-	}
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -49,17 +50,23 @@ func (s *Server) portalLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	key := "portal " + s.remoteAddr(r)
+	if !s.Auth.Attempt(key) {
+		writeErr(w, http.StatusTooManyRequests, auth.ErrTooMany)
+		return
+	}
 	id, err := s.Stack.CheckMatrixPassword(r.Context(), req.Username, req.Password)
 	if err != nil {
 		if strings.Contains(err.Error(), "wrong username") {
-			s.Auth.Fail(remote)
 			writeErr(w, http.StatusUnauthorized, err)
 			return
 		}
+		s.Auth.Succeed(key)
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
-	s.Auth.IssueUserSession(w, r, id)
+	s.Auth.Succeed(key)
+	s.Auth.IssueUserSession(w, r, id, "")
 	writeJSON(w, http.StatusOK, map[string]string{"user": id})
 }
 

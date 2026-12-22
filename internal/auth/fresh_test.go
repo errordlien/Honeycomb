@@ -19,8 +19,8 @@ func TestFreshSignIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, issue := range map[string]func(http.ResponseWriter, *http.Request){
-		"admin":  a.IssueSession,
-		"portal": func(w http.ResponseWriter, r *http.Request) { a.IssueUserSession(w, r, "@a:example.com") },
+		"admin":  func(w http.ResponseWriter, r *http.Request) { a.IssueSession(w, r, "") },
+		"portal": func(w http.ResponseWriter, r *http.Request) { a.IssueUserSession(w, r, "@a:example.com", "") },
 	} {
 		r, w := httptest.NewRequest("GET", "/", nil), httptest.NewRecorder()
 		if a.FreshSignIn(r, time.Hour) {

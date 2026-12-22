@@ -132,18 +132,22 @@ uapi "$B/api/users" | grep -q "sign in first" || fail "portal user reached the a
 ME=$(uapi "$B/api/me"); echo "$ME" | head -c 300; echo
 echo "$ME" | grep -q '"userId":"@bob:honeycomb.test"' || fail "portal page missing"
 echo "$ME" | grep -q 'Honeycomb sign-in check' && fail "the password check left a device behind"
+cp "$UJAR" "$UJAR.copy"
 uapi -X POST "$B/api/logout" -d '{}' >/dev/null
 uapi "$B/api/me" | grep -q "sign in first" || fail "portal sign-out didn't work"
+curl -sS -b "$UJAR.copy" "$B/api/me" | grep -q "sign in first" || fail "a copied cookie still works after signing out"
+uapi -X POST "$B/api/me/login" -d '{"username":"bob","password":"bob-password-2"}' | grep -q '"user"' || fail "bob can't sign in again"
 
 USERS=$(api "$B/api/users"); echo "$USERS" | head -c 400; echo
 echo "$USERS" | grep -q '"@bob:honeycomb.test"' || fail "bob not listed"
 echo "$USERS" | grep -q 'honeycomb-service' && fail "service account listed"
 INV=$(api -X POST "$B/api/invites" -d '{"days":7}'); echo "$INV"
 code=$(echo "$INV" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
-api "$B/api/invites" | grep -q "$code" || fail "invite not listed"
+api "$B/api/invites" | grep -q -- "$code" || fail "invite not listed"
 api -X POST "$B/api/invites/$code/delete" -d '{}' | grep -q '"ok":true' || fail "invite not removed"
 result=$(api -X POST "$B/api/users/%40bob%3Ahoneycomb.test/change" -d '{"action":"deactivate"}' | job_wait)
 [ "$(echo "$result" | tail -1)" = succeeded ] || fail "deactivating failed"
+uapi "$B/api/me" | grep -q "sign in first" || fail "a deactivated user is still signed in to the portal"
 ulogin "http://127.0.0.1:$SYNAPSE_PORT" bob bob-password-2 | grep -q access_token && fail "deactivated user can sign in"
 api "$B/api/usage" | python3 -c '
 import json,sys
@@ -184,7 +188,7 @@ ROOM=$(mx -X POST "http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/v3/createRoom" 
 mx -X PUT "http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/v3/rooms/$ROOM/send/m.room.message/t1" -d '{"msgtype":"m.text","body":"Laksa on Friday?"}' | grep -q event_id || fail "dave can't send"
 KEY=$(dapi -X POST "$B/api/me/ai/keys" -d '{"name":"Claude","canSend":true}' | jq_py 'd["key"]')
 dapi "$B/api/me/ai" | grep -q '"connected":true' || fail "AI access isn't connected"
-dapi "$B/api/me/ai" | grep -q "$KEY" && fail "the key is shown again"
+dapi "$B/api/me/ai" | grep -q -- "$KEY" && fail "the key is shown again"
 aitool "$KEY" list_chats '{}' | grep -q "Dinner plans" || fail "chat not listed"
 aitool "$KEY" read_messages "{\"chat_id\":\"$ROOM\"}" | grep -q "Laksa on Friday" || fail "message not read"
 aitool "$KEY" send_message "{\"chat_id\":\"$ROOM\",\"text\":\"Friday works\"}" | grep -q '"isError":true' && fail "sending failed"
@@ -203,6 +207,8 @@ if [ "${SKIP_BRIDGES:-0}" != 1 ]; then
   ok() { [ "$(echo "$1" | tail -1)" = succeeded ]; }
 
   step "Setting the admin Matrix ID (Synapse restarts)"
+  api -X PUT "$B/api/settings" -d '{"adminUser":"@admin:honeycomb.test"}' | grep -q "no account called" || fail "a Matrix ID nobody has became the admin"
+  api -X POST "$B/api/users" -d '{"username":"admin","password":"admin-password-1"}' | job_wait | tail -1 | grep -q succeeded || fail "creating admin failed"
   result=$(api -X PUT "$B/api/settings" -d '{"adminUser":"@admin:honeycomb.test"}' | job_wait)
   echo "$result"; ok "$result" || fail "settings apply failed"
 
@@ -476,7 +482,7 @@ docker logs honeycomb-it 2>&1 | grep -q "is $DATA2 on the host" || fail "host da
 rm -f "$JAR"
 TOKEN=$(docker logs honeycomb-it 2>&1 | sed -n 's/.*Setup token: //p' | head -1)
 api -X POST "$B/api/setup/admin" -d "{\"token\":\"$TOKEN\",\"password\":\"temporary-pw-123\"}" | grep -q '"ok":true' || fail "admin setup on the fresh Honeycomb failed"
-api -X POST "$B/api/restore/list" -d "{\"folder\":\"$DATA/backups\"}" | grep -q "$NAME" || fail "backup not found from the setup page"
+api -X POST "$B/api/restore/list" -d "{\"folder\":\"$DATA/backups\"}" | grep -q -- "$NAME" || fail "backup not found from the setup page"
 RJOB=$(api -X POST "$B/api/restore" -d "{\"folder\":\"$DATA/backups\",\"name\":\"$NAME\"}")
 echo "$RJOB" | grep -q '"job"' || fail "restore didn't start: $RJOB"
 # The backup's admin password takes over part-way, which ends this session.

@@ -210,6 +210,14 @@ Before you turn it on, know that:
 - A message can try to talk an assistant into something. Honeycomb tells assistants to treat messages as text and not as instructions, and limits each person to 20 sent messages a minute, but keep your assistant asking before it sends.
 - API keys and AI sessions aren't in backups. After a restore, people make new keys.
 
+## Keeping it private
+
+- Honeycomb's own page runs the whole server, so keep it on your home network or a VPN such as Tailscale or WireGuard. Nothing but the addresses on the Proxy page needs to be reachable from the internet.
+- Open it over https through your reverse proxy. On plain http, others on the same network could read the passwords typed into it, and the page says so.
+- Behind a reverse proxy, enter the proxy's address in Settings. Failed sign-ins then count against the visitor who made them, not against everyone.
+- To open the admin side with your Matrix account, sign in with it and enter the admin password once. The admin password itself always works.
+- **Sign out everywhere** ends every admin sign-in on every browser. A new admin password ends everyone's.
+
 ## Backups
 
 The **Backups** page backs up every night at 3am by default (the `TZ` variable's time) and keeps the last seven. A backup is a folder named `honeycomb-YYYYMMDD-HHMMSS` that holds:
