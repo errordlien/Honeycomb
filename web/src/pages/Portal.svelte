@@ -4,7 +4,9 @@
   import AIAccess from '../lib/AIAccess.svelte';
   import BridgeLogin from '../lib/BridgeLogin.svelte';
 
-  let { admin = false }: { admin?: boolean } = $props();
+  let { admin = false, linkAdmin = false, onlinked }: { admin?: boolean; linkAdmin?: boolean; onlinked?: () => void } = $props();
+  let adminPassword = $state('');
+  let linkError = $state('');
   let acc = $state<MyAccount | null>(null);
   let error = $state('');
   let open = $state('');
@@ -28,6 +30,20 @@
     }
   }
 
+  async function link(e: SubmitEvent) {
+    e.preventDefault();
+    linkError = '';
+    try {
+      await post('/api/auth/link', { password: adminPassword });
+      location.hash = '#dashboard';
+      onlinked?.();
+    } catch (err) {
+      linkError = (err as Error).message;
+    } finally {
+      adminPassword = '';
+    }
+  }
+
   function ago(ms: number) {
     if (!ms) return 'never';
     const m = Math.round((Date.now() - ms) / 60000);
@@ -44,6 +60,18 @@
 {#if acc}<p class="muted">{acc.userId}{#if admin}{' · '}this is your own account, the one Honeycomb's admin side uses for bridges{/if}</p>{/if}
 
 {#if error}<div class="notice bad">{error}</div>{/if}
+{#if linkAdmin}
+  <form class="card" onsubmit={link}>
+    <h2>Open the admin side</h2>
+    <p class="muted">
+      This Matrix ID is set as Honeycomb's admin. Enter Honeycomb's admin password once to link the two; after that,
+      signing in with this account opens the admin side by itself.
+    </p>
+    <label><span>Admin password</span><input type="password" bind:value={adminPassword} autocomplete="current-password" required /></label>
+    {#if linkError}<p class="error">{linkError}</p>{/if}
+    <button class="primary">Link</button>
+  </form>
+{/if}
 {#if acc?.note}<div class="notice">{acc.note}</div>{/if}
 
 {#if acc}

@@ -31,6 +31,11 @@ export interface State {
   /** The Matrix ID signed in to the user portal, if any. */
   user: string;
   portalMas: boolean;
+  /** The portal's user is the admin's Matrix account, not linked to the admin side yet. */
+  linkAdmin: boolean;
+  /** Where this request reached Honeycomb from, and who it was for (admin only). */
+  peer?: string;
+  client?: string;
   activeJob?: Job;
 }
 
@@ -51,7 +56,7 @@ export interface Settings {
     adminContact: string;
   };
   postgres: { image: string };
-  proxy: { kind: string; upstream: string };
+  proxy: { kind: string; upstream: string; trusted?: string };
   host: { uid: number; gid: number };
 }
 

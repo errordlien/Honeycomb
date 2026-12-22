@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -455,6 +456,30 @@ type Proxy struct {
 	Kind string `yaml:"kind" json:"kind"`
 	// Upstream is how the proxy reaches Synapse, e.g. 192.168.1.10:8008.
 	Upstream string `yaml:"upstream" json:"upstream"`
+	// Trusted is the proxy's address as Honeycomb sees it (several are
+	// separated by commas; ranges like 172.18.0.0/16 work). Only requests
+	// from there are believed about whose behalf they come on.
+	Trusted string `yaml:"trusted,omitempty" json:"trusted"`
+}
+
+// TrustedPrefixes parses Trusted.
+func (p Proxy) TrustedPrefixes() ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, f := range strings.FieldsFunc(p.Trusted, func(r rune) bool { return r == ',' || r == ' ' }) {
+		pre, err := netip.ParsePrefix(f)
+		if err != nil {
+			addr, err2 := netip.ParseAddr(f)
+			if err2 != nil {
+				return nil, fmt.Errorf("%q isn't an IP address or range", f)
+			}
+			pre = netip.PrefixFrom(addr, addr.BitLen())
+		}
+		if pre.Bits() == 0 {
+			return nil, fmt.Errorf("%q would trust everyone", f)
+		}
+		out = append(out, pre.Masked())
+	}
+	return out, nil
 }
 
 type Host struct {
@@ -503,6 +528,11 @@ func (b Backup) Validate() error {
 
 type Admin struct {
 	PasswordHash string `yaml:"password_hash"`
+	// MatrixUser and MatrixSubject (MAS's permanent ID) are the Matrix
+	// account that opens the admin side. Linking it takes the admin
+	// password once, so nobody gets in by registering the name first.
+	MatrixUser    string `yaml:"matrix_user,omitempty"`
+	MatrixSubject string `yaml:"matrix_subject,omitempty"`
 }
 
 type Secrets struct {
@@ -612,6 +642,9 @@ func (s *Settings) Validate() error {
 	case "caddy", "nginx", "traefik", "none":
 	default:
 		errs = append(errs, fmt.Errorf("unknown proxy %q", s.Proxy.Kind))
+	}
+	if _, err := s.Proxy.TrustedPrefixes(); err != nil {
+		errs = append(errs, fmt.Errorf("the proxy's address: %w", err))
 	}
 	return errors.Join(errs...)
 }

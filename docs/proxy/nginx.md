@@ -29,3 +29,7 @@ The `tuparker.com` server block gets two `location =` blocks that return the `.w
 - Test with `nginx -t`, reload with `nginx -s reload`, then run the checks in Honeycomb.
 - With **AI access** on, the config gets a block for its address (such as `ai.tuparker.com`) that sends only `/mcp`, `/oauth/` and two `.well-known` paths to Honeycomb on port 8080. Keep its `proxy_set_header Host` line: Honeycomb needs that name to tell the AI address from its own pages.
 - nginx uses post-quantum key exchange (`X25519MLKEM768`) by itself when it runs with OpenSSL 3.5 or newer and TLS 1.3 is on. `nginx -V` shows the version; the current official Docker images have it, Ubuntu 24.04 and Debian 12 packages don't. Don't add an `ssl_ecdh_curve` line for it: older OpenSSL doesn't know the name and nginx won't start. The checks in Honeycomb show what each address uses.
+
+## Honeycomb's own page
+
+If the proxy also serves Honeycomb's page (port 8080), keep that address on your home network or VPN. Then enter the proxy's address under **Settings**, so failed sign-ins are counted per visitor. Settings shows the address your visit came from. The proxy has to send `X-Forwarded-For` and `X-Forwarded-Proto`, so its `location` needs `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` and `proxy_set_header X-Forwarded-Proto $scheme;`.

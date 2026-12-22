@@ -22,3 +22,7 @@ matrix.tuparker.com {
 - Reload with `caddy reload` (or restart the Caddy container), then run the checks in Honeycomb.
 - With **AI access** on, the config gets a block for its address (such as `ai.tuparker.com`) that sends only `/mcp`, `/oauth/` and two `.well-known` paths to Honeycomb on port 8080.
 - Caddy 2.10 and newer use post-quantum key exchange (`X25519MLKEM768`) by default. A `curves` line in a `tls` block replaces that default, so leave it out. The checks in Honeycomb show what each address uses.
+
+## Honeycomb's own page
+
+If the proxy also serves Honeycomb's page (port 8080), keep that address on your home network or VPN. Then enter the proxy's address under **Settings**, so failed sign-ins are counted per visitor. Settings shows the address your visit came from. The proxy has to send `X-Forwarded-For` and `X-Forwarded-Proto`, which it does by itself.

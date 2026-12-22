@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/errordlien/honeycomb/internal/auth"
 	"github.com/errordlien/honeycomb/internal/render"
 	"github.com/errordlien/honeycomb/internal/settings"
 )
@@ -100,10 +101,6 @@ func (s *Server) masCallback(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusForbidden, "MAS said: "+e+" "+r.URL.Query().Get("error_description"))
 		return
 	}
-	if s.Auth.Throttled(remoteAddr(r)) {
-		fail(http.StatusTooManyRequests, "Too many failed attempts; wait 15 minutes.")
-		return
-	}
 	os, err := s.readOAuthCookie(r)
 	http.SetCookie(w, &http.Cookie{Name: oauthCookie, Path: "/api/auth/callback", MaxAge: -1})
 	if err != nil {
@@ -111,27 +108,67 @@ func (s *Server) masCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !hmac.Equal([]byte(r.URL.Query().Get("state")), []byte(os.State)) {
-		s.Auth.Fail(remoteAddr(r))
 		fail(http.StatusBadRequest, "The sign-in didn't match the one this browser started. Try again.")
 		return
 	}
-	user, err := s.masUser(r, st, r.URL.Query().Get("code"), os.Verifier)
+	user, subject, err := s.masUser(r, st, r.URL.Query().Get("code"), os.Verifier)
 	if err != nil {
 		fail(http.StatusBadGateway, err.Error())
 		return
 	}
-	// The admin's Matrix account gets the admin side; everyone else gets
-	// their own portal and nothing more.
-	if st.AdminUser != "" && user == st.AdminUser {
-		s.Auth.IssueSession(w, r)
+	// The linked Matrix account gets the admin side; everyone else gets
+	// their own portal and nothing more. The name alone isn't enough: the
+	// first time, the portal asks for the admin password (linkAdmin).
+	if st.AdminUser != "" && user == st.AdminUser && subject != "" && user == st.Admin.MatrixUser && subject == st.Admin.MatrixSubject {
+		s.Auth.IssueSession(w, r, user)
 	} else {
-		s.Auth.IssueUserSession(w, r, user)
+		s.Auth.IssueUserSession(w, r, user, subject)
 	}
 	// A same-site page hop, so the browser sends the SameSite=Strict
 	// session cookie on the next request.
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	fmt.Fprint(w, `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/"><title>Honeycomb</title><a href="/">Continue to Honeycomb</a>`)
+}
+
+// canLinkAdmin reports whether the portal's user has the admin's Matrix ID
+// but isn't linked to the admin side yet.
+func (s *Server) canLinkAdmin(r *http.Request, st settings.Settings) bool {
+	return st.AdminUser != "" && s.Auth.User(r) == st.AdminUser && s.Auth.Subject(r) != "" && !s.Auth.Authenticated(r)
+}
+
+// linkAdmin lets the signed-in Matrix account open the admin side from now
+// on, given the admin password.
+func (s *Server) linkAdmin(w http.ResponseWriter, r *http.Request) {
+	st := s.Settings.Get()
+	if !s.canLinkAdmin(r, st) {
+		writeErr(w, http.StatusForbidden, errors.New("sign in with the Matrix account set as Honeycomb's admin first"))
+		return
+	}
+	var req struct{ Password string }
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.Auth.CheckPassword(s.remoteAddr(r), req.Password); err != nil {
+		code := http.StatusUnauthorized
+		if errors.Is(err, auth.ErrTooMany) {
+			code = http.StatusTooManyRequests
+		}
+		writeErr(w, code, err)
+		return
+	}
+	user, subject := s.Auth.User(r), s.Auth.Subject(r)
+	if _, err := s.Settings.Update(func(cur *settings.Settings) error {
+		cur.Admin.MatrixUser, cur.Admin.MatrixSubject = user, subject
+		return nil
+	}); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.Auth.SignOut(w, r)
+	s.Auth.IssueSession(w, r, user)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) readOAuthCookie(r *http.Request) (oauthState, error) {
@@ -152,7 +189,7 @@ func (s *Server) readOAuthCookie(r *http.Request) (oauthState, error) {
 }
 
 // masUser trades the code for a token and asks MAS who signed in.
-func (s *Server) masUser(r *http.Request, st settings.Settings, code, verifier string) (string, error) {
+func (s *Server) masUser(r *http.Request, st settings.Settings, code, verifier string) (user, subject string, err error) {
 	form := url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {code},
@@ -164,7 +201,7 @@ func (s *Server) masUser(r *http.Request, st settings.Settings, code, verifier s
 	req.SetBasicAuth(url.QueryEscape(st.Auth.Secrets.ClientID), url.QueryEscape(st.Auth.Secrets.ClientSecret))
 	resp, err := masClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("Honeycomb couldn't reach MAS: %v", err)
+		return "", "", fmt.Errorf("Honeycomb couldn't reach MAS: %v", err)
 	}
 	defer resp.Body.Close()
 	var tok struct {
@@ -174,20 +211,21 @@ func (s *Server) masUser(r *http.Request, st settings.Settings, code, verifier s
 	}
 	json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&tok)
 	if resp.StatusCode != http.StatusOK || tok.AccessToken == "" {
-		return "", fmt.Errorf("MAS refused the sign-in (HTTP %d): %s %s", resp.StatusCode, tok.Error, tok.Description)
+		return "", "", fmt.Errorf("MAS refused the sign-in (HTTP %d): %s %s", resp.StatusCode, tok.Error, tok.Description)
 	}
 	req, _ = http.NewRequestWithContext(r.Context(), http.MethodGet, masEndpoint()+"oauth2/userinfo", nil)
 	req.Header.Set("Authorization", "Bearer "+tok.AccessToken)
 	resp, err = masClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("Honeycomb couldn't reach MAS: %v", err)
+		return "", "", fmt.Errorf("Honeycomb couldn't reach MAS: %v", err)
 	}
 	defer resp.Body.Close()
 	var info struct {
 		Username string `json:"username"`
+		Subject  string `json:"sub"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&info); err != nil || resp.StatusCode != http.StatusOK || info.Username == "" {
-		return "", fmt.Errorf("MAS didn't say who signed in (HTTP %d)", resp.StatusCode)
+		return "", "", fmt.Errorf("MAS didn't say who signed in (HTTP %d)", resp.StatusCode)
 	}
-	return "@" + info.Username + ":" + st.ServerName, nil
+	return "@" + info.Username + ":" + st.ServerName, info.Subject, nil
 }

@@ -132,8 +132,11 @@ uapi "$B/api/users" | grep -q "sign in first" || fail "portal user reached the a
 ME=$(uapi "$B/api/me"); echo "$ME" | head -c 300; echo
 echo "$ME" | grep -q '"userId":"@bob:honeycomb.test"' || fail "portal page missing"
 echo "$ME" | grep -q 'Honeycomb sign-in check' && fail "the password check left a device behind"
+cp "$UJAR" "$UJAR.copy"
 uapi -X POST "$B/api/logout" -d '{}' >/dev/null
 uapi "$B/api/me" | grep -q "sign in first" || fail "portal sign-out didn't work"
+curl -sS -b "$UJAR.copy" "$B/api/me" | grep -q "sign in first" || fail "a copied cookie still works after signing out"
+uapi -X POST "$B/api/me/login" -d '{"username":"bob","password":"bob-password-2"}' | grep -q '"user"' || fail "bob can't sign in again"
 
 USERS=$(api "$B/api/users"); echo "$USERS" | head -c 400; echo
 echo "$USERS" | grep -q '"@bob:honeycomb.test"' || fail "bob not listed"
@@ -144,6 +147,7 @@ api "$B/api/invites" | grep -q "$code" || fail "invite not listed"
 api -X POST "$B/api/invites/$code/delete" -d '{}' | grep -q '"ok":true' || fail "invite not removed"
 result=$(api -X POST "$B/api/users/%40bob%3Ahoneycomb.test/change" -d '{"action":"deactivate"}' | job_wait)
 [ "$(echo "$result" | tail -1)" = succeeded ] || fail "deactivating failed"
+uapi "$B/api/me" | grep -q "sign in first" || fail "a deactivated user is still signed in to the portal"
 ulogin "http://127.0.0.1:$SYNAPSE_PORT" bob bob-password-2 | grep -q access_token && fail "deactivated user can sign in"
 api "$B/api/usage" | python3 -c '
 import json,sys
@@ -203,6 +207,8 @@ if [ "${SKIP_BRIDGES:-0}" != 1 ]; then
   ok() { [ "$(echo "$1" | tail -1)" = succeeded ]; }
 
   step "Setting the admin Matrix ID (Synapse restarts)"
+  api -X PUT "$B/api/settings" -d '{"adminUser":"@admin:honeycomb.test"}' | grep -q "no account called" || fail "a Matrix ID nobody has became the admin"
+  api -X POST "$B/api/users" -d '{"username":"admin","password":"admin-password-1"}' | job_wait | tail -1 | grep -q succeeded || fail "creating admin failed"
   result=$(api -X PUT "$B/api/settings" -d '{"adminUser":"@admin:honeycomb.test"}' | job_wait)
   echo "$result"; ok "$result" || fail "settings apply failed"
 

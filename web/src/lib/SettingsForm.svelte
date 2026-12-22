@@ -1,10 +1,20 @@
 <script lang="ts">
-  import { settingKeys, type Settings } from './api';
+  import { onMount } from 'svelte';
+  import { get, settingKeys, type Settings, type State } from './api';
   let {
     settings = $bindable(),
     overridden = [],
     initial = false,
   }: { settings: Settings; overridden?: string[]; initial?: boolean } = $props();
+
+  let peer = $state('');
+  let client = $state('');
+  onMount(async () => {
+    if (initial) return;
+    const s = await get<State>('/api/state').catch(() => null);
+    peer = s?.peer ?? '';
+    client = s?.client ?? '';
+  });
 
   // A form field is overridden when its YAML key (or a child of it) was
   // changed in Advanced; the override wins over the form.
@@ -118,6 +128,16 @@
       <input type="text" bind:value={settings.proxy.upstream} placeholder="192.168.1.10:8008" />
       <small>Used in the generated proxy config. Leave empty to fill in the address yourself.</small>
     </label>
+    {#if !initial}
+      <label>
+        <span>Your proxy's address (optional)</span>
+        <input type="text" bind:value={settings.proxy.trusted} placeholder="172.18.0.5" />
+        <small>
+          When set, failed sign-ins are counted per visitor rather than for everyone behind the proxy together. Only enter
+          your own proxy's address. {#if peer}Your visit now came to Honeycomb from <code>{peer}</code>{client && client !== peer ? `, for ${client}` : ''}.{/if}
+        </small>
+      </label>
+    {/if}
     <label>
       <span>File owner user ID</span>
       <input type="number" min="0" bind:value={settings.host.uid} />

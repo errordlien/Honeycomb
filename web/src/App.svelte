@@ -56,6 +56,15 @@
     await refresh();
   }
 
+  async function logoutEverywhere() {
+    if (!confirm('Sign out of Honeycomb on every browser, this one included?')) return;
+    await post('/api/logout-everywhere');
+    await refresh();
+  }
+
+  // Passwords typed on a plain http page can be read on the network.
+  const insecure = location.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+
   onMount(() => {
     refresh();
     const onHash = () => (route = location.hash.slice(1) || 'dashboard');
@@ -80,11 +89,18 @@
       </nav>
     {/if}
     {#if info?.authenticated || info?.user}
+      <button onclick={logoutEverywhere} title="End every sign-in to Honeycomb, on every browser">Sign out everywhere</button>
       <button onclick={logout}>Sign out</button>
     {/if}
   </header>
 
   <main>
+    {#if insecure}
+      <div class="notice">
+        This page isn't encrypted, so others on your network could read passwords you type here. Open Honeycomb through
+        your reverse proxy with https, or only use this address on a network you trust.
+      </div>
+    {/if}
     {#if loadError}
       <div class="notice bad">Can't reach Honeycomb: {loadError}</div>
     {:else if !info}
@@ -92,7 +108,7 @@
     {:else if !info.hasAdmin || (info.authenticated && !info.setupComplete)}
       <Setup {info} onchange={refresh} />
     {:else if !info.authenticated && info.user}
-      <Portal />
+      <Portal linkAdmin={info.linkAdmin} onlinked={refresh} />
     {:else if !info.authenticated}
       <Login onchange={refresh} masLogin={info.masLogin} portalMas={info.portalMas} installed={info.setupComplete} />
     {:else if page === 'me'}

@@ -35,7 +35,13 @@ func (s *Server) changeUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.startJob(w, "Change "+id, func(ctx context.Context, log func(string, ...any)) error {
-		if err := s.Stack.ChangeUser(ctx, id, req, log); err != nil || req.Action != "deactivate" {
+		err := s.Stack.ChangeUser(ctx, id, req, log)
+		// A new password or a closed account ends their sessions here too,
+		// even when a later step failed.
+		if req.Action == "password" || req.Action == "deactivate" {
+			s.Auth.EndUser(id)
+		}
+		if err != nil || req.Action != "deactivate" {
 			return err
 		}
 		// They can't sign in to delete their AI keys any more.

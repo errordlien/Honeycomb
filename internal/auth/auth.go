@@ -14,9 +14,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,11 +23,8 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-const (
-	cookieName  = "honeycomb_session"
-	sessionTTL  = 7 * 24 * time.Hour
-	MinPassword = 10
-)
+// MinPassword is the shortest admin password, in characters.
+const MinPassword = 10
 
 type Auth struct {
 	store     *settings.Store
@@ -37,10 +32,16 @@ type Auth struct {
 
 	mu       sync.Mutex
 	failures map[string][]time.Time
+
+	sessionsPath string
+	sessMu       sync.Mutex
+	sessions     map[string]session // by the token's hash
 }
 
 func New(store *settings.Store, dataDir string) *Auth {
-	return &Auth{store: store, tokenPath: dataDir + "/setup-token", failures: map[string][]time.Time{}}
+	a := &Auth{store: store, tokenPath: dataDir + "/setup-token", failures: map[string][]time.Time{}, sessionsPath: dataDir + "/sessions.json"}
+	a.loadSessions()
+	return a
 }
 
 // SetupToken returns the one-time token, creating it on first use. It is
@@ -93,38 +94,64 @@ func (a *Auth) SetPassword(pw string) error {
 // ErrTooMany is returned while an address is locked out.
 var ErrTooMany = errors.New("too many failed attempts; wait 15 minutes")
 
-// Throttled reports whether key (an address) is locked out after 10
-// failures in 15 minutes.
-func (a *Auth) Throttled(key string) bool {
+const (
+	maxFailures   = 10
+	failureWindow = 15 * time.Minute
+)
+
+// Attempt counts one try at signing in against key: what is being tried and
+// the address it comes from, such as "admin 192.168.1.5". Each sign-in has
+// its own count, so guessing at one never locks another. It returns false
+// once there were 10 failures in 15 minutes. Counting before the password
+// is checked stops a burst of tries from slipping through together; Succeed
+// takes a good one back.
+func (a *Auth) Attempt(key string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	recent := a.failures[key][:0]
+	now := time.Now()
+	if len(a.failures) > 10000 {
+		for k, ts := range a.failures {
+			if now.Sub(ts[len(ts)-1]) >= failureWindow {
+				delete(a.failures, k)
+			}
+		}
+	}
+	var recent []time.Time
 	for _, t := range a.failures[key] {
-		if time.Since(t) < 15*time.Minute {
+		if now.Sub(t) < failureWindow {
 			recent = append(recent, t)
 		}
 	}
-	a.failures[key] = recent
-	return len(recent) >= 10
+	if len(recent) >= maxFailures {
+		a.failures[key] = recent
+		return false
+	}
+	a.failures[key] = append(recent, now)
+	return true
 }
 
-// Fail records a failed attempt for key.
-func (a *Auth) Fail(key string) {
+// Succeed takes back the attempt that turned out fine.
+func (a *Auth) Succeed(key string) {
 	a.mu.Lock()
-	a.failures[key] = append(a.failures[key], time.Now())
-	a.mu.Unlock()
+	defer a.mu.Unlock()
+	if ts := a.failures[key]; len(ts) > 1 {
+		a.failures[key] = ts[:len(ts)-1]
+	} else {
+		delete(a.failures, key)
+	}
 }
 
 // CheckPassword verifies the admin password, rate limited per address.
 func (a *Auth) CheckPassword(remote, pw string) error {
-	if a.Throttled(remote) {
+	key := "admin " + remote
+	if !a.Attempt(key) {
 		return ErrTooMany
 	}
 	hash := a.store.Get().Admin.PasswordHash
 	if hash == "" || bcrypt.CompareHashAndPassword([]byte(hash), []byte(pw)) != nil {
-		a.Fail(remote)
 		return errors.New("wrong password")
 	}
+	a.Succeed(key)
 	return nil
 }
 
@@ -135,109 +162,7 @@ func (a *Auth) sign(msg string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-// IssueSession sets the session cookie. Changing the password invalidates
-// every session, because the hash is part of the signing key.
-func (a *Auth) IssueSession(w http.ResponseWriter, r *http.Request) {
-	exp := strconv.FormatInt(time.Now().Add(sessionTTL).Unix(), 10)
-	http.SetCookie(w, &http.Cookie{
-		Name:     cookieName,
-		Value:    exp + "." + a.sign(exp),
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
-		SameSite: http.SameSiteStrictMode,
-		MaxAge:   int(sessionTTL.Seconds()),
-	})
-}
-
-func (a *Auth) ClearSession(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
-}
-
-// Authenticated reports whether the request carries a valid session.
-func (a *Auth) Authenticated(r *http.Request) bool {
-	if !a.HasAdmin() {
-		return false
-	}
-	c, err := r.Cookie(cookieName)
-	if err != nil {
-		return false
-	}
-	exp, sig, ok := strings.Cut(c.Value, ".")
-	if !ok || !hmac.Equal([]byte(sig), []byte(a.sign(exp))) {
-		return false
-	}
-	n, err := strconv.ParseInt(exp, 10, 64)
-	return err == nil && time.Now().Unix() < n
-}
-
-// Sign returns an HMAC of msg under the session key, for short-lived
+// Sign returns an HMAC of msg under the session key and the admin password's
+// hash, so a new password ends everything signed before it. It's for short-lived
 // values like the OAuth state cookie.
 func (a *Auth) Sign(msg string) string { return a.sign(msg) }
-
-// userCookie is the session of someone who signed in to their own portal
-// with their Matrix account. It grants nothing on the admin side.
-const userCookie = "honeycomb_user"
-
-// IssueUserSession signs userID into the user portal.
-func (a *Auth) IssueUserSession(w http.ResponseWriter, r *http.Request, userID string) {
-	exp := strconv.FormatInt(time.Now().Add(sessionTTL).Unix(), 10)
-	id := base64.RawURLEncoding.EncodeToString([]byte(userID))
-	http.SetCookie(w, &http.Cookie{
-		Name:     userCookie,
-		Value:    exp + "." + id + "." + a.sign("user|"+exp+"|"+id),
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
-		SameSite: http.SameSiteStrictMode,
-		MaxAge:   int(sessionTTL.Seconds()),
-	})
-}
-
-// ClearUserSession signs the portal user out.
-func (a *Auth) ClearUserSession(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{Name: userCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
-}
-
-// User returns the Matrix ID signed in to the portal, or "".
-func (a *Auth) User(r *http.Request) string {
-	if !a.HasAdmin() {
-		return ""
-	}
-	c, err := r.Cookie(userCookie)
-	if err != nil {
-		return ""
-	}
-	parts := strings.Split(c.Value, ".")
-	if len(parts) != 3 || !hmac.Equal([]byte(parts[2]), []byte(a.sign("user|"+parts[0]+"|"+parts[1]))) {
-		return ""
-	}
-	n, err := strconv.ParseInt(parts[0], 10, 64)
-	if err != nil || time.Now().Unix() >= n {
-		return ""
-	}
-	id, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return ""
-	}
-	return string(id)
-}
-
-// FreshSignIn reports whether the session behind r started within d. Things
-// that give lasting access ask for this, so an old copied cookie can't.
-func (a *Auth) FreshSignIn(r *http.Request, d time.Duration) bool {
-	name := cookieName
-	if a.User(r) != "" {
-		name = userCookie
-	} else if !a.Authenticated(r) {
-		return false
-	}
-	c, err := r.Cookie(name)
-	if err != nil {
-		return false
-	}
-	// Both cookies start with their expiry, covered by the signature.
-	exp, _, _ := strings.Cut(c.Value, ".")
-	n, err := strconv.ParseInt(exp, 10, 64)
-	return err == nil && time.Until(time.Unix(n, 0)) > sessionTTL-d
-}
