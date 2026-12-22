@@ -136,6 +136,10 @@ func compareTags(a, b string) int {
 
 func versionParts(t string) ([]int, bool) {
 	t = strings.TrimPrefix(t, "v")
+	// v0.0.1+abc1234 is a build of 0.0.1.
+	if i := strings.IndexByte(t, '+'); i >= 0 {
+		t = t[:i]
+	}
 	if t == "" {
 		return nil, false
 	}
