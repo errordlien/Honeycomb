@@ -23,11 +23,19 @@ import (
 
 func testSign(msg string) string { return hash("test secret " + msg) }
 
-type fakeBackend struct{ ended int }
+type fakeBackend struct {
+	ended int
+	err   error
+}
 
 func (*fakeBackend) AISession(context.Context, string, string) (string, error) { return "syt_x", nil }
-func (f *fakeBackend) EndAISession(context.Context, string) error              { f.ended++; return nil }
-func (*fakeBackend) SynapseURL() string                                        { return "http://127.0.0.1:1" }
+func (f *fakeBackend) EndAISession(context.Context, string) error {
+	if f.err == nil {
+		f.ended++
+	}
+	return f.err
+}
+func (*fakeBackend) SynapseURL() string { return "http://127.0.0.1:1" }
 
 func testService(t *testing.T) *Service {
 	t.Helper()
@@ -417,22 +425,69 @@ func TestOldKeysGo(t *testing.T) {
 	}
 }
 
-// A device whose setup was cut off is signed out at the next start.
-func TestSweep(t *testing.T) {
+// Nothing is left on a person's account: what couldn't be signed out, or was
+// cut off halfway, is signed out later.
+func TestSignOutLater(t *testing.T) {
 	svc := testService(t)
+	b := svc.backend.(*fakeBackend)
 	const user = "@a:example.com"
 	svc.CreateKey(t.Context(), user, "k", true)
-	sess, _ := svc.readSession(user)
-	os.WriteFile(svc.tryPath(user, "CUTOFF"), []byte("syt_y"), 0o600)
-	os.WriteFile(svc.tryPath(user, sess.DeviceID), []byte(sess.Token), 0o600)
+	cur, _ := svc.readSession(user)
+	svc.noteSignOut(cur) // finished, but the note stayed
+	svc.noteSignOut(session{User: user, DeviceID: "CUTOFF", Token: "syt_y"})
 	svc.trying["BUSY"] = true
-	os.WriteFile(svc.tryPath(user, "BUSY"), []byte("syt_z"), 0o600)
-	svc.Refresh(t.Context())
-	if n := svc.backend.(*fakeBackend).ended; n != 1 {
-		t.Errorf("signed out %d devices", n)
+	svc.noteSignOut(session{User: user, DeviceID: "BUSY", Token: "syt_z"})
+	left := func() (names []string) {
+		files, _ := filepath.Glob(svc.signOutPath("*"))
+		for _, f := range files {
+			names = append(names, filepath.Base(f))
+		}
+		return names
 	}
-	left, _ := filepath.Glob(svc.tryPath(user, "*"))
-	if len(left) != 1 || filepath.Base(left[0]) != "new-BUSY" {
-		t.Errorf("left %v", left)
+	svc.Refresh(t.Context())
+	if l := left(); b.ended != 1 || len(l) != 1 || l[0] != "BUSY.json" {
+		t.Errorf("signed out %d, left %v", b.ended, l)
+	}
+
+	b.err = errors.New("not up yet")
+	if err := svc.DeleteKey(t.Context(), user, svc.store.keysOf(user)[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	svc.Refresh(t.Context())
+	if len(left()) != 2 {
+		t.Errorf("forgot the device: %v", left())
+	}
+	b.err = nil
+	svc.Refresh(t.Context())
+	if l := left(); b.ended != 2 || len(l) != 1 {
+		t.Errorf("signed out %d, left %v", b.ended, l)
+	}
+}
+
+// Chats aren't locked under a request that's still at work.
+func TestCloseWaits(t *testing.T) {
+	svc := testService(t)
+	a := &account{}
+	svc.accounts["@a:example.com"] = a
+	a.using.Add(1)
+	closed := make(chan struct{})
+	go func() { svc.closeAccount("@a:example.com"); close(closed) }()
+	select {
+	case <-closed:
+		t.Fatal("closed while in use")
+	case <-time.After(50 * time.Millisecond):
+	}
+	a.using.Done()
+	<-closed
+
+	svc.accounts["@a:example.com"] = &account{used: time.Now()}
+	svc.Refresh(t.Context())
+	if svc.accounts["@a:example.com"] == nil {
+		t.Error("closed right after use")
+	}
+	svc.accounts["@a:example.com"].used = time.Now().Add(-idleAfter - time.Second)
+	svc.Refresh(t.Context())
+	if svc.accounts["@a:example.com"] != nil {
+		t.Error("still open")
 	}
 }

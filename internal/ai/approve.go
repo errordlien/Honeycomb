@@ -210,6 +210,9 @@ func (s *Service) ask(ctx context.Context, p *approval, old id.DeviceID) error {
 	if err := a.mach.ShareKeys(ctx, -1); err != nil {
 		return fmt.Errorf("publishing the device's keys: %w", err)
 	}
+	if err := a.shareFallback(ctx); err != nil {
+		return fmt.Errorf("publishing the device's keys: %w", err)
+	}
 	devices, err := a.mach.FetchKeys(ctx, []id.UserID{a.cli.UserID}, true)
 	if err != nil {
 		return err
@@ -258,9 +261,13 @@ func (s *Service) ConfirmApproval(ctx context.Context, user string, same bool) e
 		return errors.New("there's nothing to compare yet")
 	}
 	if !same {
-		// Nothing opens even if telling the other device fails.
+		// Tell the other device first, because finishing signs this one out.
+		// The card shows what happened, even if telling it fails.
+		if err := p.helper.CancelVerification(ctx, txn, event.VerificationCancelCodeSASMismatch, "The emoji didn't match"); err != nil {
+			log.Printf("AI access for %s: cancelling the approval: %v", user, err)
+		}
 		p.finish(errMismatch)
-		return friendly(p.helper.CancelVerification(ctx, txn, event.VerificationCancelCodeSASMismatch, "The emoji didn't match"))
+		return nil
 	}
 	if err := p.helper.ConfirmSAS(ctx, txn); err != nil {
 		p.finish(err)
@@ -300,12 +307,17 @@ func (s *Service) await(p *approval) {
 		p.set(Approval{State: "finishing"})
 		err = s.approved(p)
 	}
+	end := Approval{State: "done"}
 	if err != nil {
 		s.discard(p.a)
-		p.set(Approval{State: "failed", Problem: friendly(err).Error()})
-		return
+		end = Approval{State: "failed", Problem: friendly(err).Error()}
 	}
-	p.set(Approval{State: "done"})
+	// Keep only the outcome. The rest of p can open the chats.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if user := p.a.sess.User; s.pending[user] == p {
+		s.pending[user] = &approval{now: end, cancel: func() {}}
+	}
 }
 
 // approved finishes the setup once the emoji matched on both sides.
@@ -326,7 +338,7 @@ func (s *Service) approved(p *approval) error {
 		}
 		time.Sleep(time.Second)
 	}
-	backupKey, err := p.a.askBackupKey(ctx)
+	backupKey, hasBackup, err := p.a.askBackupKey(ctx)
 	if err != nil {
 		return err
 	}
@@ -338,18 +350,22 @@ func (s *Service) approved(p *approval) error {
 	if err := s.requireOn(); err != nil {
 		return err
 	}
+	if old, err := s.readSession(p.a.sess.User); err == nil && len(old.Locked) > 0 && hasBackup && backupKey == nil {
+		// Replacing what works would lose the older messages.
+		return errors.New("your other device didn't hand over the key to your older messages, so nothing was changed. Try another device, or use your recovery key")
+	}
 	return s.adopt(ctx, p.a, backupKey)
 }
 
 // askBackupKey asks the person's verified devices for the key to the online
-// key backup. It returns nil when there's no backup or no device has it: new
+// key backup, if there is one. The key is nil when no device has it: new
 // messages can be read without it.
-func (a *account) askBackupKey(ctx context.Context) ([]byte, error) {
+func (a *account) askBackupKey(ctx context.Context) (key []byte, hasBackup bool, err error) {
 	v, err := a.cli.GetKeyBackupLatestVersion(ctx)
 	if errors.Is(err, mautrix.MNotFound) {
-		return nil, nil
+		return nil, false, nil
 	} else if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var found []byte
 	// Apps ignore the request until they've noticed that this device is
@@ -368,10 +384,10 @@ func (a *account) askBackupKey(ctx context.Context) ([]byte, error) {
 			return true, nil
 		}, 8*time.Second)
 		if err == nil {
-			return found, nil
+			return found, true, nil
 		} else if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
-			return nil, err
+			return nil, true, err
 		}
 	}
-	return nil, nil
+	return nil, true, nil
 }
