@@ -383,3 +383,62 @@ func (c *Client) ConnectNetwork(ctx context.Context, network, container string) 
 	}
 	return err
 }
+
+// Stats is one snapshot of a container's resource use.
+type Stats struct {
+	// CPUPercent is of one core, like `docker stats` (200 = two cores busy).
+	CPUPercent float64 `json:"cpuPercent"`
+	MemBytes   uint64  `json:"memBytes"`
+	MemLimit   uint64  `json:"memLimit"`
+}
+
+// Stats reads a single resource snapshot without streaming.
+func (c *Client) Stats(ctx context.Context, id string) (Stats, error) {
+	var raw struct {
+		CPU struct {
+			Usage struct {
+				Total uint64 `json:"total_usage"`
+			} `json:"cpu_usage"`
+			System uint64 `json:"system_cpu_usage"`
+			Online int    `json:"online_cpus"`
+		} `json:"cpu_stats"`
+		PreCPU struct {
+			Usage struct {
+				Total uint64 `json:"total_usage"`
+			} `json:"cpu_usage"`
+			System uint64 `json:"system_cpu_usage"`
+		} `json:"precpu_stats"`
+		Mem struct {
+			Usage uint64            `json:"usage"`
+			Limit uint64            `json:"limit"`
+			Stats map[string]uint64 `json:"stats"`
+		} `json:"memory_stats"`
+	}
+	if err := c.json(ctx, http.MethodGet, "/containers/"+id+"/stats", url.Values{"stream": {"false"}}, nil, &raw); err != nil {
+		return Stats{}, err
+	}
+	return computeStats(raw.CPU.Usage.Total, raw.PreCPU.Usage.Total, raw.CPU.System, raw.PreCPU.System, raw.CPU.Online,
+		raw.Mem.Usage, raw.Mem.Limit, raw.Mem.Stats), nil
+}
+
+// computeStats follows the docker CLI: CPU is the container's share of the
+// system's time since the previous sample, times the number of CPUs; memory
+// leaves out the page cache.
+func computeStats(cpu, preCPU, sys, preSys uint64, online int, mem, limit uint64, memStats map[string]uint64) Stats {
+	var st Stats
+	if online == 0 {
+		online = 1
+	}
+	if sys > preSys && cpu >= preCPU {
+		st.CPUPercent = float64(cpu-preCPU) / float64(sys-preSys) * float64(online) * 100
+	}
+	cache := memStats["inactive_file"]
+	if v, ok := memStats["total_inactive_file"]; ok && cache == 0 {
+		cache = v
+	}
+	if mem > cache {
+		mem -= cache
+	}
+	st.MemBytes, st.MemLimit = mem, limit
+	return st
+}

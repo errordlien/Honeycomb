@@ -86,6 +86,14 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/calls/disable", s.authed(s.enableCalls(false)))
 	mux.Handle("POST /api/calls/test", s.authed(s.testCalls))
 
+	mux.Handle("GET /api/users", s.authed(s.listUsers))
+	mux.Handle("POST /api/users", s.authed(s.createUser))
+	mux.Handle("POST /api/users/{id}/change", s.authed(s.changeUser))
+	mux.Handle("GET /api/invites", s.authed(s.listInvites))
+	mux.Handle("POST /api/invites", s.authed(s.createInvite))
+	mux.Handle("POST /api/invites/{token}/delete", s.authed(s.deleteInvite))
+	mux.Handle("GET /api/usage", s.authed(s.usage))
+
 	mux.Handle("GET /api/proxy/{kind}", s.authed(s.proxy))
 	mux.Handle("POST /api/checks", s.authed(s.checks))
 

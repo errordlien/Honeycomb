@@ -376,7 +376,17 @@ type Secrets struct {
 	FormSecret         string `yaml:"form_secret"`
 	RegistrationSecret string `yaml:"registration_shared_secret"`
 	SessionKey         string `yaml:"session_key"`
+	// ServicePassword and ServiceToken belong to Honeycomb's own Synapse
+	// admin account (ServiceLocalpart), which the Users and Usage pages
+	// use for Synapse's admin API. The token is replaced when it stops working.
+	ServicePassword string `yaml:"service_password,omitempty"`
+	ServiceToken    string `yaml:"service_token,omitempty"`
 }
+
+// ServiceLocalpart is Honeycomb's own admin account on Synapse. It's hidden
+// from the Users page.
+const ServiceLocalpart = "honeycomb-service"
+
 
 // Defaults returns settings for a brand-new instance, with fresh secrets.
 func Defaults() *Settings {
