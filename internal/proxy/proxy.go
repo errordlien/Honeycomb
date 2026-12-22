@@ -29,7 +29,12 @@ func WellKnownServer(s settings.Settings) string {
 
 // WellKnownClient is the body of /.well-known/matrix/client.
 func WellKnownClient(s settings.Settings) string {
-	body := map[string]any{"m.homeserver": map[string]string{"base_url": strings.TrimSuffix(s.PublicBaseURL, "/")}}
+	base := strings.TrimSuffix(s.PublicBaseURL, "/")
+	body := map[string]any{
+		"m.homeserver": map[string]string{"base_url": base},
+		// Apps (Nectar) find Honeycomb's client API here.
+		"net.hive.honeycomb": map[string]string{"api": base + ClientPath + "client/v1"},
+	}
 	if CallsEnabled(s) {
 		// Older MatrixRTC clients find the call token service here; newer
 		// ones ask Synapse's /rtc/transports, which Honeycomb also sets.
@@ -92,6 +97,10 @@ func HoneycombUpstream(s settings.Settings) string {
 	}
 	return host + ":8080"
 }
+
+// ClientPath is the part of the Matrix address the proxy sends to
+// Honeycomb itself: its client API for apps, never the admin pages.
+const ClientPath = "/_honeycomb/"
 
 // MASCompatPattern matches the old-style login routes MAS takes over from
 // Synapse once sign-in moves to MAS.
@@ -210,7 +219,9 @@ func caddy(s settings.Settings) Config {
 	}
 	fmt.Fprintf(&b, `	reverse_proxy /_matrix/* %[2]s
 	reverse_proxy /_synapse/client/* %[2]s
-`, s.PublicHost(), up)
+	# Honeycomb's API for apps (bridge logins from Nectar)
+	reverse_proxy %[3]s* %[4]s
+`, s.PublicHost(), up, ClientPath, HoneycombUpstream(s))
 	if !s.Delegated() {
 		fmt.Fprintf(&b, `	header /.well-known/matrix/* Content-Type application/json
 	header /.well-known/matrix/* Access-Control-Allow-Origin *
@@ -355,8 +366,19 @@ server {
         proxy_http_version 1.1;
         client_max_body_size %[3]s;
     }
+
+    # Honeycomb's API for apps (bridge logins from Nectar). Logins wait
+    # for a QR scan for up to a few minutes.
+    location %[6]s {
+        proxy_pass http://%[7]s;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Host $host;
+        proxy_http_version 1.1;
+        proxy_read_timeout 10m;
+    }
 %[4]s}
-`, s.PublicHost(), up, maxBody, extra, masLocation+pushLocation)
+`, s.PublicHost(), up, maxBody, extra, masLocation+pushLocation, ClientPath, HoneycombUpstream(s))
 	return Config{
 		Kind:     "nginx",
 		Filename: "honeycomb.conf",
@@ -384,7 +406,14 @@ func traefik(s settings.Settings) Config {
       service: honeycomb-wellknown
       tls:
         certResolver: letsencrypt
-`, serverHost(s))
+    honeycomb-client:
+      rule: "Host(`+"`%s`"+`) && PathPrefix(`+"`%s`"+`)"
+      priority: 1000
+      entryPoints: [websecure]
+      service: honeycomb-wellknown
+      tls:
+        certResolver: letsencrypt
+`, serverHost(s), s.PublicHost(), ClientPath)
 	mas := MASHost(s)
 	if mas != "" {
 		fmt.Fprintf(&b, `    honeycomb-mas:

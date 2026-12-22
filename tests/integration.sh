@@ -179,6 +179,18 @@ assert b["prefix"]=="whatsapp_" and b["botUser"]=="@whatsappbot:honeycomb.test",
   curl -sS -b "$EJAR" -c "$EJAR" -H 'Content-Type: application/json' -X POST "$B/api/me/login" -d '{"username":"erin","password":"erin-password-1"}' | grep -q '"user"' || fail "erin can't sign in to the portal"
   curl -sS -b "$EJAR" "$B/api/me" | grep -q '"id":"whatsapp"' || fail "bridge missing from erin's page"
   curl -sS -b "$EJAR" "$B/api/me/bridges/whatsapp/provision/v3/whoami" | grep -q '"login_flows"' || fail "erin's whoami failed"
+
+  step "The client API for apps, with a Matrix access token"
+  curl -fsS "$B/_honeycomb/client/v1/info" | grep -q '"name":"honeycomb"' || fail "client info missing"
+  curl -fsS "$B/.well-known/matrix/client" | grep -q '"net.hive.honeycomb":{"api":"https://matrix.honeycomb.test/_honeycomb/client/v1"}' || fail "Honeycomb missing from the client well-known"
+  ETOKEN=$(ulogin "http://127.0.0.1:$SYNAPSE_PORT" erin erin-password-1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+  capi() { curl -sS -H "Authorization: Bearer $ETOKEN" -H 'Content-Type: application/json' "$@"; }
+  curl -sS "$B/_honeycomb/client/v1/bridges" | grep -q M_MISSING_TOKEN || fail "client API without a token"
+  curl -sS -H "Authorization: Bearer nope" "$B/_honeycomb/client/v1/bridges" | grep -q M_UNKNOWN_TOKEN || fail "client API took a bad token"
+  CB=$(capi "$B/_honeycomb/client/v1/bridges"); echo "$CB"
+  echo "$CB" | grep -q '"userId":"@erin:honeycomb.test"' && echo "$CB" | grep -q '"id":"whatsapp"' || fail "client bridge list wrong"
+  capi "$B/_honeycomb/client/v1/bridges/whatsapp/provision/v3/whoami" | grep -q '"login_flows"' || fail "client whoami failed"
+  capi "$B/_honeycomb/client/v1/bridges/whatsapp/provision/v3/debug" | grep -q "not a login route" || fail "client reached a non-login route"
   curl -sS -b "$EJAR" "$B/api/bridges/whatsapp/provision/v3/whoami" | grep -q "sign in first" || fail "portal user reached the admin login proxy"
   api "$B/api/bridges/whatsapp/provision/v1/bridge" | grep -q 'not a login route' || fail "proxy forwarded a non-login route"
 
