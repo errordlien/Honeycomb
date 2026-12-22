@@ -20,6 +20,7 @@ This is **milestone 7**: everything from M1 (the controller, a fresh install of 
 | Simple settings for the options that matter | |
 | Advanced view: edit the real YAML, validate, apply, roll back | |
 | Caddy, nginx and Traefik config, plus outside checks | |
+| Post-quantum key exchange on every public address (your proxy does it; the checks show whether it does) | |
 | Bridges: WhatsApp, Signal, Messenger, Instagram, LinkedIn, Google Messages, with logins in the browser | |
 | Sign-in through MAS: passwords and any OIDC provider (Authentik, Google, GitHub), accounts moved over from Synapse | |
 | Push for Nectar through Sygnal and Firebase, with a test button | |

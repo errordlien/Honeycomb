@@ -98,6 +98,7 @@ export interface ProxyConfig {
 export interface Check {
   name: string;
   ok: boolean;
+  warn?: boolean;
   detail: string;
   fix?: string;
 }

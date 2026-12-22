@@ -83,7 +83,7 @@
   {#if results}
     {#each results as r}
       <div class="check">
-        <span class={["pill", r.ok ? "good" : "bad"]}>{r.ok ? 'OK' : 'Problem'}</span>
+        <span class={["pill", r.ok ? "good" : r.warn ? "warn" : "bad"]}>{r.ok ? 'OK' : r.warn ? 'Improve' : 'Problem'}</span>
         <div>
           <strong>{r.name}</strong>
           <div class="muted">{r.detail}</div>

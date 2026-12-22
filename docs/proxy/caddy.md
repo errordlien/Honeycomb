@@ -21,3 +21,4 @@ matrix.tuparker.com {
 - `192.168.1.10:8008` is the machine running Honeycomb and the Synapse port from Settings. If Caddy runs in Docker on the same host, you can instead put it on the `honeycomb` network and use `honeycomb-synapse:8008`, then set the Synapse port to 0.
 - Reload with `caddy reload` (or restart the Caddy container), then run the checks in Honeycomb.
 - With **AI access** on, the config gets a block for its address (such as `ai.tuparker.com`) that sends only `/mcp`, `/oauth/` and two `.well-known` paths to Honeycomb on port 8080.
+- Caddy 2.10 and newer use post-quantum key exchange (`X25519MLKEM768`) by default. A `curves` line in a `tls` block replaces that default, so leave it out. The checks in Honeycomb show what each address uses.
