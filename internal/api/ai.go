@@ -38,7 +38,7 @@ func (s *Server) putAI(w http.ResponseWriter, r *http.Request) {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
-	if next.Host() != "" && strings.EqualFold(next.Host(), host) {
+	if next.Enabled && next.Host() != "" && strings.EqualFold(next.Host(), host) {
 		writeErr(w, http.StatusBadRequest, errors.New("you're using Honeycomb at that address now, and the AI address stops showing this page. Give AI access an address of its own"))
 		return
 	}
@@ -63,6 +63,12 @@ func (s *Server) putAI(w http.ResponseWriter, r *http.Request) {
 // Portal side: a person's own keys. The Matrix ID always comes from the
 // session, never from the request.
 
+// aiChange is a context for changes that must finish even if the person
+// closes the page halfway, such as verifying a device they've published.
+func aiChange(r *http.Request) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Minute)
+}
+
 func (s *Server) myAI(w http.ResponseWriter, r *http.Request, user string) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
@@ -78,7 +84,9 @@ func (s *Server) createMyKey(w http.ResponseWriter, r *http.Request, user string
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	key, err := s.AI.CreateKey(r.Context(), user, req.Name, req.CanSend)
+	ctx, cancel := aiChange(r)
+	defer cancel()
+	key, err := s.AI.CreateKey(ctx, user, req.Name, req.CanSend)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -87,11 +95,15 @@ func (s *Server) createMyKey(w http.ResponseWriter, r *http.Request, user string
 }
 
 func (s *Server) deleteMyKey(w http.ResponseWriter, r *http.Request, user string) {
-	s.myAIDone(w, s.AI.DeleteKey(r.Context(), user, r.PathValue("key")))
+	ctx, cancel := aiChange(r)
+	defer cancel()
+	s.myAIDone(w, s.AI.DeleteKey(ctx, user, r.PathValue("key")))
 }
 
 func (s *Server) reconnectMyAI(w http.ResponseWriter, r *http.Request, user string) {
-	s.myAIDone(w, s.AI.Reconnect(r.Context(), user))
+	ctx, cancel := aiChange(r)
+	defer cancel()
+	s.myAIDone(w, s.AI.Reconnect(ctx, user))
 }
 
 func (s *Server) encryptMyAI(w http.ResponseWriter, r *http.Request, user string) {
@@ -102,7 +114,9 @@ func (s *Server) encryptMyAI(w http.ResponseWriter, r *http.Request, user string
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	s.myAIDone(w, s.AI.EnableEncryption(r.Context(), user, strings.TrimSpace(req.RecoveryKey)))
+	ctx, cancel := aiChange(r)
+	defer cancel()
+	s.myAIDone(w, s.AI.EnableEncryption(ctx, user, strings.TrimSpace(req.RecoveryKey)))
 }
 
 func (s *Server) myAIDone(w http.ResponseWriter, err error) {

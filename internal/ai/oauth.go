@@ -262,6 +262,11 @@ func (o *oauthServer) authorize(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	origin := " " + back.Scheme + "://" + back.Host
+	if strings.Contains(back.Host, "[") {
+		// Browsers can't parse IPv6 hosts in a policy, and would block the
+		// way back to the app.
+		origin = " " + back.Scheme + ":"
+	}
 	if r.Method != http.MethodPost {
 		show(http.StatusOK, view, origin)
 		return

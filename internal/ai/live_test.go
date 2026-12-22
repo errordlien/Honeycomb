@@ -423,6 +423,46 @@ func TestLive(t *testing.T) {
 		bob.sees(t, secret, "after a restart")
 	})
 
+	t.Run("the latest message skips edits", func(t *testing.T) {
+		if e := call(t, cs, "list_chats", map[string]any{"query": "secret chat"}, &list); e != "" || len(list.Chats) != 1 || list.Chats[0].Last == nil {
+			t.Fatalf("%q %+v", e, list)
+		}
+		first := bob.say(t, plain, "see you at 6")
+		must[id.EventID](t)(bob.send(ctx, plain, &event.MessageEventContent{MsgType: event.MsgText, Body: "* see you at 7", NewContent: &event.MessageEventContent{MsgType: event.MsgText, Body: "see you at 7"},
+			RelatesTo: &event.RelatesTo{Type: event.RelReplace, EventID: first}}))
+		if e := call(t, cs, "list_chats", map[string]any{"query": "plain chat"}, &list); e != "" || list.Chats[0].Last == nil || list.Chats[0].Last.Text != "see you at 7" {
+			t.Fatalf("%q %+v", e, list.Chats[0].Last)
+		}
+	})
+
+	t.Run("after an encryption reset the new recovery key fixes it", func(t *testing.T) {
+		if s := svc.Status(ctx, alice.sess.User); s.Outdated {
+			t.Fatalf("outdated before the reset: %+v", s)
+		}
+		old := alice.recovery
+		var err error
+		if alice.recovery, _, err = alice.mach.GenerateAndUploadCrossSigningKeysWithPassword(ctx, "pw", ""); err != nil {
+			t.Fatal(err)
+		}
+		alice.keepBackup(t)
+		if s := svc.Status(ctx, alice.sess.User); !s.Outdated || !s.Encrypted {
+			t.Fatalf("the reset went unnoticed: %+v", s)
+		}
+		if err := svc.EnableEncryption(ctx, alice.sess.User, old); err == nil {
+			t.Fatal("the old recovery key was accepted")
+		}
+		var m readOut
+		if e := call(t, cs, "read_messages", map[string]any{"chat_id": secret, "limit": 1}, &m); e != "" || m.Messages[0].Kind == "unreadable" {
+			t.Fatalf("a failed try broke reading: %q %+v", e, m)
+		}
+		if err := svc.EnableEncryption(ctx, alice.sess.User, alice.recovery); err != nil {
+			t.Fatal(err)
+		}
+		if s := svc.Status(ctx, alice.sess.User); s.Outdated || !s.History {
+			t.Fatalf("still outdated: %+v", s)
+		}
+	})
+
 	t.Run("signing the device out stops it, and reconnecting starts afresh", func(t *testing.T) {
 		sess := must[session](t)(svc.readSession(alice.sess.User))
 		ai, _ := mautrix.NewClient(url, alice.cli.UserID, sess.Token)

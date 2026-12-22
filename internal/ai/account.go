@@ -3,10 +3,12 @@ package ai
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/crypto"
 	"maunium.net/go/mautrix/crypto/backup"
+	"maunium.net/go/mautrix/crypto/signatures"
 	"maunium.net/go/mautrix/crypto/ssss"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
@@ -69,9 +72,58 @@ func (a *account) check(ctx context.Context) error {
 		return err
 	}
 	if who.UserID != a.cli.UserID {
-		return errors.New("the session belongs to another account")
+		return errWrongAccount
 	}
 	return nil
+}
+
+var errWrongAccount = errors.New("the session belongs to another account")
+
+// signedOut reports whether err means the session is gone for good, and not
+// that the server is only out of reach for now.
+func signedOut(err error) bool {
+	return errors.Is(err, mautrix.MUnknownToken) || errors.Is(err, errWrongAccount)
+}
+
+// ownKeys asks the server for the person's signing keys and this device's
+// keys. It skips the local cache, which can predate an encryption reset.
+func (a *account) ownKeys(ctx context.Context) (master, selfSigning id.Ed25519, device *mautrix.DeviceKeys, err error) {
+	resp, err := a.cli.QueryKeys(ctx, &mautrix.ReqQueryKeys{DeviceKeys: mautrix.DeviceKeysRequest{a.cli.UserID: {}}})
+	if err != nil {
+		return "", "", nil, err
+	}
+	if k, ok := resp.MasterKeys[a.cli.UserID]; ok {
+		master = k.FirstKey()
+	}
+	if k, ok := resp.SelfSigningKeys[a.cli.UserID]; ok {
+		selfSigning = k.FirstKey()
+	}
+	if d, ok := resp.DeviceKeys[a.cli.UserID][a.cli.DeviceID]; ok {
+		device = &d
+	}
+	return master, selfSigning, device, nil
+}
+
+// current reports whether the person's encryption still matches what their
+// recovery key opened here: the device is verified, and the key backup (if
+// they keep one) is one this session can read.
+func (a *account) current(ctx context.Context) (verified, history bool, err error) {
+	_, selfSigning, device, err := a.ownKeys(ctx)
+	if err != nil {
+		return false, false, err
+	}
+	if device != nil && selfSigning != "" {
+		verified, _ = signatures.VerifySignatureJSON(device, a.cli.UserID, selfSigning.String(), selfSigning)
+	}
+	v, err := a.cli.GetKeyBackupLatestVersion(ctx)
+	if errors.Is(err, mautrix.MNotFound) {
+		return verified, false, nil
+	} else if err != nil {
+		return false, false, err
+	}
+	history = a.backup != nil && strings.TrimRight(v.AuthData.PublicKey.String(), "=") ==
+		base64.RawStdEncoding.EncodeToString(a.backup.PublicKey().Bytes())
+	return verified, history, nil
 }
 
 // loadCrypto opens the message key store without telling the server anything.
@@ -136,11 +188,11 @@ func (a *account) verify(ctx context.Context, db, recoveryKey string) (backupKey
 	}
 	// The private signing keys are only needed for the one signature below.
 	defer func() { a.mach.CrossSigningKeys = nil }()
-	current, err := a.mach.GetCrossSigningPublicKeys(ctx, a.cli.UserID)
+	master, selfSigning, _, err := a.ownKeys(ctx)
 	if err != nil {
 		return nil, false, err
 	}
-	if ours := a.mach.CrossSigningKeys.PublicKeys(); current == nil || current.MasterKey != ours.MasterKey || current.SelfSigningKey != ours.SelfSigningKey {
+	if ours := a.mach.CrossSigningKeys.PublicKeys(); master != ours.MasterKey || selfSigning != ours.SelfSigningKey {
 		return nil, false, errors.New("the recovery key is for an older encryption identity. Use the one from your latest reset")
 	}
 	backupKey, err = a.fetchBackupKey(ctx, key)
@@ -240,16 +292,24 @@ func (a *account) fetchFromBackup(ctx context.Context, room id.RoomID, sess id.S
 	if t, ok := a.missing[sess]; ok && time.Since(t) < 5*time.Minute {
 		return errNoBackup
 	}
-	// Remember the miss, so a page of messages with one lost key doesn't
-	// ask for it over and over. Success clears it.
-	if len(a.missing) > 5000 {
-		clear(a.missing)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	a.missing[sess] = time.Now()
+	// Remember real misses, so a page of messages with one lost key doesn't
+	// ask for it over and over. A failed request isn't one.
+	missed := func(err error) error {
+		if len(a.missing) > 5000 {
+			clear(a.missing)
+		}
+		a.missing[sess] = time.Now()
+		return err
+	}
 	for try := 0; ; try++ {
 		if a.backupVersion == "" {
 			v, err := a.cli.GetKeyBackupLatestVersion(ctx)
-			if err != nil {
+			if errors.Is(err, mautrix.MNotFound) {
+				return missed(err)
+			} else if err != nil {
 				return err
 			}
 			a.backupVersion = v.Version
@@ -257,20 +317,22 @@ func (a *account) fetchFromBackup(ctx context.Context, room id.RoomID, sess id.S
 		data, err := a.cli.GetKeyBackupForRoomAndSession(ctx, a.backupVersion, room, sess)
 		if err != nil {
 			// The backup may have been replaced since; look once more.
-			a.backupVersion = ""
-			if try == 0 && errors.Is(err, mautrix.MNotFound) {
+			if !errors.Is(err, mautrix.MNotFound) {
+				return err
+			}
+			if try == 0 {
+				a.backupVersion = ""
 				continue
 			}
-			return err
+			return missed(err)
 		}
 		key, err := data.SessionData.Decrypt(a.backup)
 		if err != nil {
-			return err
+			return missed(err)
 		}
 		if _, err := a.mach.ImportRoomKeyFromBackup(ctx, a.backupVersion, room, sess, key); err != nil {
 			return err
 		}
-		delete(a.missing, sess)
 		return nil
 	}
 }

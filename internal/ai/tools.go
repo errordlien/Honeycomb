@@ -133,11 +133,15 @@ func (s *Service) server(k Key, version string) *mcp.Server {
 		if strings.TrimSpace(in.Query) == "" {
 			return searchOut{}, errors.New("say what to search for")
 		}
-		hits, n, err := a.search(ctx, in.Query, in.ChatID, clamp(in.Limit, 20, 50))
+		hits, n, complete, err := a.search(ctx, in.Query, in.ChatID, clamp(in.Limit, 20, 50))
 		if hits == nil {
 			hits = []Hit{}
 		}
-		return searchOut{Results: hits, Searched: n, Note: "Only recent messages were searched, so no result doesn't mean it was never said."}, err
+		note := "Only recent messages were searched, so no result doesn't mean it was never said."
+		if !complete {
+			note = "The search was cut short: time ran out or some chats couldn't be read. Tell the user it's incomplete, and search one chat to look further."
+		}
+		return searchOut{Results: hits, Searched: n, Note: note}, err
 	}))
 
 	if !k.CanSend {

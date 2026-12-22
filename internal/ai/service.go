@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/errordlien/honeycomb/internal/settings"
 )
@@ -291,7 +292,13 @@ type Status struct {
 	// Encrypted means encrypted chats can be read.
 	Encrypted bool `json:"encrypted"`
 	// History means the key backup is open, so older messages can be read.
-	History bool   `json:"history"`
+	History bool `json:"history"`
+	// Outdated means the person reset their encryption or key backup since,
+	// so their recovery key is needed again.
+	Outdated bool `json:"outdated"`
+	// Ended means the session can't come back without Reconnect. Other
+	// problems pass on their own.
+	Ended   bool   `json:"ended"`
 	Problem string `json:"problem,omitempty"`
 }
 
@@ -317,14 +324,24 @@ func (s *Service) Status(ctx context.Context, user string) Status {
 		return out
 	}
 	a, err := s.account(ctx, user)
-	if err == nil {
-		err = a.check(ctx)
+	if err != nil {
+		out.Ended = true
+	} else if err = a.check(ctx); signedOut(err) {
+		out.Ended = true
 	}
 	if err != nil {
 		out.Problem = friendly(err).Error()
 		return out
 	}
 	out.Connected, out.Encrypted, out.History = true, a.sess.Encrypted, len(a.sess.BackupKey) > 0
+	if out.Encrypted {
+		if verified, history, err := a.current(ctx); err == nil {
+			// A backup this session can't open counts as outdated only if
+			// it had opened one before.
+			out.Outdated = !verified || (out.History && !history)
+			out.History = history
+		}
+	}
 	return out
 }
 
@@ -342,7 +359,7 @@ func (s *Service) CreateKey(ctx context.Context, user, name string, canSend bool
 		return "", err
 	}
 	name = strings.TrimSpace(name)
-	if name == "" || len(name) > 60 {
+	if name == "" || utf8.RuneCountInString(name) > 60 {
 		return "", errors.New("give the key a name of up to 60 characters, like the assistant you'll use it with")
 	}
 	defer s.lockUser(user)()
@@ -380,14 +397,34 @@ func (s *Service) Reconnect(ctx context.Context, user string) error {
 		return errors.New("make an API key first")
 	}
 	defer s.lockUser(user)()
+	// Replacing a session deletes its message keys, so only do it when the
+	// old one is really gone and not while the server is restarting.
+	if a, err := s.openAccount(ctx, user); err == nil {
+		if err := a.check(ctx); err == nil {
+			return nil
+		} else if !signedOut(err) {
+			return fmt.Errorf("the Matrix server isn't answering right now, so nothing was changed. Try again shortly: %w", err)
+		}
+	}
 	if err := s.endSession(ctx, user); err != nil {
 		return err
 	}
 	return s.newSession(ctx, user)
 }
 
+// Forget deletes all of a person's keys and their session, for when their
+// account is deactivated.
+func (s *Service) Forget(ctx context.Context, user string) error {
+	defer s.lockUser(user)()
+	if err := s.store.deleteUser(user); err != nil {
+		return err
+	}
+	return s.endSession(ctx, user)
+}
+
 // EnableEncryption uses the person's recovery key, once, to verify the AI
 // session's device and open their key backup. The recovery key isn't kept.
+// It can be given again after the person reset their encryption.
 func (s *Service) EnableEncryption(ctx context.Context, user, recoveryKey string) error {
 	if err := s.requireOn(); err != nil {
 		return err
@@ -402,13 +439,13 @@ func (s *Service) EnableEncryption(ctx context.Context, user, recoveryKey string
 	} else if err != nil {
 		return err
 	}
-	if sess.Encrypted {
-		return errors.New("encrypted chats are already on")
-	}
 	s.closeAccount(user)
 	db := filepath.Join(s.userDir(user), "crypto.db")
-	removeDB(db) // left by an attempt that failed early
-	sess.PickleKey = settings.RandomString(43)
+	again := sess.Encrypted
+	if !again {
+		removeDB(db) // left by an attempt that failed early
+		sess.PickleKey = settings.RandomString(43)
+	}
 	a, err := newAccount(sess, s.backend.SynapseURL())
 	if err != nil {
 		return err
@@ -418,6 +455,11 @@ func (s *Service) EnableEncryption(ctx context.Context, user, recoveryKey string
 	if err == nil {
 		sess.Encrypted, sess.BackupKey = true, backup
 		err = s.writeSession(sess)
+	}
+	if err != nil && again {
+		// What worked before still does.
+		_, _ = s.openAccount(ctx, user)
+		return friendly(err)
 	}
 	if err != nil {
 		removeDB(db)

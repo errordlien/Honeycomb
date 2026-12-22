@@ -91,8 +91,12 @@
       {#if ai.problem}
         <div class="notice bad">
           <p>{sentence(ai.problem)}</p>
-          <button onclick={() => run(() => post('/api/me/ai/reconnect'))} disabled={busy}>Reconnect</button>
-          <span class="small">Your API keys keep working. Encrypted chats need your recovery key again.</span>
+          {#if ai.ended}
+            <button onclick={() => run(() => post('/api/me/ai/reconnect'))} disabled={busy}>Reconnect</button>
+            <span class="small">Your API keys keep working. Encrypted chats need your recovery key again.</span>
+          {:else}
+            <button onclick={load} disabled={busy}>Check again</button>
+          {/if}
         </div>
       {/if}
 
@@ -148,9 +152,9 @@
         <section>
           <h3>
             Encrypted chats
-            <span class={['pill', ai.encrypted ? 'good' : 'warn']}>{ai.encrypted ? 'Open' : 'Closed'}</span>
+            <span class={['pill', ai.encrypted && !ai.outdated ? 'good' : 'warn']}>{ai.outdated ? 'Needs your recovery key' : ai.encrypted ? 'Open' : 'Closed'}</span>
           </h3>
-          {#if ai.encrypted}
+          {#if ai.encrypted && !ai.outdated}
             <p class="muted">
               Assistants can read your encrypted and bridged chats{ai.history
                 ? ', older messages too.'
@@ -158,6 +162,9 @@
               Deleting your last key closes them again.
             </p>
           {:else}
+            {#if ai.outdated}
+              <p>You've reset your encryption or key backup since you opened these chats. Enter your current recovery key to fix it.</p>
+            {/if}
             <p class="muted">
               Bridged chats like WhatsApp and Signal are encrypted, and so are most private chats. To let assistants read
               them, enter the recovery key you saved when you set up Nectar or Element. It's used once and not stored, but

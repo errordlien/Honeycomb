@@ -120,7 +120,7 @@ func TestAIValidate(t *testing.T) {
 	for u, ok := range map[string]bool{
 		"https://ai.example.com/": true, "https://AI.example.com": true,
 		"": false, "http://ai.example.com/": false, "https://ai.example.com:8443/": false, "https://ai.example.com/mcp": false,
-		"https://example.com/": false, "https://Matrix.example.com/": false, "https://auth.example.com/": false,
+		"https://ai.example.com./": false, "https://ai_x.example.com/": false, "https://[::1]/": false, "https://example.com/": false, "https://Matrix.example.com/": false, "https://auth.example.com/": false,
 	} {
 		s := base
 		s.AI = AI{Enabled: true, PublicURL: u}
@@ -135,7 +135,7 @@ func TestNeedsDoublePuppet(t *testing.T) {
 	if s.NeedsDoublePuppet() {
 		t.Error("nothing needs it")
 	}
-	s.AI.Enabled = true
+	s.AI.PublicURL = "https://ai.example.com/"
 	if !s.NeedsDoublePuppet() {
 		t.Error("AI access signs in through it before MAS")
 	}

@@ -470,5 +470,9 @@ export interface MyAI {
   encrypted: boolean;
   /** Older encrypted messages can be read from the key backup. */
   history: boolean;
+  /** The person reset their encryption, so the recovery key is needed again. */
+  outdated: boolean;
+  /** The session is gone and needs Reconnect; other problems pass. */
+  ended: boolean;
   problem?: string;
 }

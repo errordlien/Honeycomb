@@ -188,6 +188,13 @@ aitool "$KEY" read_messages "{\"chat_id\":\"$ROOM\"}" | grep -q "Laksa on Friday
 aitool "$KEY" send_message "{\"chat_id\":\"$ROOM\",\"text\":\"Friday works\"}" | grep -q '"isError":true' && fail "sending failed"
 mx "http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/v3/rooms/$ROOM/messages?dir=b&limit=5" | grep -q "Friday works" || fail "the assistant's message didn't arrive"
 
+step "AI access: off closes it at once, on brings the keys back"
+api -X PUT "$B/api/ai" -d '{"enabled":false,"publicUrl":"https://ai.honeycomb.test/"}' | job_wait | tail -1 | grep -q succeeded || fail "turning AI access off failed"
+aitool "$KEY" list_chats '{}' | grep -q "Dinner plans" && fail "AI access still answers while off"
+[ "$(aistatus "$B/api/state")" = 404 ] || fail "the AI address shows Honeycomb while AI access is off"
+api -X PUT "$B/api/ai" -d '{"enabled":true,"publicUrl":"https://ai.honeycomb.test/"}' | job_wait | tail -1 | grep -q succeeded || fail "turning AI access back on failed"
+aitool "$KEY" list_chats '{}' | grep -q "Dinner plans" || fail "dave's key didn't come back"
+
 # --- Bridges ------------------------------------------------------------------
 # Needs dock.mau.dev/mautrix/whatsapp (pulled by Honeycomb, or pre-pulled).
 if [ "${SKIP_BRIDGES:-0}" != 1 ]; then

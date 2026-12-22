@@ -70,9 +70,14 @@ func (s *Service) newPublicHandler() http.Handler {
 }
 
 // Handles reports whether a request came in on the AI address. Those must
-// never reach Honeycomb's own UI or API, whether AI access is on or not.
+// never reach Honeycomb's own UI or API, whether AI access is on or not. The
+// exception is an old address that something else took over since.
 func (s *Service) Handles(r *http.Request) bool {
-	want := s.settings.Get().AI.Host()
+	st := s.settings.Get()
+	want := st.AI.Host()
+	if !st.AI.Enabled && st.AIHostTaken() != "" {
+		return false
+	}
 	host := r.Host
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h

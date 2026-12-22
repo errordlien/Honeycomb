@@ -20,8 +20,8 @@ import (
 // AIDeviceName is how the session shows in a person's list of devices.
 const AIDeviceName = "Honeycomb AI access"
 
-// ApplyAI saves the AI access settings. Synapse only restarts when it needs
-// the appservice that signs AI sessions in (no bridges and no MAS yet).
+// ApplyAI saves the AI access settings. Synapse only restarts the first time,
+// for the appservice that signs AI sessions in (no bridges and no MAS yet).
 func (m *Manager) ApplyAI(ctx context.Context, next settings.AI, log func(string, ...any)) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -33,6 +33,13 @@ func (m *Manager) ApplyAI(ctx context.Context, next settings.AI, log func(string
 	s.AI = next
 	if err := s.Validate(); err != nil {
 		return err
+	}
+	if prev.AI.Enabled && !next.Enabled {
+		// Off takes effect at once, whatever happens to the rest.
+		prev.AI.Enabled = false
+		if _, err := m.settings.Update(func(cur *settings.Settings) error { cur.AI.Enabled = false; return nil }); err != nil {
+			return err
+		}
 	}
 	if s.NeedsDoublePuppet() != prev.NeedsDoublePuppet() {
 		cfg, _, err := m.Effective("synapse", s)

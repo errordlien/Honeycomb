@@ -132,6 +132,13 @@ func TestOAuthSignIn(t *testing.T) {
 	if _, err := svc.store.lookup(access); err == nil {
 		t.Fatal("the old access token still works")
 	}
+	// Two workers refreshing at once both keep a working pair.
+	twin := decode(t, do(svc, "POST", "/oauth/token", form, ref.Encode()))
+	for _, pair := range []map[string]any{next, twin} {
+		if _, err := svc.store.lookup(pair["access_token"].(string)); err != nil {
+			t.Fatal("a parallel refresh ended the other one's token")
+		}
+	}
 	svc.store.update(func(s *stateFile) error { s.Grants[0].PrevUntil = time.Now().Add(-time.Second); return nil })
 	if r := do(svc, "POST", "/oauth/token", form, ref.Encode()); r.StatusCode != 400 || decode(t, r)["error"] != "invalid_grant" {
 		t.Fatal("an old refresh token still works")
@@ -217,6 +224,54 @@ func TestAIHostIsolation(t *testing.T) {
 	}
 	if _, err := svc.CreateKey(t.Context(), "@a:example.com", "k", true); err == nil {
 		t.Error("made a key while AI access is off")
+	}
+}
+
+func TestAIAddressReused(t *testing.T) {
+	svc := testService(t)
+	svc.settings.Update(func(s *settings.Settings) error {
+		s.AI.Enabled, s.Auth.HoneycombURL = false, "https://ai.example.com/"
+		return nil
+	})
+	if svc.Handles(&http.Request{Host: "ai.example.com"}) {
+		t.Error("the old AI address still hides what took it over")
+	}
+}
+
+func TestForget(t *testing.T) {
+	svc := testService(t)
+	gone, _ := svc.CreateKey(t.Context(), "@a:example.com", strings.Repeat("键", 60), true)
+	stays, err := svc.CreateKey(t.Context(), "@b:example.com", "k", true)
+	if err != nil || gone == "" {
+		t.Fatal("couldn't make keys", err)
+	}
+	if err := svc.Forget(t.Context(), "@a:example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.store.lookup(gone); err == nil {
+		t.Error("the key outlived the account")
+	}
+	if _, err := svc.readSession("@a:example.com"); err == nil {
+		t.Error("the session outlived the account")
+	}
+	if _, err := svc.store.lookup(stays); err != nil {
+		t.Error("someone else's key went too")
+	}
+}
+
+// While Synapse is out of reach nothing may be deleted.
+func TestReconnectKeepsWorkingSession(t *testing.T) {
+	svc := testService(t)
+	svc.CreateKey(t.Context(), "@a:example.com", "k", true)
+	before, _ := svc.readSession("@a:example.com")
+	if err := svc.Reconnect(t.Context(), "@a:example.com"); err == nil {
+		t.Error("reconnected without a server")
+	}
+	if after, err := svc.readSession("@a:example.com"); err != nil || after.DeviceID != before.DeviceID {
+		t.Error("the session was thrown away", err)
+	}
+	if st := svc.Status(t.Context(), "@a:example.com"); st.Ended || st.Problem == "" {
+		t.Errorf("status %+v", st)
 	}
 }
 

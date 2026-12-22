@@ -221,6 +221,19 @@ func (st *store) deleteKey(user, id string) error {
 	})
 }
 
+// deleteUser removes all of a person's keys and the apps signed in with them.
+func (st *store) deleteUser(user string) error {
+	return st.update(func(s *stateFile) error {
+		gone := map[string]bool{}
+		s.Keys = slices.DeleteFunc(s.Keys, func(k Key) bool {
+			gone[k.ID] = k.User == user
+			return k.User == user
+		})
+		s.Grants = slices.DeleteFunc(s.Grants, func(g Grant) bool { return gone[g.KeyID] })
+		return nil
+	})
+}
+
 // touch notes that a key was used, at most once a minute so reading chats
 // doesn't keep writing the file.
 func (st *store) touch(id string) {
@@ -253,23 +266,31 @@ func (st *store) addGrant(keyID, app, clientID string) (tokens, error) {
 		}
 		s.Grants = append(s.Grants, Grant{KeyID: keyID, App: app, ClientHash: hash(clientID), Access: hash(t.access),
 			AccessUntil: now.Add(accessTTL), Refresh: hash(t.refresh), Created: now})
-		// Apps that reconnect leave their old grant behind; drop the oldest.
-		n := 0
-		for _, g := range s.Grants {
-			if g.KeyID == keyID {
-				n++
-			}
-		}
-		s.Grants = slices.DeleteFunc(s.Grants, func(g Grant) bool {
-			if g.KeyID == keyID && n > maxGrants {
-				n--
-				return true
-			}
-			return false
-		})
+		s.trimGrants(keyID)
 		return nil
 	})
 	return t, err
+}
+
+// trimGrants drops a key's longest unused grants beyond the limit. Apps
+// that reconnect leave their old one behind.
+func (s *stateFile) trimGrants(keyID string) {
+	for {
+		n, oldest := 0, -1
+		for i, g := range s.Grants {
+			if g.KeyID != keyID {
+				continue
+			}
+			n++
+			if oldest < 0 || g.AccessUntil.Before(s.Grants[oldest].AccessUntil) {
+				oldest = i
+			}
+		}
+		if n <= maxGrants {
+			return
+		}
+		s.Grants = slices.Delete(s.Grants, oldest, oldest+1)
+	}
 }
 
 // refresh swaps a refresh token for a new pair.
@@ -284,9 +305,15 @@ func (st *store) refresh(token, clientID string) (tokens, error) {
 			if (!current && !previous) || g.ClientHash != hash(clientID) {
 				continue
 			}
-			if current {
-				g.PrevRefresh, g.PrevUntil = g.Refresh, now.Add(refreshGrace)
+			if previous {
+				// Two workers of one app refreshed at once. Nobody knows
+				// which answer it will keep, so both work.
+				s.Grants = append(s.Grants, Grant{KeyID: g.KeyID, App: g.App, ClientHash: g.ClientHash, Access: hash(t.access),
+					AccessUntil: now.Add(accessTTL), Refresh: hash(t.refresh), Created: now})
+				s.trimGrants(g.KeyID)
+				return nil
 			}
+			g.PrevRefresh, g.PrevUntil = g.Refresh, now.Add(refreshGrace)
 			g.Access, g.AccessUntil, g.Refresh = hash(t.access), now.Add(accessTTL), hash(t.refresh)
 			return nil
 		}

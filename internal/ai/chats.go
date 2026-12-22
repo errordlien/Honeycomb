@@ -113,7 +113,7 @@ func (a *account) chats(ctx context.Context, n int) ([]*Chat, error) {
 		}
 		for _, evt := range r.Timeline {
 			prepare(evt, roomID)
-			if isMessage(evt) {
+			if isMessage(evt) && !isEdit(evt) && evt.Unsigned.RedactedBecause == nil {
 				c.preview = evt
 			}
 		}
@@ -208,6 +208,17 @@ func isMessage(evt *event.Event) bool {
 	return evt.StateKey == nil && slices.ContainsFunc(messageTypes, func(t event.Type) bool { return t.Type == evt.Type.Type })
 }
 
+// isEdit reports whether evt changes another message. Encrypted events say
+// so in the clear.
+func isEdit(evt *event.Event) bool {
+	var c struct {
+		RelatesTo struct {
+			Type string `json:"rel_type"`
+		} `json:"m.relates_to"`
+	}
+	return json.Unmarshal(evt.Content.VeryRaw, &c) == nil && c.RelatesTo.Type == string(event.RelReplace)
+}
+
 // prepare fills in what the server leaves out of events in lists.
 func prepare(evt *event.Event, room id.RoomID) {
 	evt.RoomID = room
@@ -240,7 +251,7 @@ func localpart(u id.UserID) string {
 // message turns an event into what an assistant reads. ok is false for
 // things that aren't messages, such as edits, reactions and deletions.
 func (a *account) message(ctx context.Context, evt *event.Event, names map[id.UserID]string) (m Message, ok bool) {
-	if evt.Unsigned.RedactedBecause != nil || !isMessage(evt) {
+	if evt.Unsigned.RedactedBecause != nil || !isMessage(evt) || isEdit(evt) {
 		return m, false
 	}
 	m = Message{
@@ -250,6 +261,7 @@ func (a *account) message(ctx context.Context, evt *event.Event, names map[id.Us
 		Time:   time.UnixMilli(evt.Timestamp).Format(time.RFC3339),
 	}
 	edit := evt.Unsigned.Relations.GetLatestEdit()
+	stale := "" // said after the text when a newer version can't be read
 	if evt.Type == event.EventEncrypted {
 		plain, err := a.decrypt(ctx, evt)
 		if err != nil {
@@ -267,6 +279,9 @@ func (a *account) message(ctx context.Context, evt *event.Event, names map[id.Us
 		if edit.Type == event.EventEncrypted {
 			if plain, err := a.decrypt(ctx, edit); err == nil {
 				edit = plain
+			} else {
+				m.Edited = true
+				stale = "\n[The sender changed this message later. The new version can't be read here.]"
 			}
 		}
 		if c, isMsg := edit.Content.Parsed.(*event.MessageEventContent); isMsg && c.NewContent != nil {
@@ -301,7 +316,7 @@ func (a *account) message(ctx context.Context, evt *event.Event, names map[id.Us
 		}
 		m.Kind, m.Text = "poll", pollText(evt.Content.VeryRaw)
 	}
-	m.Text = shorten(m.Text, maxText)
+	m.Text = shorten(m.Text, maxText) + stale
 	return m, true
 }
 
@@ -394,7 +409,8 @@ type Hit struct {
 
 // search looks for words in messages. Synapse can't search encrypted chats,
 // so it reads back through them here, within limits of depth and time.
-func (a *account) search(ctx context.Context, query, chatID string, limit int) (hits []Hit, scanned int, err error) {
+// complete is false when time ran out or a chat couldn't be read.
+func (a *account) search(ctx context.Context, query, chatID string, limit int) (hits []Hit, scanned int, complete bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	const page = 100
@@ -402,7 +418,7 @@ func (a *account) search(ctx context.Context, query, chatID string, limit int) (
 	if chatID != "" {
 		depth = 20
 	} else if chats, err = a.chats(ctx, 50); err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 	words := strings.Fields(strings.ToLower(query))
 	var mu sync.Mutex
@@ -412,7 +428,7 @@ func (a *account) search(ctx context.Context, query, chatID string, limit int) (
 		for range depth {
 			msgs, next, err := a.history(ctx, id.RoomID(c.ID), cursor, page)
 			mu.Lock()
-			if err != nil && firstErr == nil && ctx.Err() == nil {
+			if err != nil && firstErr == nil {
 				firstErr = err
 			}
 			scanned += len(msgs)
@@ -429,10 +445,13 @@ func (a *account) search(ctx context.Context, query, chatID string, limit int) (
 		}
 	})
 	if scanned == 0 && firstErr != nil {
-		return nil, 0, firstErr
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			firstErr = errors.New("the search took too long and found nothing yet; try again, or search one chat")
+		}
+		return nil, 0, false, firstErr
 	}
 	slices.SortFunc(hits, func(x, y Hit) int { return cmp.Compare(y.Message.Time, x.Message.Time) })
-	return hits[:min(len(hits), limit)], scanned, nil
+	return hits[:min(len(hits), limit)], scanned, firstErr == nil && ctx.Err() == nil, nil
 }
 
 func matches(text string, words []string) bool {

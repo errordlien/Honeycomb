@@ -29,7 +29,7 @@
     if (!enabled && info?.enabled && info.keys && !confirm('Turn AI access off? Every assistant stops working until you turn it on again. Keys are kept.')) return;
     error = '';
     try {
-      const res = await put<{ job: Job }>('/api/ai', { enabled, publicUrl });
+      const res = await put<{ job: Job }>('/api/ai', { enabled, publicUrl: enabled ? publicUrl : info?.publicUrl });
       await followJob(res.job.id, (j) => (job = j));
       await load();
     } catch (e) {

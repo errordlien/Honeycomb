@@ -178,14 +178,16 @@ func hostOf(raw string) string {
 	if err != nil {
 		return ""
 	}
-	return strings.ToLower(u.Hostname())
+	return strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
 }
 
 // NeedsDoublePuppet reports whether Synapse needs the shared appservice that
 // can sign in as local users: for bridges, and for AI access while Synapse
-// still handles sign-in itself (with MAS, mas-cli issues those sessions).
+// still handles sign-in itself (with MAS, mas-cli issues those sessions). AI
+// access keeps it while it's off, so that turning it off never has to wait
+// for Synapse to restart.
 func (s *Settings) NeedsDoublePuppet() bool {
-	return len(s.EnabledBridges()) > 0 || (s.AI.Enabled && !s.Auth.Enabled)
+	return len(s.EnabledBridges()) > 0 || (s.AI.PublicURL != "" && !s.Auth.Enabled)
 }
 
 func (s *Settings) validateAI() []error {
@@ -196,11 +198,21 @@ func (s *Settings) validateAI() []error {
 		return nil
 	}
 	u, err := url.Parse(s.AI.PublicURL)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.Port() != "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.User != nil {
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Port() != "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.User != nil || !hostnameRe.MatchString(strings.ToLower(u.Host)) {
 		return []error{fmt.Errorf("AI address %q should look like https://ai.example.com/", s.AI.PublicURL)}
 	}
-	// The host answers nothing but AI requests, so sharing one with another
-	// service would cut that service off.
+	// Other services can have the host once AI access is off.
+	if what := s.AIHostTaken(); what != "" && s.AI.Enabled {
+		return []error{fmt.Errorf("the AI address needs a host of its own; %s is already %s", s.AI.Host(), what)}
+	}
+	return nil
+}
+
+var hostnameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+
+// AIHostTaken says what else uses the AI host, or "". The host answers
+// nothing but AI requests, so sharing it would cut that service off.
+func (s *Settings) AIHostTaken() string {
 	taken := map[string]string{
 		"your server name":      strings.ToLower(strings.Split(s.ServerName, ":")[0]),
 		"the Matrix address":    hostOf(s.PublicBaseURL),
@@ -210,10 +222,10 @@ func (s *Settings) validateAI() []error {
 	}
 	for what, host := range taken {
 		if host != "" && host == s.AI.Host() {
-			return []error{fmt.Errorf("the AI address needs a host of its own; %s is already %s", host, what)}
+			return what
 		}
 	}
-	return nil
+	return ""
 }
 
 type Registration struct {
