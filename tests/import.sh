@@ -66,12 +66,14 @@ for _ in $(seq 1 30); do docker exec old-db pg_isready -U synapse >/dev/null 2>&
 sleep 2
 old_psql -c "CREATE DATABASE whatsapp" >/dev/null
 
+# The images write their generated files as root or their own user; let
+# this script edit them.
+own() { sudo chown -R "$(id -u):$(id -g)" "$1" 2>/dev/null || true; chmod -R a+rwX "$1"; }
 docker run --rm -v "$OLD/synapse:/data" -e SYNAPSE_SERVER_NAME=$SN -e SYNAPSE_REPORT_STATS=no -e UID=991 -e GID=991 "$SYNAPSE_IMAGE" generate >/dev/null
+own "$OLD/synapse"
 
 # The bridge: its full example config, wired to the old Synapse.
 docker run --rm -v "$OLD/whatsapp:/data" --entrypoint /usr/bin/mautrix-whatsapp "$WA_IMAGE" -e -c /data/config.yaml >/dev/null
-# The bridge image may write as root; let this script edit and the bridge read.
-own() { sudo chown -R "$(id -u):$(id -g)" "$1" 2>/dev/null || true; chmod -R a+rwX "$1"; }
 own "$OLD/whatsapp"
 python3 - "$OLD" "${HC_SQLITE:-0}" <<'EOF'
 import sys, yaml
