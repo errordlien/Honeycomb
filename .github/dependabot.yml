@@ -6,11 +6,22 @@
 # Versions wait three days first, so a release that's pulled or replaced soon
 # after it's published never reaches us. Security fixes don't wait.
 version: 2
+registries:
+  # Dependabot only reaches hosts it knows or that are named here, public or
+  # not. The bridges' images are on the first one, which sends everyone to the
+  # second for a pass, even without an account.
+  bridges:
+    type: docker-registry
+    url: https://dock.mau.dev
+  bridges-sign-in:
+    type: docker-registry
+    url: https://mau.dev
 updates:
   # Synapse, MAS, Sygnal, LiveKit, lk-jwt-service and the bridges, plus the
   # socket proxy people start Honeycomb with.
   - package-ecosystem: docker-compose
     directories: [/internal/images, /deploy]
+    registries: [bridges, bridges-sign-in]
     schedule:
       interval: daily
       time: '05:00'
