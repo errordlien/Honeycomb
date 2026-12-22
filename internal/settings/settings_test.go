@@ -89,3 +89,27 @@ func TestProviderValidate(t *testing.T) {
 		t.Errorf("public client refused: %v", err)
 	}
 }
+
+func TestCallsValidate(t *testing.T) {
+	s := Defaults()
+	s.ServerName, s.PublicBaseURL = "example.com", "https://matrix.example.com/"
+	s.Calls.Enabled = true
+	if err := s.Validate(); err == nil {
+		t.Error("calls on without an address")
+	}
+	s.Calls.PublicURL = "https://rtc.example.com/"
+	if err := s.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if s.Calls.LiveKitURL() != "wss://rtc.example.com" || s.Calls.AuthServiceURL() != "https://rtc.example.com/livekit/jwt" {
+		t.Errorf("urls = %s %s", s.Calls.LiveKitURL(), s.Calls.AuthServiceURL())
+	}
+	s.Calls.NodeIP = "nope"
+	if err := s.Validate(); err == nil {
+		t.Error("bad node IP accepted")
+	}
+	s.Calls.NodeIP, s.Calls.TCPPort = "", 7880
+	if err := s.Validate(); err == nil {
+		t.Error("media port clashing with the LiveKit host port accepted")
+	}
+}

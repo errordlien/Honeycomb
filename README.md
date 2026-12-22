@@ -8,7 +8,7 @@ Honeycomb is a self-hosted Matrix server you run and configure entirely from a w
 
 ## Status
 
-This is **milestone 3**: everything from M1 (the controller, a fresh install of Synapse and PostgreSQL, simple settings, the Advanced YAML editor with validation and automatic rollback, reverse proxy configs) and M2 (the mautrix bridges), plus sign-in through Matrix Authentication Service with any OpenID Connect provider, and Sygnal push for Nectar. See [the roadmap](#roadmap) for what comes next.
+This is **milestone 3**: everything from M1 (the controller, a fresh install of Synapse and PostgreSQL, simple settings, the Advanced YAML editor with validation and automatic rollback, reverse proxy configs) and M2 (the mautrix bridges), plus sign-in through Matrix Authentication Service with any OpenID Connect provider, Sygnal push for Nectar, and Matrix voice and video calls with screen sharing (MatrixRTC through LiveKit). See [the roadmap](#roadmap) for what comes next.
 
 | Works now | Coming next |
 |---|---|
@@ -20,6 +20,7 @@ This is **milestone 3**: everything from M1 (the controller, a fresh install of 
 | Bridges: WhatsApp, Signal, Messenger, Instagram, LinkedIn, Google Messages, with logins in the browser | |
 | Sign-in through MAS: passwords and any OIDC provider (Authentik, Google, GitHub), accounts moved over from Synapse | |
 | Push for Nectar through Sygnal and Firebase, with a test button | |
+| Voice and video calls and screen sharing in Matrix rooms (LiveKit + lk-jwt-service), for Nectar, Element and Element Call | |
 
 ## Install
 
@@ -94,6 +95,26 @@ The **Push** page runs [Sygnal](https://github.com/matrix-org/sygnal), which wak
 2. **Turn push on**, then add the `/_matrix/push/` route from the **Proxy** page. Nectar sends pushes to `/_matrix/push/v1/notify` on your Matrix address.
 3. **Send a test push** sends one for a made-up device. Google has to accept the key and Firebase has to answer, so it proves everything short of a real phone. The **Proxy & checks** page also checks the route from outside.
 
+## Calls
+
+The **Calls** page runs [LiveKit](https://github.com/livekit/livekit) (the media server) and [lk-jwt-service](https://github.com/element-hq/lk-jwt-service) (which gives people in a room a ticket to its call), and sets up Synapse to offer them to apps. This is MatrixRTC, the standard Matrix calls use in Element Call, Element X and Nectar. It only works in Matrix rooms: bridged chats can't carry calls.
+
+![Calls](docs/images/calls.png)
+
+1. Pick the calls address, its own subdomain such as `https://rtc.example.com/`, and add a DNS record for it.
+2. **Turn calls on.** Synapse restarts once with the call settings.
+3. Add the calls block from the **Proxy** page: `/livekit/jwt/` goes to lk-jwt-service with the prefix removed, everything else to LiveKit (WebSockets).
+4. Forward the two media ports on your router to this server with the same numbers: **7881/TCP** and **7882/UDP** by default. All calls share these two ports.
+5. **Test calls** checks LiveKit, the token service, what Synapse advertises and that it forwards token requests. **Proxy & checks** tests the addresses from outside.
+
+What apps see:
+
+- `GET /_matrix/client/v1/rtc/transports` returns `{"transports":[{"type":"m.livekit","url":"wss://rtc.example.com"},{"type":"livekit","url":"wss://rtc.example.com","livekit_service_url":"https://rtc.example.com/livekit/jwt"}]}`. The unstable `/_matrix/client/unstable/org.matrix.msc4143/rtc/transports` returns the same list as `rtc_transports`.
+- `/.well-known/matrix/client` adds `"org.matrix.msc4143.rtc_foci":[{"type":"livekit","livekit_service_url":"https://rtc.example.com/livekit/jwt"}]` for older clients.
+- Tokens come from Synapse's `/_matrix/client/v1/rtc/livekit/get_token` (forwarded to lk-jwt-service) or straight from `https://rtc.example.com/livekit/jwt/sfu/get` and `/get_token`.
+
+By default people on other Matrix servers can join your calls but send their own media through their own server; tick the option to let them use yours.
+
 ## Development
 
 ```sh
@@ -104,7 +125,7 @@ HONEYCOMB_DATA_DIR=/tmp/hc HONEYCOMB_HOST_DATA_DIR=/tmp/hc go run ./cmd/honeycom
 
 For UI work, run `npm run dev` in `web/` (it proxies `/api` to `127.0.0.1:8080`).
 
-`tests/integration.sh <image>` does a real install behind the socket proxy, then checks validation, apply and rollback, and adds, edits, rolls back and removes a WhatsApp bridge (`SKIP_BRIDGES=1` skips that part), then moves sign-in to MAS and checks that sessions and passwords survive (`SKIP_MAS=1` skips that), and finally sets up push with a made-up Firebase key. CI runs it on every pull request. `HC_KEEP=1` leaves a passing run up on port 18080 (admin password `integration-test-pw`) to try the UI against.
+`tests/integration.sh <image>` does a real install behind the socket proxy, then checks validation, apply and rollback, and adds, edits, rolls back and removes a WhatsApp bridge (`SKIP_BRIDGES=1` skips that part), then moves sign-in to MAS and checks that sessions and passwords survive (`SKIP_MAS=1` skips that), then sets up push with a made-up Firebase key, and finally turns calls on, checks what Synapse advertises, rolls back a broken LiveKit config and turns calls off. CI runs it on every pull request. `HC_KEEP=1` leaves a passing run up on port 18080 (admin password `integration-test-pw`) to try the UI against.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it fits together.
 
@@ -112,12 +133,12 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it fits together.
 
 1. **M1** Core and fresh install
 2. **M2** Bridges, with Nectar's settings preset and browser logins
-3. **M3** MAS login with any OIDC provider, and Sygnal push (this release)
+3. **M3** MAS login with any OIDC provider, Sygnal push, and Matrix calls (this release)
 4. **M4** Users and usage: create users, CPU, memory and storage per service and per user, bridges per user
 5. **M5** Import and migrate an existing Synapse and its bridges
 6. **M6** Ready for others: Unraid template, backups, updates, docs
 7. **M7** Nectar integration
-8. Later: IRC, WeChat, LiveKit calls, Synapse workers
+8. Later: IRC, WeChat, Synapse workers
 
 ## Licence
 

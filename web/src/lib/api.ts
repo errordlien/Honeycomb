@@ -197,3 +197,30 @@ export interface PushTest {
   fix?: string;
   log?: string;
 }
+
+export interface CallsInfo {
+  enabled: boolean;
+  publicUrl: string;
+  livekitImage: string;
+  authImage: string;
+  hostPort: number;
+  authHostPort: number;
+  tcpPort: number;
+  udpPort: number;
+  nodeIp: string;
+  localProxyIp: string;
+  remotePublish: boolean;
+  livekitUrl: string;
+  authServiceUrl: string;
+  livekit: string;
+  livekitHealth: string;
+  auth: string;
+  authHealth: string;
+}
+
+export interface CallsTest {
+  name: string;
+  ok: boolean;
+  detail: string;
+  fix?: string;
+}

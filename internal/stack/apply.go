@@ -68,6 +68,13 @@ func (m *Manager) check(ctx context.Context, svc string, s settings.Settings, co
 		res.OK = len(res.Errors) == 0
 		return res
 	}
+	if svc == LiveKitService {
+		guardLiveKit(base, tree, &res)
+		// LiveKit has no offline checker; a bad value fails its health
+		// check and rolls back.
+		res.OK = len(res.Errors) == 0
+		return res
+	}
 	if svc == MASService {
 		guardMAS(base, tree, &res)
 		if len(res.Errors) > 0 {
@@ -87,7 +94,10 @@ func (m *Manager) check(ctx context.Context, svc string, s settings.Settings, co
 		res.Errors = append(res.Errors, "matrix_authentication_service must stay as Honeycomb sets it; it's how Synapse hands sign-in to MAS.")
 	}
 	if !yamlx.Equal(tree["app_service_config_files"], base["app_service_config_files"]) {
-		res.Warnings = append(res.Warnings, "app_service_config_files is managed on the Bridges page, so your edit to it will be replaced.")
+		res.Warnings = append(res.Warnings, "app_service_config_files is managed on the Bridges and Calls pages, so your edit to it will be replaced.")
+	}
+	if rtc, ok := base["matrix_rtc"]; ok && !yamlx.Equal(tree["matrix_rtc"], rtc) {
+		res.Warnings = append(res.Warnings, "matrix_rtc is how apps find the call server. If it doesn't match the Calls page, calls stop working.")
 	}
 	if len(res.Errors) > 0 {
 		return res
@@ -505,6 +515,9 @@ func (m *Manager) Revert(ctx context.Context, svc, id string, log func(string, .
 				}
 				old.Auth.Enabled, old.Auth.Secrets = s.Auth.Enabled, s.Auth.Secrets
 				old.Push = s.Push
+				// Calls keep their address and keys; LiveKit's own history
+				// only brings back its config.
+				old.Calls = s.Calls
 				cur := s
 				prev, s = &cur, old
 			}

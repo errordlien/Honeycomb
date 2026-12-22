@@ -88,6 +88,17 @@ Sygnal is the service `sygnal` (container `honeycomb-sygnal`, `matrixdotorg/sygn
 - The test button posts a notification for a made-up pushkey straight to Sygnal. Sygnal must get a Google token and call FCM, which rejects the device: a `200` with the pushkey in `rejected` proves the key, project and API. `502` means FCM refused the key; other errors mean Sygnal couldn't get a token.
 - The outside check posts `{"notification":{"devices":[]}}` through the proxy. Only Sygnal answers that with `400 No devices in notification`, without calling Google.
 
+## Calls (MatrixRTC)
+
+Two services: `livekit` (container `honeycomb-livekit`, `livekit/livekit-server`, config `calls/livekit.yaml` from `render.LiveKitBase`, editable in Advanced) and `lk-jwt` (container `honeycomb-lk-jwt`, `ghcr.io/element-hq/lk-jwt-service`, configured through environment variables only).
+
+- lk-jwt-service 0.11 only runs as an application service. Its registration (`synapse/appservices/lk-jwt-service.yaml`) claims no users (`exclusive: false`, `url: null`) and uses two Synapse extensions: MSC4512 forwards `/_matrix/{client,federation}/…/rtc/livekit/*` to `http://honeycomb-lk-jwt:8080`, and MSC4502 lets it check room membership. It reaches Synapse over the Docker network (`LIVEKIT_CS_API_URL_OVERRIDES`).
+- `LIVEKIT_URL` (`wss://<calls host>`) must be byte-for-byte the `url` of the transport in Synapse's `matrix_rtc`; both come from `settings.Calls.LiveKitURL`. lk-jwt-service also calls LiveKit's API at the `https://` form of that address, so the server must reach its own calls domain. Without NAT loopback, the proxy's LAN address on the Calls page becomes an `/etc/hosts` entry (`ExtraHosts`) for the calls host in the lk-jwt container.
+- LiveKit uses one TCP port and one UDP port (UDP mux), published with the same number inside and out because LiveKit tells clients which port to use. `use_external_ip` finds the public IP over STUN unless a public IP is set. `room.auto_create` is off so only lk-jwt-service makes rooms, and LiveKit's webhook goes to lk-jwt-service so a participant whose app dies gets their delayed leave event sent.
+- Synapse gets `experimental_features` msc3266, msc4143, msc4222, msc4354, msc4502 and msc4512, `max_event_delay_duration` (24h, or the longer send-later limit), call-friendly `rc_message` and `rc_delayed_event_mgmt`, `matrix_rtc.transports` with both the `m.livekit` and the older `livekit` form, and `advertise_msc4195_stable`. `/.well-known/matrix/client` adds `org.matrix.msc4143.rtc_foci` for clients that don't ask `/rtc/transports`.
+- The Advanced guard keeps `port`, `keys`, the webhook and the media ports as the Calls page sets them. LiveKit has no offline checker, so a bad config shows up as a failed health check and rolls back.
+- The self-test uses the appservice token (a valid access token for `@_lk_jwt_service`) to read `/rtc/transports` and to post a token request for a room nobody's in: any answer other than `M_UNRECOGNIZED` or a 502 proves Synapse forwards to lk-jwt-service.
+
 ## Labels
 
 Everything Honeycomb creates carries `net.hive.honeycomb.managed=true`. It refuses to replace a container with the same name that lacks this label, so it can't clobber something you set up by hand.
@@ -96,5 +107,6 @@ Everything Honeycomb creates carries `net.hive.honeycomb.managed=true`. It refus
 
 - The socket proxy limits Docker API sections, not individual containers. Honeycomb itself only touches containers it labelled, but anything that can reach the proxy can manage any container on the host. Keep the proxy on a network only Honeycomb joins (the compose file does).
 - The local root admin password protects the UI. It's permanent and checked by Honeycomb alone (bcrypt in `honeycomb.yaml`), so it works when MAS, Synapse or the provider is down. Once sign-in goes through MAS and Honeycomb's address is set, the admin can also sign in with their Matrix account: Honeycomb is a confidential OAuth client in MAS (authorization code with PKCE, state in a signed 10-minute cookie), swaps the code with MAS over the Docker network, and only lets in the Matrix ID set as the admin. Put the UI behind your LAN or VPN, not on the open internet.
+- The LiveKit API secret and the call appservice tokens stay in `honeycomb.yaml`, `calls/livekit.yaml` and the registration file, and are never sent to the browser. The token service is public (apps need it) but only hands out tokens to people Synapse says are in the room.
 - Provider client secrets and MAS's keys stay in `honeycomb.yaml` and `mas/config.yaml` (both `0600`) and are never sent to the browser.
 - API writes require `Content-Type: application/json` and a `SameSite=Strict` session cookie, which blocks cross-site requests.

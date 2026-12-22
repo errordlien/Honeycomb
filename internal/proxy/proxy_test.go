@@ -96,3 +96,28 @@ func TestPushRoute(t *testing.T) {
 		t.Error("nginx: push location must come before the general Matrix one")
 	}
 }
+
+func TestCallsRoutes(t *testing.T) {
+	s := settings.Settings{ServerName: "tuparker.com", PublicBaseURL: "https://matrix.tuparker.com/", Proxy: settings.Proxy{Upstream: "192.168.1.10:8008"}}
+	if strings.Contains(WellKnownClient(s), "rtc_foci") {
+		t.Error("rtc_foci without calls")
+	}
+	s.Calls = settings.DefaultCalls()
+	s.Calls.Enabled, s.Calls.PublicURL = true, "https://rtc.tuparker.com/"
+	s.Calls.Secrets = settings.NewCallsSecrets()
+	if want := `"org.matrix.msc4143.rtc_foci":[{"livekit_service_url":"https://rtc.tuparker.com/livekit/jwt","type":"livekit"}]`; !strings.Contains(WellKnownClient(s), want) {
+		t.Errorf("well-known = %s", WellKnownClient(s))
+	}
+	for _, kind := range []string{"caddy", "nginx", "traefik"} {
+		c, _ := Generate(kind, s)
+		for _, want := range []string{"rtc.tuparker.com", "192.168.1.10:7880", "192.168.1.10:8092"} {
+			if !strings.Contains(c.Text, want) {
+				t.Errorf("%s: no %s:\n%s", kind, want, c.Text)
+			}
+		}
+	}
+	nginx, _ := Generate("nginx", s)
+	if !strings.Contains(nginx.Text, "proxy_pass http://192.168.1.10:8092/;") || !strings.Contains(nginx.Text, `proxy_set_header Connection "upgrade"`) {
+		t.Error("nginx: token service must strip the prefix and LiveKit needs WebSocket upgrades")
+	}
+}
