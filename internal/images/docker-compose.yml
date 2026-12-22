@@ -1,0 +1,31 @@
+# Every image Honeycomb runs, one tested version each. This is the only place
+# to change them: the code and the tests both read it.
+#
+# It's a Compose file so that Dependabot can raise the versions (nobody runs it
+# with Compose). See docs/ARCHITECTURE.md, "New versions of what Honeycomb runs".
+services:
+  synapse:
+    image: matrixdotorg/synapse:v1.167.1
+  # Stays on its major version: a new one can't read the old one's data.
+  postgres:
+    image: postgres:17-alpine
+  mas:
+    image: ghcr.io/element-hq/matrix-authentication-service:1.31.1
+  sygnal:
+    image: matrixdotorg/sygnal:v0.17.0
+  livekit:
+    image: livekit/livekit-server:v1.14.1
+  lk-jwt:
+    image: ghcr.io/element-hq/lk-jwt-service:0.11.0
+  bridge-whatsapp:
+    image: dock.mau.dev/mautrix/whatsapp:v26.12
+  bridge-signal:
+    image: dock.mau.dev/mautrix/signal:v26.12
+  bridge-gmessages:
+    image: dock.mau.dev/mautrix/gmessages:v26.12
+  bridge-meta:
+    image: dock.mau.dev/mautrix/meta:v26.12
+  bridge-instagram:
+    image: dock.mau.dev/mautrix/meta:ig-v26.12
+  bridge-linkedin:
+    image: dock.mau.dev/mautrix/linkedin:v26.11

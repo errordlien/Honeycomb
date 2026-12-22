@@ -1,0 +1,98 @@
+# Watches everything Honeycomb runs and is built from, and opens a pull request
+# when there's a new version. ci.yml tests it, including an upgrade with data in
+# place, and merge-updates.yml merges it if it passes. See docs/ARCHITECTURE.md,
+# "New versions of what Honeycomb runs".
+#
+# Versions wait three days first, so a release that's pulled or replaced soon
+# after it's published never reaches us. Security fixes don't wait.
+version: 2
+updates:
+  # Synapse, MAS, Sygnal, LiveKit, lk-jwt-service and the bridges, plus the
+  # socket proxy people start Honeycomb with.
+  - package-ecosystem: docker-compose
+    directories: [/internal/images, /deploy]
+    schedule:
+      interval: daily
+      time: '05:00'
+      timezone: Australia/Brisbane
+    cooldown:
+      default-days: 3
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: Update
+    assignees: [errordlien]
+    groups:
+      # Released together each month.
+      bridges:
+        patterns: ['*mautrix/*']
+      # The two halves of calls.
+      calls:
+        patterns: ['*livekit-server', '*lk-jwt-service']
+    ignore:
+      # A new major version can't read the old one's data.
+      - dependency-name: '*postgres'
+        update-types: ['version-update:semver-major']
+
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: daily
+      time: '05:00'
+      timezone: Australia/Brisbane
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: Update
+    assignees: [errordlien]
+    groups:
+      go:
+        patterns: ['*']
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: daily
+      time: '05:00'
+      timezone: Australia/Brisbane
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: Update
+    assignees: [errordlien]
+    groups:
+      web:
+        patterns: ['*']
+        update-types: [minor, patch]
+
+  # What Honeycomb's own image is built from.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: daily
+      time: '05:00'
+      timezone: Australia/Brisbane
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: Update
+    assignees: [errordlien]
+    ignore:
+      # Every other major version of Node is short-lived; change it by hand.
+      - dependency-name: node
+        update-types: ['version-update:semver-major']
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+      time: '05:00'
+      timezone: Australia/Brisbane
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: Update
+    assignees: [errordlien]
+    groups:
+      actions:
+        patterns: ['*']

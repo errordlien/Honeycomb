@@ -3,7 +3,8 @@
 # end-to-end encrypted chats. Needs Docker and Go.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-IMAGE=${SYNAPSE_IMAGE:-matrixdotorg/synapse:v1.167.1}
+. tests/images.sh
+IMAGE=${SYNAPSE_IMAGE:-$(image synapse)}
 PORT=${HC_AI_PORT:-18448}
 NAME=honeycomb-ai-test
 DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/honeycomb-ai.XXXXXX")

@@ -6,6 +6,8 @@ package bridges
 import (
 	"fmt"
 	"regexp"
+
+	"github.com/errordlien/honeycomb/internal/images"
 )
 
 // Type describes one kind of bridge.
@@ -26,43 +28,48 @@ type Type struct {
 	Note string `json:"note,omitempty"`
 }
 
-const registry = "dock.mau.dev/mautrix/"
-
 // Catalog lists every bridge Honeycomb supports, in display order.
 var Catalog = []Type{
 	{
-		ID: "whatsapp", Title: "WhatsApp", Version: "v26.12",
-		Image: registry + "whatsapp:v26.12", Binary: "/usr/bin/mautrix-whatsapp",
+		ID: "whatsapp", Title: "WhatsApp",
+		Image: images.Get("bridge-whatsapp"), Binary: "/usr/bin/mautrix-whatsapp",
 		LoginHint: "Scan a QR code from WhatsApp on your phone (Linked devices), or pair with a code.",
 	},
 	{
-		ID: "signal", Title: "Signal", Version: "v26.12",
-		Image: registry + "signal:v26.12", Binary: "/usr/bin/mautrix-signal",
+		ID: "signal", Title: "Signal",
+		Image: images.Get("bridge-signal"), Binary: "/usr/bin/mautrix-signal",
 		LoginHint: "Scan a QR code from Signal on your phone (Linked devices).",
 	},
 	{
-		ID: "gmessages", Title: "Google Messages", Version: "v26.12",
-		Image: registry + "gmessages:v26.12", Binary: "/usr/bin/mautrix-gmessages",
+		ID: "gmessages", Title: "Google Messages",
+		Image: images.Get("bridge-gmessages"), Binary: "/usr/bin/mautrix-gmessages",
 		LoginHint: "Pair with Google Messages on your phone (Device pairing), by QR code or Google account.",
 		Note:      "Google sometimes asks for a security check during the Google account login. If it does, pair by QR code instead, or use mautrix-manager.",
 	},
 	{
-		ID: "meta", Title: "Messenger", Version: "v26.12",
-		Image: registry + "meta:v26.12", Binary: "/usr/bin/mautrix-meta",
+		ID: "meta", Title: "Messenger",
+		Image: images.Get("bridge-meta"), Binary: "/usr/bin/mautrix-meta",
 		LoginHint: "Paste cookies from a signed-in messenger.com or facebook.com browser session.",
 	},
 	{
-		ID: "instagram", Title: "Instagram", Version: "v26.12",
-		Image: registry + "meta:ig-v26.12", Binary: "/usr/bin/mautrix-instagram",
+		ID: "instagram", Title: "Instagram",
+		// The published ig- images hold the Instagram bridge under mautrix-meta's name.
+		Image: images.Get("bridge-instagram"), Binary: "/usr/bin/mautrix-meta",
 		LoginHint: "Paste cookies from a signed-in instagram.com browser session.",
 		Note:      "Instagram needs this bridge, not mautrix-meta in Instagram mode: Meta switched off the old API in August 2026.",
 	},
 	{
-		ID: "linkedin", Title: "LinkedIn", Version: "v26.11",
-		Image: registry + "linkedin:v26.11", Binary: "/usr/bin/mautrix-linkedin",
+		ID: "linkedin", Title: "LinkedIn",
+		Image: images.Get("bridge-linkedin"), Binary: "/usr/bin/mautrix-linkedin",
 		LoginHint: "Paste cookies from a signed-in linkedin.com session in Chrome (other browsers' cookies are rejected).",
 		Note:      "LinkedIn ends bridge sessions without warning. When the login shows as disconnected, log in again.",
 	},
+}
+
+func init() {
+	for i := range Catalog {
+		Catalog[i].Version = images.Version(Catalog[i].Image)
+	}
 }
 
 // Lookup returns the catalogue entry for a type ID.

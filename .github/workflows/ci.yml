@@ -5,9 +5,18 @@ on:
     branches: [main]
     tags: ['v*']
   pull_request:
+  # merge-updates.yml starts this on main after merging an update, because a
+  # merge made by a workflow doesn't count as a push.
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+# A newer commit replaces the run of the one before, so main's newest is always
+# the last to publish.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   # Build records are uploaded as artifacts, which the 500 MB Actions quota can't spare.
@@ -59,14 +68,8 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Pre-pull service images
         run: |
-          docker pull -q matrixdotorg/synapse:v1.167.1
-          docker pull -q postgres:17-alpine
           docker pull -q linuxserver/socket-proxy:latest
-          docker pull -q dock.mau.dev/mautrix/whatsapp:v26.12
-          docker pull -q ghcr.io/element-hq/matrix-authentication-service:1.31.1
-          docker pull -q matrixdotorg/sygnal:v0.17.0
-          docker pull -q livekit/livekit-server:v1.14.1
-          docker pull -q ghcr.io/element-hq/lk-jwt-service:0.11.0
+          docker compose -f internal/images/docker-compose.yml pull -q synapse postgres mas sygnal livekit lk-jwt bridge-whatsapp
       - name: Run integration test
         run: tests/integration.sh honeycomb:test
 
@@ -88,19 +91,62 @@ jobs:
       - name: Pre-pull service images
         run: |
           python3 -c 'import yaml' || pip install pyyaml
-          docker pull -q matrixdotorg/synapse:v1.167.1
-          docker pull -q postgres:17-alpine
           docker pull -q linuxserver/socket-proxy:latest
-          docker pull -q dock.mau.dev/mautrix/whatsapp:v26.12
+          docker compose -f internal/images/docker-compose.yml pull -q synapse postgres bridge-whatsapp
       - name: Run import test
         run: tests/import.sh honeycomb:test
       - name: Run import test with a SQLite server
         run: HC_SQLITE=1 tests/import.sh honeycomb:test
 
+  # From the Honeycomb people have now to this one, with data in it: main's for a
+  # pull request, the published image otherwise.
+  upgrade:
+    name: Upgrade every service on real Docker
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: See if this can change an upgrade
+        id: changed
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -z "$BASE" ]; then echo "yes=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          git fetch -q --depth 1 origin "$BASE"
+          if git diff --quiet "$BASE" HEAD -- internal/images internal/stack internal/bridges internal/render tests/upgrade.sh; then
+            echo "Nothing here touches the services."
+          else
+            echo "yes=true" >> "$GITHUB_OUTPUT"
+            git worktree add -q ../old "$BASE"
+          fi
+      - uses: docker/setup-buildx-action@v4
+        if: steps.changed.outputs.yes
+      - name: Pull the published image
+        if: github.event_name != 'pull_request'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker pull -q ghcr.io/errordlien/honeycomb:latest
+          docker tag ghcr.io/errordlien/honeycomb:latest honeycomb:old
+      - name: Build main's image
+        if: steps.changed.outputs.yes && github.event_name == 'pull_request'
+        run: docker buildx build -q --load -t honeycomb:old ../old
+      - name: Build this pull request's image
+        if: steps.changed.outputs.yes
+        run: docker buildx build -q --load -t honeycomb:test .
+      - name: Run upgrade test
+        if: steps.changed.outputs.yes
+        run: tests/upgrade.sh honeycomb:old honeycomb:test
+
   publish:
     name: Publish image
-    if: github.event_name == 'push'
-    needs: [integration, import]
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    needs: [integration, import, upgrade]
     runs-on: ubuntu-latest
     permissions:
       contents: read

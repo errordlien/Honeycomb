@@ -5,6 +5,8 @@
 #   tests/integration.sh honeycomb:test
 set -euo pipefail
 
+. "$(dirname "${BASH_SOURCE[0]}")/images.sh"
+
 IMAGE=${1:-honeycomb:test}
 PORT=${HC_PORT:-18080}
 SYNAPSE_PORT=${HC_SYNAPSE_PORT:-18008}
@@ -73,7 +75,7 @@ api -X POST "$B/api/setup/admin" -d "{\"token\":\"$TOKEN\",\"password\":\"integr
 api -X PUT "$B/api/backups/settings" -d '{"folder":"","schedule":"off","hour":3,"keep":7,"media":false}' | grep -q '"schedule":"off"' || fail "turning scheduled backups off failed"
 
 step "Saving settings and installing"
-api -X PUT "$B/api/settings" -d "{\"serverName\":\"honeycomb.test\",\"publicBaseUrl\":\"https://matrix.honeycomb.test/\",\"synapse\":{\"image\":\"matrixdotorg/synapse:v1.167.1\",\"hostPort\":$SYNAPSE_PORT,\"maxUploadMb\":100,\"federation\":true,\"urlPreviews\":true,\"presence\":true,\"scheduledSend\":true},\"proxy\":{\"kind\":\"caddy\"},\"host\":{\"uid\":991,\"gid\":991}}" >/dev/null
+api -X PUT "$B/api/settings" -d "{\"serverName\":\"honeycomb.test\",\"publicBaseUrl\":\"https://matrix.honeycomb.test/\",\"synapse\":{\"image\":\"$(image synapse)\",\"hostPort\":$SYNAPSE_PORT,\"maxUploadMb\":100,\"federation\":true,\"urlPreviews\":true,\"presence\":true,\"scheduledSend\":true},\"proxy\":{\"kind\":\"caddy\"},\"host\":{\"uid\":991,\"gid\":991}}" >/dev/null
 result=$(api -X POST "$B/api/install" -d '{}' | job_wait)
 echo "$result"
 [ "$(echo "$result" | tail -1)" = succeeded ] || fail "install failed"

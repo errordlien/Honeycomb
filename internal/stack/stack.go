@@ -571,6 +571,10 @@ func (m *Manager) Reconcile(ctx context.Context, log func(string, ...any)) error
 	if !s.SetupComplete {
 		return nil
 	}
+	s, err := m.pinBridgeImages(ctx, s)
+	if err != nil {
+		return err
+	}
 	if err := m.docker.EnsureNetwork(ctx, Network); err != nil {
 		return err
 	}

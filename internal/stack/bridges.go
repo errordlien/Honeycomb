@@ -33,6 +33,44 @@ func bridgeImage(b settings.Bridge, t bridges.Type) string {
 	return t.Image
 }
 
+// pinBridgeImages gives every bridge without an image of its own the one its
+// container runs now. Honeycomb used to leave the image empty, which moved the
+// bridge to a new version, and its database with it, the moment a newer
+// Honeycomb started. Pinned, it waits for the Updates page like the rest.
+func (m *Manager) pinBridgeImages(ctx context.Context, s settings.Settings) (settings.Settings, error) {
+	pins := map[string]string{}
+	for _, b := range s.Bridges {
+		t, ok := bridges.Lookup(b.Type)
+		if b.Image != "" || !ok {
+			continue
+		}
+		pins[b.ID] = t.Image
+		info, err := m.docker.Inspect(ctx, containerName(BridgeService(b.ID)))
+		switch {
+		case err == nil && repo(info.Config.Image) == repo(t.Image):
+			pins[b.ID] = info.Config.Image
+		case err != nil && !errors.Is(err, docker.ErrNotFound):
+			return s, err
+		}
+	}
+	if len(pins) == 0 {
+		return s, nil
+	}
+	if _, err := m.settings.Update(func(cur *settings.Settings) error {
+		next := cloneBridges(*cur)
+		for i, b := range next.Bridges {
+			if b.Image == "" {
+				next.Bridges[i].Image = pins[b.ID]
+			}
+		}
+		cur.Bridges = next.Bridges
+		return nil
+	}); err != nil {
+		return s, err
+	}
+	return m.settings.Get(), nil
+}
+
 // bridgeOf returns the instance and its catalogue type for a service name.
 func bridgeOf(svc string, s settings.Settings) (settings.Bridge, bridges.Type, error) {
 	id, ok := bridgeID(svc)
@@ -336,7 +374,7 @@ func (m *Manager) AddBridge(ctx context.Context, typeID, id string, log func(str
 	}
 	next := s
 	next.Bridges = append(append([]settings.Bridge{}, s.Bridges...), settings.Bridge{
-		ID: id, Type: t.ID, Enabled: true, Secrets: settings.NewBridgeSecrets(),
+		ID: id, Type: t.ID, Enabled: true, Image: t.Image, Secrets: settings.NewBridgeSecrets(),
 	})
 	return m.enableBridge(ctx, s, next, id, log)
 }

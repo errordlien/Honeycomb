@@ -130,6 +130,18 @@ Restore only runs before setup is complete. It removes the half-made PostgreSQL,
 
 `internal/stack/updates.go` compares each service's image in the settings with the one this release pins. Only a same-repository, numerically older tag counts as an update; anything else is "custom" and left alone. An update makes a database-only backup, then goes through the usual apply path for that service (ApplySettings, ApplyAuth, ApplyPush, ApplyCalls, or a bridge refresh), so the old image comes back if the new one doesn't start.
 
+### New versions of what Honeycomb runs
+
+Every pinned image is in `internal/images/docker-compose.yml`, which the code embeds and the tests read. Nothing else names a version.
+
+1. Dependabot (`.github/dependabot.yml`) looks for new versions every weekday at 5 am Brisbane time and opens a pull request once one is three days old. It also covers the Go and web packages, the Dockerfile and the GitHub actions.
+2. CI runs everything it runs for any pull request. When a pinned image changes, `tests/upgrade.sh` also installs every service and all six bridges with `main`'s Honeycomb, puts data in, swaps in the new Honeycomb, updates everything from the Updates page, and checks that the data, sign-ins and bridges still work. Most of these services convert their database when they start and can't go back, so a fresh install alone wouldn't show a problem.
+3. `.github/workflows/merge-updates.yml` merges the pull request if CI passed, and starts CI on `main`, which publishes the image. If CI failed, it leaves a comment and the old version stays. If it fails on `main`, nothing is published and it opens an issue.
+
+A person merges these, and a comment on the pull request says so: a new major version (the bridges are numbered by date, so theirs don't count), and changes to `.github/workflows`, which GitHub doesn't let a workflow merge. A new PostgreSQL major version isn't offered at all, because it can't read the old one's data; that needs a dump and restore built into Honeycomb first.
+
+Merging an update never touches a running server. It reaches people with the next Honeycomb image, and then waits on their Updates page, which backs up the databases before it changes anything. The tests can't sign in to WhatsApp, Signal and the rest, so a bridge that starts but no longer talks to its network would get through; the backup is the way back.
+
 Honeycomb finds its own host data path by inspecting its own container (hostname, or `HONEYCOMB_CONTAINER`) and reading the source of the `/data` mount.
 
 ## The client API (for Nectar)
