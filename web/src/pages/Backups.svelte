@@ -110,7 +110,7 @@
     </div>
     <label>
       Backup folder on the server
-      <input placeholder={info.folder} bind:value={form.folder} />
+      <input type="text" placeholder={info.folder} bind:value={form.folder} />
       <span class="muted small">A host path, such as <code>/mnt/user/backups/honeycomb</code>. Empty means <code>{info.folder}</code>.</span>
     </label>
     <label class="check">

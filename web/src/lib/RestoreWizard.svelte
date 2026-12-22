@@ -50,7 +50,7 @@
 <form onsubmit={look}>
   <label>
     <span>Backup folder on the server</span>
-    <input placeholder="/mnt/user/backups/honeycomb" bind:value={folder} required />
+    <input type="text" placeholder="/mnt/user/backups/honeycomb" bind:value={folder} required />
   </label>
   <p class="muted small">The folder that holds the <code>honeycomb-…</code> backups, as a path on this machine (not inside the container).</p>
   <button disabled={busy || !folder.trim()}>Look for backups</button>
