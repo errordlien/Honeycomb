@@ -96,9 +96,19 @@ mx() { curl -sS -H "Authorization: Bearer $BOB" -H 'Content-Type: application/js
 ROOM=$(mx -X POST "$S/_matrix/client/v3/createRoom" -d '{"name":"Dinner plans"}' | jq_py 'd["room_id"]')
 mx -X PUT "$S/_matrix/client/v3/rooms/$ROOM/send/m.room.message/before" -d '{"msgtype":"m.text","body":"Laksa on Friday?"}' | grep -q event_id || fail "bob can't send"
 
+LATE=""
 for b in $BRIDGES; do
   step "Adding the $b bridge"
-  job "adding $b" -X POST "$B/api/bridges" -d "{\"type\":\"$b\"}"
+  if ! out=$(job "adding $b" -X POST "$B/api/bridges" -d "{\"type\":\"$b\"}" 2>&1); then
+    echo "$out"
+    # Honeycomb 0.0.1 looked for the Instagram bridge under a name its image
+    # doesn't use, so there it can only be added after the upgrade.
+    [ "$b" = instagram ] && grep -q 'stat /usr/bin/mautrix-instagram: no such file' <<<"$out" || exit 1
+    echo "   This Honeycomb can't run it. Adding it after the upgrade instead."
+    LATE=$b
+    continue
+  fi
+  echo "$out"
 done
 
 step "Turning on MAS, push and calls"
@@ -123,6 +133,9 @@ api -X POST "$B/api/login" -d "{\"password\":\"$PW\"}" | grep -q '"ok":true' || 
 sleep 15 # its start-up check of the services
 [ "$(running)" = "$BEFORE" ] || { diff <(echo "$BEFORE") <(running); fail "services moved without a backup"; }
 healthy || fail "not healthy under the new Honeycomb"
+if [ -n "$LATE" ]; then
+  job "adding $LATE" -X POST "$B/api/bridges" -d "{\"type\":\"$LATE\"}"
+fi
 
 step "Updating every service from the Updates page"
 UP=$(api "$B/api/updates")
