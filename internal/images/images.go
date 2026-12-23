@@ -42,8 +42,12 @@ func Get(service string) string {
 }
 
 // Version is the version in an image's tag, like v26.12 for
-// mautrix/meta:ig-v26.12.
+// mautrix/meta:ig-v26.12. An image named by digest has no version, so it's
+// "build" and the start of the digest.
 func Version(image string) string {
+	if _, digest, ok := strings.Cut(image, "@sha256:"); ok {
+		return "build " + digest[:min(len(digest), 8)]
+	}
 	_, tag, _ := strings.Cut(image[strings.LastIndex(image, "/")+1:], ":")
 	return strings.TrimPrefix(tag, "ig-")
 }

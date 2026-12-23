@@ -106,7 +106,7 @@ func (m *Manager) bridgeExample(image string) (map[string]any, error) {
 	return yamlx.Parse(data)
 }
 
-// generateExample asks the bridge binary for its full example config, so
+// generateExample asks the bridge for its full example config, so
 // every option the pinned version supports shows up in the Advanced view.
 func (m *Manager) generateExample(ctx context.Context, t bridges.Type, image string, log func(string, ...any)) error {
 	dest := m.examplePath(image)
@@ -125,8 +125,7 @@ func (m *Manager) generateExample(ctx context.Context, t bridges.Type, image str
 	defer os.RemoveAll(dir)
 	code, out, err := m.runOnce(ctx, docker.ContainerSpec{
 		Image:      image,
-		Entrypoint: []string{t.Binary},
-		Cmd:        []string{"-e", "-c", "/out/example.yaml"},
+		Entrypoint: t.ExampleCommand("/out/example.yaml"),
 		Binds:      []string{m.paths.host("bridges", ".examples", filepath.Base(dir)) + ":/out"},
 		Labels:     map[string]string{docker.ManagedLabel: "true", docker.ServiceLabel: "bridge-example"},
 	}, time.Minute)
@@ -316,8 +315,17 @@ func (m *Manager) bridgeSpec(svc string, s settings.Settings, configHash string)
 // BridgeStatus is one bridge instance as the Bridges page shows it.
 type BridgeStatus struct {
 	settings.Bridge
-	Title    string `json:"title"`
-	Image    string `json:"image"`
+	Title string `json:"title"`
+	Image string `json:"image"`
+	// Version is Image's, to show, and VersionID the same to choose it by. It
+	// has no VersionID when it isn't one of mautrix's versions.
+	Version   string `json:"version"`
+	VersionID string `json:"versionId"`
+	// Newest is the newest version, and Update how Version compares with it
+	// (an ImageUpdate state).
+	Newest   string `json:"newest"`
+	Update   string `json:"update"`
+	Failed   bool   `json:"failed"`
 	State    string `json:"state"`
 	Health   string `json:"health"`
 	Prefix   string `json:"prefix"`
@@ -333,6 +341,11 @@ func (m *Manager) Bridges(ctx context.Context) []BridgeStatus {
 		st := BridgeStatus{Bridge: b, State: "disabled"}
 		if t, ok := bridges.Lookup(b.Type); ok {
 			st.Title, st.Image = t.Title, bridgeImage(b, t)
+			st.Version, st.VersionID = imageVersion(st.Image), t.VersionID(st.Image)
+			var newest string
+			st.Update, newest = bridgeState(b, t, m.latestImage(t))
+			st.Newest = imageVersion(newest)
+			st.Failed = b.FailedImage != "" && b.FailedImage == newest
 		}
 		if base, err := m.Base(BridgeService(b.ID), s); err == nil {
 			st.Editable = true
@@ -353,11 +366,35 @@ func (m *Manager) Bridges(ctx context.Context) []BridgeStatus {
 	return out
 }
 
+// NewBridge is a bridge to add.
+type NewBridge struct {
+	Type string `json:"type"`
+	ID   string `json:"id"`
+	// Version pins the bridge to a version. Empty follows the newest.
+	Version string `json:"version"`
+	// Values are settings to start with, by path. The type's Setup ones are
+	// required.
+	Values map[string]any `json:"values"`
+}
+
 // AddBridge creates a new instance of a bridge type and starts it.
-func (m *Manager) AddBridge(ctx context.Context, typeID, id string, log func(string, ...any)) error {
+func (m *Manager) AddBridge(ctx context.Context, nb NewBridge, log func(string, ...any)) error {
+	typeID, id := nb.Type, nb.ID
 	t, ok := bridges.Lookup(typeID)
 	if !ok {
 		return fmt.Errorf("unknown bridge type %q", typeID)
+	}
+	if err := bridges.CheckSetup(t, nb.Values); err != nil {
+		return err
+	}
+	if UpdateChecks() && m.VersionStatus().Checked.IsZero() {
+		if err := m.CheckVersions(ctx); err != nil {
+			log("Warning: %v", err)
+		}
+	}
+	image, err := m.pickImage(t, nb.Version)
+	if err != nil {
+		return err
 	}
 	if err := bridges.ValidateInstanceID(id); err != nil {
 		return err
@@ -374,9 +411,38 @@ func (m *Manager) AddBridge(ctx context.Context, typeID, id string, log func(str
 	}
 	next := s
 	next.Bridges = append(append([]settings.Bridge{}, s.Bridges...), settings.Bridge{
-		ID: id, Type: t.ID, Enabled: true, Image: t.Image, Secrets: settings.NewBridgeSecrets(),
+		ID: id, Type: t.ID, Enabled: true, Image: image, Pinned: nb.Version != "", Secrets: settings.NewBridgeSecrets(),
 	})
-	return m.enableBridge(ctx, s, next, id, log)
+	if len(nb.Values) == 0 {
+		return m.enableBridge(ctx, s, next, id, log)
+	}
+	// The values are overrides on the bridge's own defaults, like any edit.
+	if err := m.generateExample(ctx, t, image, log); err != nil {
+		return err
+	}
+	svc := BridgeService(id)
+	before, err := m.Overrides(svc)
+	if err != nil {
+		return err
+	}
+	base, err := m.Base(svc, next)
+	if err != nil {
+		return err
+	}
+	cfg := before.Apply(base)
+	if _, err := bridges.SetOptions(t.ID, cfg, nb.Values); err != nil {
+		return err
+	}
+	if err := m.writeOverrides(svc, yamlx.Diff(base, cfg)); err != nil {
+		return err
+	}
+	if err := m.enableBridge(ctx, s, next, id, log); err != nil {
+		if werr := m.writeOverrides(svc, before); werr != nil {
+			log("Couldn't put %s's settings back: %v", id, werr)
+		}
+		return err
+	}
+	return nil
 }
 
 // SetBridgeEnabled starts or stops an existing instance.

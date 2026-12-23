@@ -65,7 +65,7 @@ func TestPinBridgeImages(t *testing.T) {
 			t.Errorf("%s: %s, want %s", s.Bridges[i].ID, s.Bridges[i].Image, want)
 		}
 	}
-	for _, u := range Updates(s) {
+	for _, u := range m.Updates() {
 		if u.Service == "bridge-whatsapp" && u.State != "available" {
 			t.Errorf("the old WhatsApp bridge isn't offered an update: %+v", u)
 		}

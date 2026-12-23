@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
 	"sync"
 	"time"
 
@@ -31,7 +30,7 @@ var releaseCache struct {
 // latestRelease asks GitHub at most every six hours.
 // HONEYCOMB_UPDATE_CHECK=off turns it off.
 func latestRelease(ctx context.Context) (*release, string) {
-	if os.Getenv("HONEYCOMB_UPDATE_CHECK") == "off" {
+	if !stack.UpdateChecks() {
 		return nil, "Checking for new Honeycomb releases is turned off (HONEYCOMB_UPDATE_CHECK=off)."
 	}
 	c := &releaseCache
@@ -79,9 +78,17 @@ func (s *Server) getUpdates(w http.ResponseWriter, r *http.Request) {
 		hc["note"] = msg
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"services":  stack.Updates(s.Settings.Get()),
+		"services":  s.Stack.Updates(),
+		"bridges":   s.Stack.VersionStatus(),
 		"honeycomb": hc,
 	})
+}
+
+// checkUpdates asks for new bridge versions now, then answers like getUpdates.
+func (s *Server) checkUpdates(w http.ResponseWriter, r *http.Request) {
+	// A failure is part of the answer: VersionStatus holds it.
+	_ = s.Stack.CheckVersions(r.Context())
+	s.getUpdates(w, r)
 }
 
 func (s *Server) runUpdates(w http.ResponseWriter, r *http.Request) {

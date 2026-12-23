@@ -28,7 +28,8 @@ Honeycomb is a single Go binary with the web UI built in. It runs in its own con
 | `internal/yamlx` | Layers Advanced-view overrides on generated config, and diffs an edited file back into overrides. |
 | `internal/docker` | A small Engine API client over the socket or `DOCKER_HOST=tcp://…`. |
 | `internal/stack` | Owns the services: install, reconcile, validate, apply with health check and rollback, history. Adds, turns on and off, and removes bridges. |
-| `internal/bridges` | The bridge catalogue (pinned images), each bridge's generated config and Synapse registration, and the guard rails for bridge edits. |
+| `internal/registry` | Reads image versions from a container registry, for the bridges' updates. |
+| `internal/bridges` | The bridge catalogue (images and how each is versioned), each bridge's generated config and Synapse registration, and the guard rails for bridge edits. |
 | `internal/proxy` | Generates Caddy, nginx and Traefik config, and the `.well-known` bodies. |
 | `internal/checks` | DNS, client API, `.well-known`, federation and post-quantum key exchange checks from outside. |
 | `internal/ai` | AI access: API keys, the OAuth sign-in page, the MCP tools, and the Matrix sessions (with encryption) they use. |
@@ -53,7 +54,7 @@ Every bridge is an instance with its own ID (`whatsapp`, `meta`, `instagram`, or
 
 Adding a bridge:
 
-1. Pull the pinned upstream image (`dock.mau.dev/mautrix/...`).
+1. Pull the upstream image (`dock.mau.dev/mautrix/...`), the newest release or the one that was picked.
 2. Run the bridge binary once with `-e` to get its full example config, cached per image in `bridges/.examples/`. This is the base, so every option the version supports shows up in Advanced.
 3. Create a PostgreSQL role and database `bridge_<id>` (a throwaway `psql` container on the `honeycomb` network).
 4. Layer Honeycomb's wiring on the example (homeserver address, appservice tokens, database, provisioning secret, double puppeting) and Nectar's preset (`ghost_extra_profile_info` and phone numbers on, so contacts merge across networks; encryption allowed by default; backfill on).
@@ -63,6 +64,10 @@ Adding a bridge:
 The instance named after its type keeps the bridge's default user prefix (`whatsapp_`); other instances use their ID (`whatsappwork_`). The prefix, bot name, tokens, port and provisioning secret are locked in Advanced, because changing them breaks existing chats or Honeycomb's link to the bridge.
 
 Double puppeting uses one shared appservice (`doublepuppet.yaml`, no URL) whose token every bridge gets as `as_token:<token>`, so messages you send from the phone apps show as you.
+
+Discord and Google Chat are on mautrix's older frameworks (`Type.Framework`). `internal/bridges/frameworks.go` knows where those keep the same settings, and copies the example config out of the image because they can't print it. `internal/api/oldlogin.go` answers the current login API on their behalf, so the UI, the portal and Nectar don't need to know. When mautrix rewrites one, its versions change from `v0.7.7` to the dated kind; `Type.Releases` keeps Honeycomb from moving to those until the catalogue entry is changed. Encryption is only turned on where the bridge has `msc4190`, since the other way of making its device stops working under MAS.
+
+Versions are in `internal/stack/versions.go`. `CheckVersions` lists release tags from the registry (IRC has none, so it takes the digest of `latest`) and keeps them in memory; `internal/images` is the floor, so there's something to run offline. `settings.Bridge.Image` is always the exact image that runs, `Pinned` holds it there, and `FailedImage` remembers a release that didn't start. `cmd/honeycomb` checks `AutoUpdateDue` every minute, after `BackupDue`, and starts `AutoUpdate` as a normal job.
 
 Bridge logins go through Honeycomb: `/api/bridges/<id>/provision/v3/...` forwards only the login routes of the bridge's provisioning API, adds the shared secret and `user_id=<admin Matrix ID>`, and never sends the secret to the browser. Honeycomb joins the `honeycomb` network at start (`HONEYCOMB_CONTAINER`, or its hostname) to reach the bridges by name.
 
@@ -131,7 +136,7 @@ With a backup password (`backup.password` in the settings), every file but the m
 
 Restore only runs before setup is complete. For an encrypted backup it first reads the data archive through, so a wrong password or a damaged file changes nothing. It removes the half-made PostgreSQL, unpacks the data folder (the settings file included, which `Store.Reload` reads back), starts PostgreSQL with the backup's password, recreates each database and its role, `pg_restore`s it with `--role`, regenerates the bridges' example configs and reconciles.
 
-`internal/stack/updates.go` compares each service's image in the settings with the one this release pins. Only a same-repository, numerically older tag counts as an update; anything else is "custom" and left alone. An update makes a database-only backup, then goes through the usual apply path for that service (ApplySettings, ApplyAuth, ApplyPush, ApplyCalls, or a bridge refresh), so the old image comes back if the new one doesn't start.
+`internal/stack/updates.go` compares each service's image in the settings with the one this release pins, or for bridges the newest release known. Only a same-repository, numerically older tag counts as an update; anything else is "custom" and left alone. An update makes a database-only backup, then goes through the usual apply path for that service (ApplySettings, ApplyAuth, ApplyPush, ApplyCalls, or a bridge refresh), so the old image comes back if the new one doesn't start.
 
 ### New versions of what Honeycomb runs
 
@@ -143,7 +148,7 @@ Every pinned image is in `internal/images/docker-compose.yml`, which the code em
 
 A person merges these, and a comment on the pull request says so: a new major version (the bridges are numbered by date, so theirs don't count), and changes to `.github/workflows`, which GitHub doesn't let a workflow merge. A new PostgreSQL major version isn't offered at all, because it can't read the old one's data; that needs a dump and restore built into Honeycomb first.
 
-Merging an update never touches a running server. It reaches people with the next Honeycomb image, and then waits on their Updates page, which backs up the databases before it changes anything. The tests can't sign in to WhatsApp, Signal and the rest, so a bridge that starts but no longer talks to its network would get through; the backup is the way back.
+Merging an update never touches a running server. It reaches people with the next Honeycomb image, and then waits on their Updates page, which backs up the databases before it changes anything. Bridges are the exception: they follow mautrix's releases directly (see [Bridges](#bridges)), usually before CI here has tested them, because networks break old bridges faster than Honeycomb is released. The tests can't sign in to WhatsApp, Signal and the rest, so a bridge that starts but no longer talks to its network would get through; the backup is the way back.
 
 Honeycomb finds its own host data path by inspecting its own container (hostname, or `HONEYCOMB_CONTAINER`) and reading the source of the `/data` mount.
 

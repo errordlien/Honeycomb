@@ -123,7 +123,8 @@ func run() error {
 		}
 	}()
 
-	go scheduleBackups(ctx, store, mgr, runner)
+	go scheduleJobs(ctx, store, mgr, runner)
+	go checkVersions(ctx, mgr)
 
 	ai.Version = api.Version
 	assistants, err := ai.New(store, mgr, filepath.Join(dataDir, "ai"), a.Sign)
@@ -197,10 +198,29 @@ func selfContainer() string {
 	return h
 }
 
-// scheduleBackups starts the scheduled backup when it's due, as a job the
-// UI can follow. A busy moment (another job running) is retried a minute
-// later.
-func scheduleBackups(ctx context.Context, store *settings.Store, mgr *stack.Manager, runner *jobs.Runner) {
+// checkVersions keeps the list of bridge versions fresh for the UI.
+func checkVersions(ctx context.Context, mgr *stack.Manager) {
+	if !stack.UpdateChecks() {
+		return
+	}
+	for {
+		wait := 6 * time.Hour
+		if err := mgr.CheckVersions(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("Bridge versions: %v", err)
+			wait = time.Hour
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+}
+
+// scheduleJobs starts the scheduled backup and the bridges' updates when
+// they're due, as jobs the UI can follow. A busy moment (another job running)
+// is retried a minute later.
+func scheduleJobs(ctx context.Context, store *settings.Store, mgr *stack.Manager, runner *jobs.Runner) {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for {
@@ -210,12 +230,29 @@ func scheduleBackups(ctx context.Context, store *settings.Store, mgr *stack.Mana
 		case <-t.C:
 		}
 		s := store.Get()
-		if !s.SetupComplete || !stack.BackupDue(s.Backup, time.Now()) {
+		if !s.SetupComplete {
 			continue
 		}
-		runner.Start("Scheduled backup", func(ctx context.Context, log func(string, ...any)) error {
-			_, err := mgr.Backup(ctx, "scheduled", true, log)
-			return err
-		})
+		if stack.BackupDue(s.Backup, time.Now()) {
+			runner.Start("Scheduled backup", func(ctx context.Context, log func(string, ...any)) error {
+				_, err := mgr.Backup(ctx, "scheduled", true, log)
+				return err
+			})
+			continue
+		}
+		if _, busy := runner.Active(); busy || !stack.AutoUpdateDue(s, time.Now()) {
+			continue
+		}
+		if err := mgr.CheckVersions(ctx); err != nil {
+			log.Printf("Bridge versions: %v", err) // go on with what's known
+		}
+		if len(mgr.AutoUpdates()) > 0 {
+			if _, err := runner.Start("Update bridges", mgr.AutoUpdate); err != nil {
+				continue
+			}
+		}
+		if err := mgr.AutoUpdateChecked(); err != nil {
+			log.Printf("Saving the time of the bridge update check: %v", err)
+		}
 	}
 }

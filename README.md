@@ -21,7 +21,8 @@ This is **milestone 7**: everything from M1 (the controller, a fresh install of 
 | Advanced view: edit the real YAML, validate, apply, roll back | |
 | Caddy, nginx and Traefik config, plus outside checks | |
 | Post-quantum key exchange on every public address (your proxy does it; the checks show whether it does) | |
-| Bridges: WhatsApp, Signal, Messenger, Instagram, LinkedIn, Google Messages, with logins in the browser | |
+| Bridges: every mautrix bridge that runs in Docker (WhatsApp, Signal, Messenger, Instagram, LinkedIn, Google Messages, Telegram, Discord, Slack, X, Google Voice, Google Chat, Bluesky, Zulip, IRC), with logins in the browser | |
+| Bridges follow mautrix's newest release by themselves, or stay on a version you pin | |
 | Sign-in through MAS: passwords and any OIDC provider (Authentik, Google, GitHub), accounts moved over from Synapse | |
 | Push for Nectar through Sygnal and Firebase, with a test button | |
 | Users: create, invite, reset passwords, make admin, deactivate, with or without MAS | |
@@ -95,7 +96,7 @@ Everything else is in **Advanced**, which shows the real `homeserver.yaml`:
 
 ## Bridges
 
-The **Bridges** page adds, turns on and off, and removes bridges. Each runs as its own container (`honeycomb-bridge-<name>`) on a pinned upstream mautrix image, with its own PostgreSQL database.
+The **Bridges** page adds, turns on and off, and removes bridges. Each runs as its own container (`honeycomb-bridge-<name>`) on mautrix's own image, with its own PostgreSQL database.
 
 ![Bridges](docs/images/bridges.png)
 
@@ -103,6 +104,8 @@ The **Bridges** page adds, turns on and off, and removes bridges. Each runs as i
 - **Add** registers the bridge with Synapse (Synapse restarts), starts it and waits for it to report ready. If it doesn't, Synapse goes back to how it was.
 - Bridges come set up the way Nectar expects: phone numbers on contacts so people merge across networks, encryption on, backfill on, and double puppeting so messages you send from the phone apps show as you.
 - You can run two of the same kind, like the Messenger and Instagram pair, or a work and a personal WhatsApp. Name the second one (say `whatsappwork`) and its contacts get their own prefix (`@whatsappwork_…`).
+- **Versions**: a bridge follows mautrix's newest release. Honeycomb looks for new ones every six hours and moves the bridges overnight, an hour after the scheduled backup hour (4 am unless you changed it). It backs up the databases first, and a release that doesn't start here is undone and not tried again by itself. **Version** on each bridge pins it to a release instead, or goes back to the newest. Images you set yourself are left alone, and `HONEYCOMB_UPDATE_CHECK=off` turns both the looking and the moving off. A release that starts but can't talk to its network any more isn't noticed; pin the one before, or restore the backup.
+- **Telegram** needs your own API ID and hash, free from [my.telegram.org/apps](https://my.telegram.org/apps). **Discord** and **Google Chat** still run on mautrix's older frameworks: they log in and update like the rest, but Google Chat's chats aren't encrypted on your server, and Discord servers are added by sending the bridge bot `guilds`. **IRC** has no releases yet, so it runs mautrix's newest build. iMessage isn't here because its bridge only runs on a Mac.
 - **Settings** on each bridge is a simple form for what people change: how much history to bring in, encryption for new chats, a space per account, contact name format, and each network's own options (WhatsApp history sync and status updates, Signal contact photos, and so on). It saves through the same checks and rollback as Advanced, as overrides.
 - Bridge bots get Honeycomb's own avatars, uploaded to your server, instead of fetching mautrix's defaults from maunium.net.
 - Each bridge has its own page in **Advanced** with the full `config.yaml`, history and automatic rollback. The keys that link it to Synapse and Honeycomb, and the contact prefix, are locked.
