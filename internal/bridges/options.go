@@ -67,6 +67,17 @@ var commonOptions = []Option{
 		Help:  "Chats are end-to-end encrypted between your devices and the bridge. Existing chats keep their setting."},
 }
 
+// telegramKeys are asked for when a Telegram bridge is added: it won't start
+// with the placeholders in its example config.
+var telegramKeys = []Option{
+	{Path: "network.api_id", Group: GroupNetwork, Kind: "int", Min: intp(1),
+		Label: "Telegram API ID",
+		Help:  "The number under App api_id at my.telegram.org/apps."},
+	{Path: "network.api_hash", Group: GroupNetwork, Kind: "text",
+		Label: "Telegram API hash",
+		Help:  "The long code under App api_hash on the same page."},
+}
+
 // networkOptions are each bridge's own settings, under network.* in its config.
 var networkOptions = map[string][]Option{
 	"whatsapp": {
@@ -124,6 +135,74 @@ var networkOptions = map[string][]Option{
 		{Path: "network.sync.create_limit", Group: GroupHistory, Kind: "int", Min: intp(0),
 			Label: "Chats to bring in at login"},
 	},
+	"telegram": append([]Option{
+		{Path: "network.sync.create_limit", Group: GroupHistory, Kind: "int", Min: intp(-1),
+			Label: "Chats to bring in at login",
+			Help:  "-1 brings in every chat."},
+		{Path: "network.bridge_communities", Group: GroupChats, Kind: "bool",
+			Label: "Bridge communities as spaces"},
+		{Path: "network.contact_names", Group: GroupChats, Kind: "bool",
+			Label: "Use the names in your Telegram contacts"},
+		{Path: "network.disable_view_once", Group: GroupPrivacy, Kind: "bool",
+			Label: "Don't bridge view-once media"},
+	}, telegramKeys...),
+	"slack": {
+		{Path: "network.backfill.conversation_count", Group: GroupHistory, Kind: "int", Min: intp(-1),
+			Label: "Chats to bring in at login",
+			Help:  "-1 brings in every chat Slack lists."},
+		{Path: "network.dm_only", Group: GroupChats, Kind: "bool",
+			Label: "Only bridge direct messages",
+			Help:  "Leave channels out."},
+		{Path: "network.mute_channels_by_default", Group: GroupChats, Kind: "bool",
+			Label: "Mute channels when they're first bridged"},
+	},
+	"twitter": {
+		{Path: "network.conversation_sync_limit", Group: GroupHistory, Kind: "int", Min: intp(-1),
+			Label: "Chats to bring in at login",
+			Help:  "-1 brings in every chat."},
+	},
+	"gvoice": {
+		{Path: "network.initial_thread_sync_count", Group: GroupHistory, Kind: "int", Min: intp(-1),
+			Label: "Chats to bring in at login",
+			Help:  "-1 brings in every chat."},
+	},
+	"discord": {
+		{Path: "bridge.startup_private_channel_create_limit", Group: GroupHistory, Kind: "int", Min: intp(0),
+			Label: "Direct messages to bring in at login"},
+		{Path: "bridge.backfill.forward_limits.initial.dm", Group: GroupHistory, Kind: "int", Min: intp(0),
+			Label: "Messages per direct chat when it's first bridged"},
+		{Path: "bridge.backfill.forward_limits.initial.channel", Group: GroupHistory, Kind: "int", Min: intp(0),
+			Label: "Messages per channel when it's first bridged"},
+		{Path: "bridge.backfill.forward_limits.missed.dm", Group: GroupHistory, Kind: "int", Min: intp(-1),
+			Label: "Direct messages to catch up after downtime",
+			Help:  "-1 fetches everything that was missed."},
+		{Path: "bridge.backfill.forward_limits.missed.channel", Group: GroupHistory, Kind: "int", Min: intp(-1),
+			Label: "Channel messages to catch up after downtime",
+			Help:  "-1 fetches everything that was missed."},
+		{Path: "bridge.displayname_template", Group: GroupChats, Kind: "text",
+			Label: "Contact name format"},
+		{Path: "bridge.mute_channels_on_create", Group: GroupChats, Kind: "bool",
+			Label: "Mute channels when they're first bridged"},
+		{Path: "bridge.delivery_receipts", Group: GroupChats, Kind: "bool",
+			Label: "Delivery receipts",
+			Help:  "Show a tick from the bridge bot when your message reaches Discord."},
+		{Path: "bridge.encryption.default", Group: GroupPrivacy, Kind: "bool",
+			Label: "Encrypt new bridged chats"},
+		{Path: "bridge.forbid_dming_strangers", Group: GroupNetwork, Kind: "bool",
+			Label: "Don't message people who aren't your friends",
+			Help:  "Discord treats that as suspicious, so leave this on unless you need it."},
+	},
+	"googlechat": {
+		{Path: "bridge.initial_chat_sync", Group: GroupHistory, Kind: "int", Min: intp(0),
+			Label: "Chats to bring in at login"},
+		{Path: "bridge.backfill.initial_nonthread_limit", Group: GroupHistory, Kind: "int", Min: intp(0),
+			Label: "Messages per chat when it's first bridged"},
+		{Path: "bridge.displayname_template", Group: GroupChats, Kind: "text",
+			Label: "Contact name format"},
+		{Path: "bridge.delivery_receipts", Group: GroupChats, Kind: "bool",
+			Label: "Delivery receipts",
+			Help:  "Show a tick from the bridge bot when your message reaches Google Chat."},
+	},
 }
 
 // Options lists the form settings for a bridge type. Callers drop the ones
@@ -132,7 +211,21 @@ func Options(typeID string) []Option {
 	return append(append([]Option{}, commonOptions...), networkOptions[typeID]...)
 }
 
-// Lookup finds an option by path.
+// CheckSetup makes sure every setting the bridge can't start without is there.
+func CheckSetup(t Type, values map[string]any) error {
+	for _, o := range t.Setup {
+		v, ok := values[o.Path]
+		if !ok || v == nil || v == "" {
+			return fmt.Errorf("%s needs its %s", t.Title, o.Label)
+		}
+		if _, err := coerce(o, v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// lookupOption finds an option by path.
 func lookupOption(typeID, path string) (Option, bool) {
 	for _, o := range Options(typeID) {
 		if o.Path == path {
@@ -208,7 +301,7 @@ func coerce(o Option, raw any) (any, error) {
 		if len(s) > 500 || strings.ContainsAny(s, "\n\r") {
 			return nil, fmt.Errorf("%s must be one line", o.Label)
 		}
-		return s, nil
+		return strings.TrimSpace(s), nil
 	}
 	return nil, fmt.Errorf("unknown option kind %q", o.Kind)
 }

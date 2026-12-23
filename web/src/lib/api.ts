@@ -138,6 +138,16 @@ export interface BridgeType {
   version: string;
   loginHint: string;
   note?: string;
+  /** Settings the bridge can't start without. */
+  setup?: { path: string; label: string; help?: string; kind: 'int' | 'text' | 'bool'; min?: number }[];
+}
+
+/** When Honeycomb last looked for new bridge versions. */
+export interface VersionStatus {
+  on: boolean;
+  checked?: string;
+  error?: string;
+  hour: number;
 }
 
 export interface BridgeInstance {
@@ -151,12 +161,21 @@ export interface BridgeInstance {
   prefix: string;
   botUser: string;
   editable: boolean;
+  pinned: boolean;
+  version: string;
+  versionId: string;
+  newest: string;
+  update: ImageUpdate['state'];
+  failed: boolean;
 }
 
 export interface BridgesInfo {
   catalog: BridgeType[];
   bridges: BridgeInstance[];
   suggest: Record<string, string>;
+  /** Versions to pin, newest first, by bridge type. */
+  versions: Record<string, string[]>;
+  checks: VersionStatus;
   adminUser: string;
 }
 
@@ -439,12 +458,17 @@ export interface ImageUpdate {
   title: string;
   current: string;
   latest: string;
-  state: 'current' | 'available' | 'custom';
+  state: 'current' | 'available' | 'pinned' | 'custom';
+  auto: boolean;
+  failed: boolean;
+  currentVersion: string;
+  latestVersion: string;
   enabled: boolean;
 }
 
 export interface UpdatesInfo {
   services: ImageUpdate[];
+  bridges: VersionStatus;
   honeycomb: { current: string; latest?: string; url?: string; notes?: string; newer?: boolean; note?: string };
 }
 
@@ -497,3 +521,6 @@ export interface MyAI {
   problem?: string;
   approval?: AIApproval;
 }
+
+/** A bridge version for people to read: releases as they are, builds shortened. */
+export const versionName = (v: string) => (v.startsWith('sha256:') ? 'build ' + v.slice(7, 15) : v);

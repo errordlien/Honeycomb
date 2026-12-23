@@ -161,15 +161,12 @@ func guardBridge(svc string, s settings.Settings, base, tree map[string]any, res
 	errs, warns := bridges.Guard(s, b, tree)
 	res.Errors = append(res.Errors, errs...)
 	res.Warnings = append(res.Warnings, warns...)
-	baseAS, _ := base["appservice"].(map[string]any)
-	treeAS, _ := tree["appservice"].(map[string]any)
-	if !yamlx.Equal(baseAS["username_template"], treeAS["username_template"]) {
-		res.Errors = append(res.Errors, "appservice.username_template must stay as it is. Changing it renames every bridged contact and breaks existing chats.")
+	path, baseTmpl := bridges.UsernameTemplate(base)
+	if _, tmpl := bridges.UsernameTemplate(tree); tmpl != baseTmpl {
+		res.Errors = append(res.Errors, path+" must stay as it is. Changing it renames every bridged contact and breaks existing chats.")
 	}
-	baseBot, _ := baseAS["bot"].(map[string]any)
-	treeBot, _ := treeAS["bot"].(map[string]any)
-	if !yamlx.Equal(baseBot["username"], treeBot["username"]) {
-		res.Errors = append(res.Errors, "appservice.bot.username must stay as it is; Synapse's registration for this bridge uses it.")
+	if bridges.BotUsername(base) != bridges.BotUsername(tree) {
+		res.Errors = append(res.Errors, "the bridge bot's username must stay as it is; Synapse's registration for this bridge uses it.")
 	}
 }
 

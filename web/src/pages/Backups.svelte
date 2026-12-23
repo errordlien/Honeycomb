@@ -146,7 +146,7 @@
     {#if info.password}
       <label class="check"><input type="checkbox" bind:checked={noPassword} /> Stop encrypting backups</label>
     {/if}
-    <p class="muted small">Times are the server's local time (the TZ variable). Old backups beyond the number to keep are deleted after each new one.</p>
+    <p class="muted small">Times are the server's local time (the TZ variable). Old backups beyond the number to keep are deleted after each new one. The quick ones made before an update are extra: Honeycomb keeps the last three.</p>
     <div class="row">
       <button class="primary" onclick={save}>Save</button>
       <button onclick={backupNow} disabled={job?.state === 'running'}>Back up now</button>

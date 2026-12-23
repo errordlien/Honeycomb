@@ -79,6 +79,9 @@ type Settings struct {
 
 	// Bridges are the bridge instances, in the order they were added.
 	Bridges []Bridge `yaml:"bridges" json:"-"`
+	// BridgesChecked is when Honeycomb last did its daily look for new bridge
+	// versions to move to (RFC 3339).
+	BridgesChecked string `yaml:"bridges_checked,omitempty" json:"-"`
 	// DoublePuppet is the appservice that lets bridges act as you, so your
 	// messages sent from the real apps show as you, not a ghost.
 	DoublePuppet AppserviceSecrets `yaml:"double_puppet" json:"-"`
@@ -93,9 +96,13 @@ type Bridge struct {
 	ID      string `yaml:"id" json:"id"`
 	Type    string `yaml:"type" json:"type"`
 	Enabled bool   `yaml:"enabled" json:"enabled"`
-	// Image is the image the bridge runs. It only moves to the catalogue's
-	// version through the Updates page, which backs up first.
-	Image string `yaml:"image,omitempty" json:"image,omitempty"`
+	// Image is the image the bridge runs. It moves to newer versions by
+	// itself, after a backup, unless Pinned is set.
+	Image  string `yaml:"image,omitempty" json:"image,omitempty"`
+	Pinned bool   `yaml:"pinned,omitempty" json:"pinned"`
+	// FailedImage is a newer version that didn't start here. It isn't tried
+	// again by itself.
+	FailedImage string `yaml:"failed_image,omitempty" json:"-"`
 	// BotAvatar is the mxc:// URI of the bot avatar Honeycomb uploaded.
 	BotAvatar string `yaml:"bot_avatar,omitempty" json:"-"`
 	// Imported bridges keep the names they had on the old server, because

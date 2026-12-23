@@ -3,6 +3,7 @@ package stack
 import (
 	"testing"
 
+	"github.com/errordlien/honeycomb/internal/bridges"
 	"github.com/errordlien/honeycomb/internal/settings"
 )
 
@@ -33,7 +34,7 @@ func TestUpdatesList(t *testing.T) {
 	s.Synapse.Image = "matrixdotorg/synapse:v1.150.0"
 	s.Bridges = []settings.Bridge{{ID: "whatsapp", Type: "whatsapp", Enabled: true, Image: "dock.mau.dev/mautrix/whatsapp:v26.01"}}
 	got := map[string]ImageUpdate{}
-	for _, u := range Updates(s) {
+	for _, u := range updates(s, func(t bridges.Type) string { return t.Image }) {
 		got[u.Service] = u
 	}
 	if got["synapse"].State != "available" || got["sygnal"].State != "current" || got["sygnal"].Enabled {

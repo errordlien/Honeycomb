@@ -133,7 +133,9 @@ func (c *Client) ImageExists(ctx context.Context, ref string) (bool, error) {
 // Pull downloads an image, reporting progress lines to progress (may be nil).
 func (c *Client) Pull(ctx context.Context, ref string, progress func(string)) error {
 	name, tag := ref, "latest"
-	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
+	if n, digest, ok := strings.Cut(ref, "@"); ok {
+		name, tag = n, digest
+	} else if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
 		name, tag = ref[:i], ref[i+1:]
 	}
 	resp, err := c.do(ctx, http.MethodPost, "/images/create", url.Values{"fromImage": {name}, "tag": {tag}}, nil)

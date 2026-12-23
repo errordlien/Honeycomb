@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { followJob, get, post, put, type BridgeInstance, type BridgesInfo, type Job, type Settings } from '../lib/api';
+  import { followJob, get, post, put, versionName, type BridgeInstance, type BridgesInfo, type Job, type Settings } from '../lib/api';
   import JobLog from '../lib/JobLog.svelte';
   import BridgeLogin from '../lib/BridgeLogin.svelte';
   import BridgeSettings from '../lib/BridgeSettings.svelte';
+  import BridgeVersion from '../lib/BridgeVersion.svelte';
 
   let info = $state<BridgesInfo | null>(null);
   let serverName = $state('');
@@ -12,10 +13,11 @@
   let error = $state('');
   let logsFor = $state('');
   let logs = $state('');
-  let adding = $state<{ type: string; id: string } | null>(null);
+  let adding = $state<{ type: string; id: string; version: string; values: Record<string, string | number | null> } | null>(null);
   let removing = $state<{ id: string; deleteData: boolean } | null>(null);
   let loginFor = $state('');
   let settingsFor = $state('');
+  let versionFor = $state('');
 
   let busy = $derived(job?.state === 'running');
   let typeTitle = (id: string) => info?.catalog.find((t) => t.id === id)?.title ?? id;
@@ -52,15 +54,24 @@
   }
 
   function startAdd(type: string) {
-    adding = { type, id: info?.suggest[type] ?? type };
+    adding = { type, id: info?.suggest[type] ?? type, version: '', values: {} };
   }
 
   async function add() {
     if (!adding) return;
-    const { type, id } = adding;
+    const { type, id, version, values } = adding;
     adding = null;
-    await run('/api/bridges', { type, id });
+    await run('/api/bridges', { type, id, version, values });
   }
+
+  async function setVersion(id: string, version: string) {
+    if (await run(`/api/bridges/${id}/version`, { version })) versionFor = '';
+  }
+
+  let setupMissing = $derived.by(() => {
+    const a = adding;
+    return !!a && !!info?.catalog.find((t) => t.id === a.type)?.setup?.some((o) => !a.values[o.path]);
+  });
 
   async function remove() {
     if (!removing) return;
@@ -105,7 +116,7 @@
 <h1>Bridges</h1>
 <p class="muted">
   Bridges connect your Matrix account to other networks. Honeycomb runs each one as its own container with its own
-  database, keeps it on a tested version, and sets it up the way Nectar expects: phone numbers on contacts so
+  database, keeps it on mautrix's newest release unless you pin a version, and sets it up the way Nectar expects: phone numbers on contacts so
   people merge across networks, encryption on, and your own messages from the phone apps shown as you.
 </p>
 
@@ -140,7 +151,13 @@
         {#if b.id !== b.type}<span class="muted">· {b.id}</span>{/if}
         <div class="muted small">
           {#if b.botUser}Bot {b.botUser} · contacts appear as @{b.prefix}…{/if}
-          {#if b.image}<br />{b.image}{/if}
+          {#if b.version}
+            <br />{b.update === 'custom' ? b.image : versionName(b.version)}
+            {#if b.update === 'custom'}· your own image
+            {:else if b.pinned}· pinned{#if b.newest !== b.version}, newest is {versionName(b.newest)}{/if}
+            {:else if b.update === 'available'}· {b.failed ? `${versionName(b.newest)} didn't start here, so it stayed on this one` : `${versionName(b.newest)} is out`}
+            {:else}· newest{/if}
+          {/if}
         </div>
       </div>
       <span class={['pill', pill(b)[0]]}>{pill(b)[1]}</span>
@@ -157,10 +174,14 @@
       {#if b.enabled && b.editable}
         <button onclick={() => (settingsFor = settingsFor === b.id ? '' : b.id)}>{settingsFor === b.id ? 'Close settings' : 'Settings'}</button>
       {/if}
+      <button onclick={() => (versionFor = versionFor === b.id ? '' : b.id)}>{versionFor === b.id ? 'Close version' : 'Version'}</button>
       <button onclick={() => showLogs(b.id)}>{logsFor === b.id ? 'Hide logs' : 'Logs'}</button>
       {#if b.editable && b.enabled}<a class="button" href={'#advanced/bridge-' + b.id}>Advanced</a>{/if}
       <button class="danger" onclick={() => (removing = { id: b.id, deleteData: false })} disabled={busy}>Remove</button>
     </div>
+    {#if versionFor === b.id && info}
+      <BridgeVersion bridge={b} versions={info.versions[b.type] ?? []} checks={info.checks} {busy} onsave={(v) => setVersion(b.id, v)} />
+    {/if}
     {#if settingsFor === b.id}
       <BridgeSettings bridge={b.id} />
     {/if}
@@ -191,7 +212,7 @@
       <div class="type">
         <div class="row">
           <strong class="grow">{t.title}</strong>
-          <span class="muted small">{t.version}</span>
+          <span class="muted small">{versionName(info?.versions[t.id]?.[0] ?? t.version)}</span>
         </div>
         <p class="muted small">{t.loginHint}</p>
         {#if t.note}<p class="small warnline">{t.note}</p>{/if}
@@ -205,8 +226,28 @@
                 : `Contacts appear as @${adding.id}_…, so this can run next to another ${t.title} bridge.`}
             </small>
           </label>
+          {#each t.setup ?? [] as o (o.path)}
+            <label>
+              <span class="small">{o.label}</span>
+              {#if o.kind === 'int'}
+                <input type="number" min={o.min} step="1" bind:value={adding.values[o.path]} />
+              {:else}
+                <input type="text" bind:value={adding.values[o.path]} autocomplete="off" spellcheck="false" />
+              {/if}
+              {#if o.help}<small>{o.help}</small>{/if}
+            </label>
+          {/each}
+          {#if (info?.versions[t.id]?.length ?? 0) > 0}
+            <label>
+              <span class="small">Version</span>
+              <select bind:value={adding.version}>
+                <option value="">Newest, and keep it up to date</option>
+                {#each info?.versions[t.id] ?? [] as v}<option value={v}>Pin to {versionName(v)}</option>{/each}
+              </select>
+            </label>
+          {/if}
           <div class="row">
-            <button class="primary" onclick={add} disabled={busy}>Add {t.title}</button>
+            <button class="primary" onclick={add} disabled={busy || setupMissing}>Add {t.title}</button>
             <button onclick={() => (adding = null)}>Cancel</button>
           </div>
         {:else}
@@ -218,7 +259,7 @@
     {/each}
   </div>
   <p class="muted small">
-    WeChat and IRC aren't here yet. Adding a bridge downloads it, sets up its database, registers it with Synapse
+    WeChat isn't here yet, and neither is iMessage, whose bridge only runs on a Mac. Adding a bridge downloads it, sets up its database, registers it with Synapse
     (which restarts) and starts it. If it doesn't come up, everything is put back.
   </p>
 </div>
