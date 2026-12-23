@@ -218,7 +218,7 @@ func (m *Manager) SetBridgeVersion(ctx context.Context, id, version string, log 
 	pinned := version != ""
 	if cur := bridgeImage(b, t); cur != image {
 		log("Backing up first, so this can be undone")
-		bk, err := m.Backup(ctx, "before changing "+id+"'s version", false, log)
+		bk, err := m.Backup(ctx, beforeChange+"changing "+id+"'s version", false, log)
 		if err != nil {
 			return fmt.Errorf("the backup failed, so nothing was changed: %w", err)
 		}

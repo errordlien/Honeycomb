@@ -191,9 +191,10 @@ func versionParts(t string) ([]int, bool) {
 // CompareVersions is compareTags for Honeycomb's own releases.
 func CompareVersions(a, b string) int { return compareTags(a, b) }
 
-// Update moves the given services to their newest images. It backs up the databases first (without uploads, to keep it quick), then
-// applies each change the usual way, so a service that doesn't come up is
-// rolled back to its old image.
+// Update moves the given services to their newest images. It backs up the
+// databases first (without uploads, to keep it quick), then applies each change
+// the usual way, so a service that doesn't come up is rolled back to its old
+// image.
 func (m *Manager) Update(ctx context.Context, services []string, log func(string, ...any)) error {
 	want := map[string]bool{}
 	for _, svc := range services {
@@ -219,7 +220,7 @@ func (m *Manager) Update(ctx context.Context, services []string, log func(string
 // fails doesn't stop the ones after it.
 func (m *Manager) runUpdates(ctx context.Context, todo []ImageUpdate, keepGoing bool, log func(string, ...any)) error {
 	log("Backing up first, so the update can be undone")
-	b, err := m.Backup(ctx, "before updating", false, log)
+	b, err := m.Backup(ctx, beforeChange+"updating", false, log)
 	if err != nil {
 		return fmt.Errorf("the backup before the update failed, so nothing was updated: %w", err)
 	}

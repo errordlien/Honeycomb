@@ -215,7 +215,7 @@ func Options(typeID string) []Option {
 func CheckSetup(t Type, values map[string]any) error {
 	for _, o := range t.Setup {
 		v, ok := values[o.Path]
-		if !ok {
+		if !ok || v == nil || v == "" {
 			return fmt.Errorf("%s needs its %s", t.Title, o.Label)
 		}
 		if _, err := coerce(o, v); err != nil {

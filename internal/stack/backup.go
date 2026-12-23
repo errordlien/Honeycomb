@@ -210,19 +210,36 @@ func (m *Manager) installSealer() error {
 	return nil
 }
 
+// Backups made before a version change have a reason that starts like this.
+const beforeChange = "before "
+
+// keepBeforeChange is how many of those to keep. They have no uploads and
+// bridges can move every night, so they don't count towards the number people
+// chose: they'd push out the full backups.
+const keepBeforeChange = 3
+
+// oldBackups returns the names to delete from a list that's newest first.
+func oldBackups(list []BackupInfo, keep int) []string {
+	var old []string
+	left := map[bool]int{false: keep, true: keepBeforeChange}
+	for _, b := range list {
+		change := strings.HasPrefix(b.Reason, beforeChange)
+		if left[change]--; left[change] < 0 {
+			old = append(old, b.Name)
+		}
+	}
+	return old
+}
+
 // prune deletes the oldest backups beyond the number to keep.
 func (m *Manager) prune(ctx context.Context, s settings.Settings, folder string, log func(string, ...any)) error {
 	list, err := m.listBackups(ctx, s, folder)
 	if err != nil {
 		return err
 	}
-	keep := max(s.Backup.Keep, 1)
-	if len(list) <= keep {
+	old := oldBackups(list, max(s.Backup.Keep, 1))
+	if len(old) == 0 {
 		return nil
-	}
-	var old []string
-	for _, b := range list[keep:] { // newest first
-		old = append(old, b.Name)
 	}
 	code, out, err := m.runOnce(ctx, docker.ContainerSpec{
 		Image:      s.Postgres.Image,
@@ -237,7 +254,7 @@ func (m *Manager) prune(ctx context.Context, s settings.Settings, folder string,
 	if code != 0 {
 		return errors.New(lastErrorLine(out))
 	}
-	log("Deleted %d old backup(s), keeping %d", len(old), keep)
+	log("Deleted %d old backup(s)", len(old))
 	return nil
 }
 
