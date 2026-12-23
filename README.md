@@ -274,7 +274,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it fits together.
 5. **M5** Import and migrate an existing Synapse and its bridges
 6. **M6** Ready for others: Unraid template, backups, updates, docs
 7. **M7** Nectar integration: bridge logins from inside the app (this release)
-8. Later: IRC, WeChat, Synapse workers
+8. Later: Synapse workers
 
 ## Licence
 

@@ -259,7 +259,7 @@
     {/each}
   </div>
   <p class="muted small">
-    WeChat isn't here yet, and neither is iMessage, whose bridge only runs on a Mac. Adding a bridge downloads it, sets up its database, registers it with Synapse
+    iMessage isn't here because its bridge only runs on a Mac. Adding a bridge downloads it, sets up its database, registers it with Synapse
     (which restarts) and starts it. If it doesn't come up, everything is put back.
   </p>
 </div>
