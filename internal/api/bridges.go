@@ -24,33 +24,58 @@ func (s *Server) listBridges(w http.ResponseWriter, r *http.Request) {
 		taken[b.ID] = true
 	}
 	suggest := map[string]string{}
+	versions := map[string][]string{}
 	for _, t := range bridges.Catalog {
 		suggest[t.ID] = bridges.SuggestInstanceID(t.ID, taken)
+		versions[t.ID] = s.Stack.BridgeVersions(t)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"catalog":   bridges.Catalog,
 		"bridges":   s.Stack.Bridges(ctx),
 		"suggest":   suggest,
+		"versions":  versions,
+		"checks":    s.Stack.VersionStatus(),
 		"adminUser": st.AdminUser,
 	})
 }
 
 func (s *Server) addBridge(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Type, ID string }
+	var req stack.NewBridge
 	if err := readJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	id := strings.TrimSpace(req.ID)
-	if id == "" {
-		id = req.Type
+	req.ID, req.Version = strings.TrimSpace(req.ID), strings.TrimSpace(req.Version)
+	if req.ID == "" {
+		req.ID = req.Type
 	}
-	if err := bridges.ValidateInstanceID(id); err != nil {
+	if err := bridges.ValidateInstanceID(req.ID); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	s.startJob(w, "Add bridge "+id, func(ctx context.Context, log func(string, ...any)) error {
-		return s.Stack.AddBridge(ctx, req.Type, id, log)
+	if t, ok := bridges.Lookup(req.Type); ok {
+		if err := bridges.CheckSetup(t, req.Values); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+	}
+	s.startJob(w, "Add bridge "+req.ID, func(ctx context.Context, log func(string, ...any)) error {
+		return s.Stack.AddBridge(ctx, req, log)
+	})
+}
+
+// setBridgeVersion pins a bridge to a version. An empty one follows the newest.
+func (s *Server) setBridgeVersion(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Version string `json:"version"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	id := r.PathValue("id")
+	s.startJob(w, "Change "+id+"'s version", func(ctx context.Context, log func(string, ...any)) error {
+		return s.Stack.SetBridgeVersion(ctx, id, strings.TrimSpace(req.Version), log)
 	})
 }
 
@@ -161,6 +186,10 @@ func (s *Server) provisionAs(w http.ResponseWriter, r *http.Request, userID stri
 	}
 	if !provisionAllowed(r.Method, path) {
 		writeErr(w, http.StatusNotFound, errors.New("not a login route"))
+		return
+	}
+	if t, _ := bridges.Lookup(b.Type); t.Framework != bridges.BridgeV2 {
+		s.oldProvision(w, r, *b, t, userID)
 		return
 	}
 	segs := strings.Split(path, "/")

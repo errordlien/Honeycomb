@@ -1,5 +1,7 @@
 # Every image Honeycomb runs, one tested version each. This is the only place
-# to change them: the code and the tests both read it.
+# to change them: the code and the tests both read it. Bridges move on to newer
+# releases by themselves unless they're pinned, so theirs is the oldest version a
+# new bridge starts with.
 #
 # It's a Compose file so that Dependabot can raise the versions (nobody runs it
 # with Compose). See docs/ARCHITECTURE.md, "New versions of what Honeycomb runs".
@@ -29,6 +31,27 @@ services:
     image: dock.mau.dev/mautrix/meta:ig-v26.12
   bridge-linkedin:
     image: dock.mau.dev/mautrix/linkedin:v26.11
+  bridge-telegram:
+    image: dock.mau.dev/mautrix/telegram:v26.12
+  bridge-slack:
+    image: dock.mau.dev/mautrix/slack:v26.12
+  bridge-twitter:
+    image: dock.mau.dev/mautrix/twitter:v26.12
+  bridge-gvoice:
+    image: dock.mau.dev/mautrix/gvoice:v26.12
+  bridge-bluesky:
+    image: dock.mau.dev/mautrix/bluesky:v25.10
+  bridge-zulip:
+    image: dock.mau.dev/mautrix/zulip:v25.11
+  # These two still run on mautrix's older frameworks. Their rewrites will need
+  # new code here first, so Dependabot leaves out major versions.
+  bridge-discord:
+    image: dock.mau.dev/mautrix/discord:v0.7.7
+  bridge-googlechat:
+    image: dock.mau.dev/mautrix/googlechat:v0.5.2
+  # Has no releases yet, only builds. Honeycomb runs the newest one by digest.
+  bridge-irc:
+    image: dock.mau.dev/mautrix/irc:latest
   # Honeycomb's own: github.com/errordlien/honeycomb-wechat.
   bridge-wechat:
     image: ghcr.io/errordlien/honeycomb-wechat:v0.0.1

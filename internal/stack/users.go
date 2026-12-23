@@ -370,7 +370,7 @@ func (m *Manager) mediaByUser(ctx context.Context, tok string) (map[string]media
 type bridgeLogin struct{ bridge, remote string }
 
 // bridgeLogins reads every user's logins from each enabled bridge's
-// database (bridgev2's user_login table).
+// database.
 func (m *Manager) bridgeLogins(ctx context.Context, s settings.Settings) (map[string][]bridgeLogin, error) {
 	out := map[string][]bridgeLogin{}
 	enabled := s.EnabledBridges()
@@ -379,8 +379,9 @@ func (m *Manager) bridgeLogins(ctx context.Context, s settings.Settings) (map[st
 	}
 	var sql strings.Builder
 	for _, b := range enabled {
+		t, _ := bridges.Lookup(b.Type)
 		fmt.Fprintf(&sql, "\\c %s\n", databaseOf(b))
-		fmt.Fprintf(&sql, "SELECT 'login|%s|' || user_mxid || '|' || coalesce(remote_name, '') FROM user_login;\n", b.ID)
+		fmt.Fprintf(&sql, "SELECT 'login|%s|' || l.mxid || '|' || l.name FROM (%s) AS l(mxid, name);\n", b.ID, bridges.LoginsSQL(t))
 	}
 	rows, err := m.psqlQuery(ctx, s, sql.String())
 	if err != nil {

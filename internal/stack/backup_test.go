@@ -1,6 +1,7 @@
 package stack
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -60,5 +61,16 @@ B ../etc 1 {}
 	l := parseBackupList(out)
 	if len(l) != 2 || l[0].Name != "honeycomb-20261222-030500" || l[0].Bytes != 4096*1024 || !l[0].Media || len(l[0].Databases) != 2 {
 		t.Fatalf("%+v", l)
+	}
+}
+
+func TestUpdatesDontPushOutBackups(t *testing.T) {
+	list := []BackupInfo{
+		{Name: "u5", Reason: "before updating"}, {Name: "u4", Reason: "before changing irc's version"},
+		{Name: "f2", Reason: "scheduled"}, {Name: "u3", Reason: "before updating"},
+		{Name: "u2", Reason: "before updating"}, {Name: "f1", Reason: "by hand"}, {Name: "f0", Reason: "scheduled"},
+	}
+	if got := oldBackups(list, 2); !slices.Equal(got, []string{"u2", "f0"}) {
+		t.Errorf("deletes %v", got)
 	}
 }

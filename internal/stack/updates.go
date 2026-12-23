@@ -7,20 +7,30 @@ import (
 	"strings"
 
 	"github.com/errordlien/honeycomb/internal/bridges"
+	"github.com/errordlien/honeycomb/internal/images"
 	"github.com/errordlien/honeycomb/internal/settings"
 )
 
-// ImageUpdate is one service's image against the version this Honeycomb
-// release was tested with.
+// ImageUpdate is one service's image against the newest it can move to: the
+// version this Honeycomb release was tested with, or for bridges mautrix's
+// newest release.
 type ImageUpdate struct {
 	Service string `json:"service"`
 	Title   string `json:"title"`
 	Current string `json:"current"`
 	Latest  string `json:"latest"`
-	// State is "current", "available" (Latest is newer) or "custom" (an
-	// image Honeycomb doesn't recognise as older, which it leaves alone).
-	State   string `json:"state"`
-	Enabled bool   `json:"enabled"`
+	// State is "current", "available" (Latest is newer), "pinned" (a bridge
+	// held at its version) or "custom" (an image Honeycomb doesn't recognise
+	// as older, which it leaves alone).
+	State string `json:"state"`
+	// Auto is true for bridges that move to Latest by themselves.
+	Auto bool `json:"auto"`
+	// Failed is true when Latest was tried and didn't start.
+	Failed bool `json:"failed"`
+	// CurrentVersion and LatestVersion are the images' versions, to show.
+	CurrentVersion string `json:"currentVersion"`
+	LatestVersion  string `json:"latestVersion"`
+	Enabled        bool   `json:"enabled"`
 }
 
 // imageSlot reads and writes one service's image in the settings.
@@ -56,8 +66,10 @@ var imageSlots = []imageSlot{
 		func(s *settings.Settings, v string) { s.Calls.AuthImage = v }},
 }
 
-// Updates compares each service's image with the one this release pins.
-func Updates(s settings.Settings) []ImageUpdate {
+// Updates compares each service's image with the newest it can move to.
+func (m *Manager) Updates() []ImageUpdate { return updates(m.settings.Get(), m.latestImage) }
+
+func updates(s settings.Settings, latest func(bridges.Type) string) []ImageUpdate {
 	var out []ImageUpdate
 	for _, sl := range imageSlots {
 		cur := sl.get(s)
@@ -73,12 +85,25 @@ func Updates(s settings.Settings) []ImageUpdate {
 		}
 		u := ImageUpdate{
 			Service: BridgeService(b.ID), Title: t.Title + " bridge (" + b.ID + ")",
-			Current: bridgeImage(b, t), Latest: t.Image, Enabled: b.Enabled,
+			Current: bridgeImage(b, t), Enabled: b.Enabled,
 		}
-		u.State = imageState(u.Current, u.Latest)
+		u.State, u.Latest = bridgeState(b, t, latest(t))
+		u.Auto = !b.Pinned && u.State != "custom" && UpdateChecks()
+		u.Failed = b.FailedImage != "" && b.FailedImage == u.Latest
 		out = append(out, u)
 	}
+	for i := range out {
+		out[i].CurrentVersion, out[i].LatestVersion = imageVersion(out[i].Current), imageVersion(out[i].Latest)
+	}
 	return out
+}
+
+// imageVersion is an image's version for people to read.
+func imageVersion(image string) string {
+	if v := images.Version(image); v != "" {
+		return v
+	}
+	return tag(image)
 }
 
 func imageState(cur, latest string) string {
@@ -93,6 +118,7 @@ func imageState(cur, latest string) string {
 }
 
 func repo(ref string) string {
+	ref, _, _ = strings.Cut(ref, "@")
 	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
 		return ref[:i]
 	}
@@ -100,6 +126,9 @@ func repo(ref string) string {
 }
 
 func tag(ref string) string {
+	if _, digest, ok := strings.Cut(ref, "@"); ok {
+		return digest
+	}
 	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
 		return ref[i+1:]
 	}
@@ -162,18 +191,17 @@ func versionParts(t string) ([]int, bool) {
 // CompareVersions is compareTags for Honeycomb's own releases.
 func CompareVersions(a, b string) int { return compareTags(a, b) }
 
-// Update moves the given services to the images this release pins. It
-// backs up the databases first (without uploads, to keep it quick), then
-// applies each change the usual way, so a service that doesn't come up is
-// rolled back to its old image.
+// Update moves the given services to their newest images. It backs up the
+// databases first (without uploads, to keep it quick), then applies each change
+// the usual way, so a service that doesn't come up is rolled back to its old
+// image.
 func (m *Manager) Update(ctx context.Context, services []string, log func(string, ...any)) error {
-	s := m.settings.Get()
 	want := map[string]bool{}
 	for _, svc := range services {
 		want[svc] = true
 	}
 	var todo []ImageUpdate
-	for _, u := range Updates(s) {
+	for _, u := range m.Updates() {
 		if want[u.Service] && u.State == "available" {
 			todo = append(todo, u)
 			delete(want, u.Service)
@@ -185,15 +213,21 @@ func (m *Manager) Update(ctx context.Context, services []string, log func(string
 	if len(todo) == 0 {
 		return fmt.Errorf("nothing to update")
 	}
+	return m.runUpdates(ctx, todo, false, log)
+}
 
+// runUpdates backs up and then makes each change. With keepGoing, one that
+// fails doesn't stop the ones after it.
+func (m *Manager) runUpdates(ctx context.Context, todo []ImageUpdate, keepGoing bool, log func(string, ...any)) error {
 	log("Backing up first, so the update can be undone")
-	b, err := m.Backup(ctx, "before updating", false, log)
+	b, err := m.Backup(ctx, beforeChange+"updating", false, log)
 	if err != nil {
 		return fmt.Errorf("the backup before the update failed, so nothing was updated: %w", err)
 	}
 
+	var failed []string
 	for _, u := range todo {
-		log("Updating %s: %s → %s", u.Title, tag(u.Current), tag(u.Latest))
+		log("Updating %s: %s → %s", u.Title, u.CurrentVersion, u.LatestVersion)
 		next := m.settings.Get()
 		var err error
 		switch {
@@ -218,38 +252,44 @@ func (m *Manager) Update(ctx context.Context, services []string, log func(string
 				err = fmt.Errorf("can't update %s", u.Service)
 				break
 			}
-			err = m.updateBridgeImage(ctx, id, log)
+			err = m.updateBridgeImage(ctx, id, u.Latest, log)
+		}
+		if err != nil && keepGoing && ctx.Err() == nil {
+			log("Updating %s failed: %v", u.Title, err)
+			failed = append(failed, u.Title)
+			continue
 		}
 		if err != nil {
 			return fmt.Errorf("updating %s failed: %w. The backup %s holds everything from before", u.Title, err, b.Name)
 		}
 	}
+	if len(failed) > 0 {
+		return fmt.Errorf("these didn't update: %s. The backup %s holds everything from before", strings.Join(failed, ", "), b.Name)
+	}
 	log("Updated. The backup %s holds everything from before.", b.Name)
 	return nil
 }
 
-// updateBridgeImage moves a bridge to the catalogue's image and restarts it;
-// it goes back to the old image if the bridge doesn't come up.
-func (m *Manager) updateBridgeImage(ctx context.Context, id string, log func(string, ...any)) error {
+// updateBridgeImage moves a bridge to an image and restarts it; it goes back
+// to the old image if the bridge doesn't come up.
+func (m *Manager) updateBridgeImage(ctx context.Context, id, image string, log func(string, ...any)) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	prev := cloneBridges(m.settings.Get())
 	next := cloneBridges(prev)
 	for i := range next.Bridges {
 		if next.Bridges[i].ID == id {
-			if t, ok := bridges.Lookup(next.Bridges[i].Type); ok {
-				next.Bridges[i].Image = t.Image
-			}
+			next.Bridges[i].Image, next.Bridges[i].FailedImage = image, ""
 		}
 	}
 	b, t, err := bridgeOf(BridgeService(id), next)
 	if err != nil {
 		return err
 	}
-	if err := m.ensureImage(ctx, t.Image, log); err != nil {
+	if err := m.ensureImage(ctx, image, log); err != nil {
 		return err
 	}
-	if err := m.generateExample(ctx, t, t.Image, log); err != nil {
+	if err := m.generateExample(ctx, t, image, log); err != nil {
 		return err
 	}
 	if _, err := m.settings.Update(func(cur *settings.Settings) error { cur.Bridges = next.Bridges; return nil }); err != nil {
@@ -261,6 +301,9 @@ func (m *Manager) updateBridgeImage(ctx context.Context, id string, log func(str
 	if err := m.refreshBridge(ctx, next, id, log); err != nil {
 		failure := m.withLogs(ctx, BridgeService(id), err)
 		log("The bridge didn't start; going back to its old image")
+		if pb, ok := prev.Bridge(id); ok {
+			pb.FailedImage = image
+		}
 		m.settings.Update(func(cur *settings.Settings) error { cur.Bridges = prev.Bridges; return nil })
 		if rerr := m.refreshBridge(ctx, prev, id, log); rerr != nil {
 			return fmt.Errorf("%w; going back also failed: %v", failure, rerr)

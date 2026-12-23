@@ -48,6 +48,11 @@ updates:
       # A new major version can't read the old one's data.
       - dependency-name: '*postgres'
         update-types: ['version-update:semver-major']
+      # Rewrites on mautrix's current framework, which need new code here.
+      - dependency-name: '*mautrix/discord'
+        update-types: ['version-update:semver-major']
+      - dependency-name: '*mautrix/googlechat'
+        update-types: ['version-update:semver-major']
 
   - package-ecosystem: gomod
     directory: /

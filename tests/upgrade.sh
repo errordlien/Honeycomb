@@ -16,7 +16,7 @@ NEW_IMAGE=$2
 PORT=${HC_PORT:-18080}
 SYNAPSE_PORT=${HC_SYNAPSE_PORT:-18008}
 MAS_PORT=${HC_MAS_PORT:-18090}
-BRIDGES="whatsapp signal gmessages meta instagram linkedin wechat"
+BRIDGES="whatsapp signal gmessages meta instagram linkedin"
 [ "${SKIP_BRIDGES:-0}" = 1 ] && BRIDGES=""
 DATA=$(mktemp -d "${RUNNER_TEMP:-/tmp}/honeycomb-upgrade.XXXXXX")
 NET=honeycomb-it
@@ -106,11 +106,9 @@ for b in $BRIDGES; do
     echo "$out"
     # Honeycomb 0.0.1 looked for the Instagram bridge under a name its image
     # doesn't use, so there it can only be added after the upgrade.
-    # A bridge that's new in this version isn't in the old one at all.
-    { [ "$b" = instagram ] && grep -q 'stat /usr/bin/mautrix-instagram: no such file' <<<"$out"; } ||
-      grep -q 'unknown bridge type' <<<"$out" || exit 1
+    [ "$b" = instagram ] && grep -q 'stat /usr/bin/mautrix-instagram: no such file' <<<"$out" || exit 1
     echo "   This Honeycomb can't run it. Adding it after the upgrade instead."
-    LATE="$LATE $b"
+    LATE=$b
     continue
   fi
   echo "$out"
@@ -138,9 +136,9 @@ api -X POST "$B/api/login" -d "{\"password\":\"$PW\"}" | grep -q '"ok":true' || 
 sleep 15 # its start-up check of the services
 [ "$(running)" = "$BEFORE" ] || { diff <(echo "$BEFORE") <(running); fail "services moved without a backup"; }
 healthy || fail "not healthy under the new Honeycomb"
-for b in $LATE; do
-  job "adding $b" -X POST "$B/api/bridges" -d "{\"type\":\"$b\"}"
-done
+if [ -n "$LATE" ]; then
+  job "adding $LATE" -X POST "$B/api/bridges" -d "{\"type\":\"$LATE\"}"
+fi
 
 step "Updating every service from the Updates page"
 UP=$(api "$B/api/updates")

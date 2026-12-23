@@ -18,6 +18,7 @@ import (
 
 	"github.com/errordlien/honeycomb/internal/bridges"
 	"github.com/errordlien/honeycomb/internal/docker"
+	"github.com/errordlien/honeycomb/internal/registry"
 	"github.com/errordlien/honeycomb/internal/render"
 	"github.com/errordlien/honeycomb/internal/settings"
 	"github.com/errordlien/honeycomb/internal/yamlx"
@@ -73,10 +74,14 @@ type Manager struct {
 
 	// Self is Honeycomb's own container ID or name, when it runs in Docker.
 	Self string
+
+	// Registry is asked for new bridge versions.
+	Registry Registry
+	versions versionCache
 }
 
 func New(d Docker, st *settings.Store, p Paths) *Manager {
-	return &Manager{docker: d, settings: st, paths: p, HealthTimeout: 3 * time.Minute}
+	return &Manager{docker: d, settings: st, paths: p, HealthTimeout: 3 * time.Minute, Registry: registry.New("honeycomb")}
 }
 
 // Service describes one managed service for the UI.

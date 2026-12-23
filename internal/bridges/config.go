@@ -39,6 +39,9 @@ const SynapseAddress = "http://honeycomb-synapse:8008"
 // default user ID prefix (e.g. whatsapp_). Further instances use the
 // instance ID as prefix so their ghosts don't collide.
 func Base(example map[string]any, s settings.Settings, b settings.Bridge, primary bool) map[string]any {
+	if t, _ := Lookup(b.Type); t.Framework != BridgeV2 {
+		return oldBase(t.Framework, example, s, b, primary)
+	}
 	cfg := yamlx.Clone(example).(map[string]any)
 	set := func(path string, v any) { setPath(cfg, path, v) }
 	// setIfPresent only touches options this bridge version has, so the
@@ -123,28 +126,27 @@ func Base(example map[string]any, s settings.Settings, b settings.Bridge, primar
 		}
 	}
 
-	set("logging", map[string]any{
-		"min_level": "info",
-		"writers":   []any{map[string]any{"type": "stdout", "format": "pretty"}},
-	})
+	set("logging", stdoutLogging())
 	return cfg
 }
 
 // UsernamePrefix returns the ghost prefix from a config's username_template,
 // e.g. "whatsapp_" from "whatsapp_{{.}}".
 func UsernamePrefix(cfg map[string]any) (string, error) {
-	v, _ := getPath(cfg, "appservice.username_template")
-	tmpl, _ := v.(string)
-	prefix, _, ok := strings.Cut(tmpl, "{{.}}")
+	path, tmpl := UsernameTemplate(cfg)
+	prefix, ok := cutTemplate(tmpl)
 	if !ok || prefix == "" {
-		return "", fmt.Errorf("appservice.username_template %q must contain {{.}} after a prefix", tmpl)
+		return "", fmt.Errorf("%s %q must contain {{.}} after a prefix", path, tmpl)
 	}
 	return prefix, nil
 }
 
-// BotUsername returns appservice.bot.username.
+// BotUsername returns the bridge bot's username.
 func BotUsername(cfg map[string]any) string {
-	v, _ := getPath(cfg, "appservice.bot.username")
+	v, ok := getPath(cfg, "appservice.bot.username")
+	if !ok {
+		v, _ = getPath(cfg, "appservice.bot_username")
+	}
 	s, _ := v.(string)
 	return s
 }
@@ -198,16 +200,8 @@ func DoublePuppetRegistration(s settings.Settings) map[string]any {
 // Guard checks an edited bridge config for changes that would disconnect
 // it from Honeycomb.
 func Guard(s settings.Settings, b settings.Bridge, cfg map[string]any) (errs, warnings []string) {
-	must := map[string]any{
-		"homeserver.domain":          s.ServerName,
-		"appservice.id":              b.ASID(),
-		"appservice.as_token":        b.Secrets.ASToken,
-		"appservice.hs_token":        b.Secrets.HSToken,
-		"appservice.port":            Port,
-		"appservice.address":         Address(b.ID),
-		"appservice.hostname":        "0.0.0.0",
-		"provisioning.shared_secret": b.Secrets.Provisioning,
-	}
+	t, _ := Lookup(b.Type)
+	must := t.Framework.wiring(s, b)
 	if _, ok := getPath(cfg, "network.agent_wechat"); ok {
 		if v, _ := getPath(cfg, "network.agent_wechat.data_dir"); v != "/data/"+WeChatDir {
 			errs = append(errs, "network.agent_wechat.data_dir must stay as Honeycomb set it; it keeps the WeChat login out of backups.")
@@ -225,11 +219,20 @@ func Guard(s settings.Settings, b settings.Bridge, cfg map[string]any) (errs, wa
 	if v, _ := getPath(cfg, "matrix.ghost_extra_profile_info"); v == false {
 		warnings = append(warnings, "ghost_extra_profile_info is off, so Nectar can't merge this network's contacts by phone number.")
 	}
-	if v, _ := getPath(cfg, "encryption.allow"); v == false {
+	if v, _ := getPath(cfg, "encryption.allow"); v == false && t.Framework == BridgeV2 {
 		warnings = append(warnings, "Encryption is off; bridged chats will be unencrypted on your server.")
 	}
-	if v, ok := getPath(cfg, "encryption.msc4190"); ok && v == false && s.Auth.Enabled {
-		errs = append(errs, "encryption.msc4190 must stay on while sign-in goes through MAS, or the bridge can't create its encryption device.")
+	msc4190, encrypted := "encryption.msc4190", "encryption.allow"
+	if t.Framework != BridgeV2 {
+		msc4190, encrypted = "bridge.encryption.msc4190", "bridge.encryption.allow"
+		if _, ok := getPath(cfg, msc4190); !ok {
+			if v, _ := getPath(cfg, encrypted); v == true {
+				errs = append(errs, encrypted+" can't be turned on: this version of the bridge doesn't have msc4190, which it needs to encrypt chats once sign-in goes through MAS.")
+			}
+		}
+	}
+	if v, ok := getPath(cfg, msc4190); ok && v == false && s.Auth.Enabled {
+		errs = append(errs, msc4190+" must stay on while sign-in goes through MAS, or the bridge can't create its encryption device.")
 	}
 	return errs, warnings
 }

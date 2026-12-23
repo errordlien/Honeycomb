@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -125,6 +126,13 @@ func DetectType(image string, cfg map[string]any, reg Registration) (string, str
 		}
 		return "meta", ""
 	}
+	if strings.Contains(img, "mautrix") {
+		for _, t := range newerTypes {
+			if name == t || name == "mautrix-"+t {
+				return t, ""
+			}
+		}
+	}
 	// No telling image: guess from names.
 	for _, s := range []string{reg.ID, reg.Prefix, reg.Bot} {
 		s = strings.ToLower(s)
@@ -146,7 +154,24 @@ func DetectType(image string, cfg map[string]any, reg Registration) (string, str
 			return "meta", ""
 		}
 	}
+	// These names are common in other projects' bridges too, so only take one
+	// that uses mautrix's own names all through.
+	for _, t := range newerTypes {
+		if reg.ID == t && reg.Prefix == t+"_" {
+			return t, ""
+		}
+	}
 	return "", ""
+}
+
+// newerTypes are the bridges with nothing special about telling them apart.
+var newerTypes = []string{"telegram", "discord", "slack", "twitter", "gvoice", "googlechat", "bluesky", "zulip", "irc"}
+
+// oldLayout is true for the config of a bridge from before mautrix's current
+// framework, which keeps its network's settings under network.
+func oldLayout(cfg map[string]any) bool {
+	_, ok := cfg["network"]
+	return !ok
 }
 
 // Paths Honeycomb sets itself in every bridge config.
@@ -175,6 +200,15 @@ func ParseBridge(typeID, note string, cfg, example map[string]any, reg Registrat
 		if mode := str(get(cfg, "network.mode")); mode != "" && mode != "facebook" && mode != "messenger" && mode != "facebook-tor" {
 			b.Warnings = append(b.Warnings, fmt.Sprintf("This mautrix-meta bridge runs in %q mode. If it has Instagram logins, they need to be logged in again on a separate Instagram bridge.", mode))
 		}
+	}
+
+	if slices.Contains(newerTypes, typeID) && cfg != nil && oldLayout(cfg) {
+		what := "This is an older version of the bridge, from before mautrix rewrote it. Update it to the newest version on the old server first, then import it."
+		if typeID == "discord" || typeID == "googlechat" {
+			what = "Honeycomb can run this bridge but can't import it yet."
+		}
+		b.Blockers = append(b.Blockers, what+" Or leave it behind and add a new one on the Bridges page.")
+		return b
 	}
 
 	tmpl := str(get(cfg, "appservice.username_template"))
