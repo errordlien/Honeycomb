@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bridges test: ask mautrix's registry for every bridge's versions, start each
+# Bridges test: ask the registries for every bridge's versions, start each
 # bridge the integration and upgrade tests don't, pin and unpin a version, and
 # check they all still run once sign-in goes through MAS.
 #
@@ -12,7 +12,7 @@ IMAGE=${1:-honeycomb:test}
 PORT=${HC_PORT:-18080}
 SYNAPSE_PORT=${HC_SYNAPSE_PORT:-18008}
 MAS_PORT=${HC_MAS_PORT:-18090}
-BRIDGES="telegram discord slack twitter gvoice googlechat bluesky zulip irc"
+BRIDGES="telegram discord slack twitter gvoice googlechat bluesky zulip irc wechat"
 DATA=$(mktemp -d "${RUNNER_TEMP:-/tmp}/honeycomb-bridges.XXXXXX")
 NET=honeycomb-it
 B="http://127.0.0.1:$PORT"

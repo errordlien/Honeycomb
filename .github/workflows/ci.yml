@@ -92,7 +92,7 @@ jobs:
       - name: Pre-pull service images
         run: |
           docker compose -f deploy/docker-compose.yml pull -q socket-proxy
-          docker compose -f internal/images/docker-compose.yml pull -q synapse postgres mas bridge-telegram bridge-slack bridge-twitter bridge-gvoice bridge-bluesky bridge-zulip bridge-discord bridge-googlechat
+          docker compose -f internal/images/docker-compose.yml pull -q synapse postgres mas bridge-telegram bridge-slack bridge-twitter bridge-gvoice bridge-bluesky bridge-zulip bridge-discord bridge-googlechat bridge-wechat
       - name: Run bridges test
         run: tests/bridges.sh honeycomb:test
 

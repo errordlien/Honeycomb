@@ -31,10 +31,10 @@
     <small>
       {#if picked === ''}
         {checks.on
-          ? 'New releases from mautrix go in overnight, after a backup. If one doesn\'t start, the bridge goes back to the version it had.'
+          ? 'New releases go in overnight, after a backup. If one doesn\'t start, the bridge goes back to the version it had.'
           : 'Checking for new versions is turned off (HONEYCOMB_UPDATE_CHECK=off), so updates wait on the Updates page.'}
       {:else}
-        It stays on this version until you change it. mautrix only supports the newest release, and networks do break old ones.
+        It stays on this version until you change it. Only the newest release is supported, and networks do break old ones.
       {/if}
     </small>
   </label>

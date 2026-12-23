@@ -14,8 +14,8 @@ import (
 	"github.com/errordlien/honeycomb/internal/settings"
 )
 
-// Bridge versions. A bridge follows mautrix's newest release unless it's
-// pinned. Honeycomb asks mautrix's registry what there is every few hours, and
+// Bridge versions. A bridge follows the newest release unless it's
+// pinned. Honeycomb asks their registries what there is every few hours, and
 // moves the bridges that follow once a day, an hour after the backup.
 
 // Registry is where bridge images come from, so tests can fake it.

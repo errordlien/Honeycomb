@@ -40,6 +40,8 @@ func fake(t *testing.T) (*Client, string) {
 			fmt.Fprint(w, `{"name":"mautrix/signal","tags":["v0.2611.0","v26.11"]}`)
 		case "v26.11":
 			fmt.Fprint(w, `{"name":"mautrix/signal","tags":["v26.12"]}`)
+		case "": // every tag, not in order
+			fmt.Fprint(w, `{"name":"mautrix/signal","tags":["v26.12","latest","v26.11"]}`)
 		default:
 			w.WriteHeader(http.StatusBadRequest)
 		}
@@ -64,6 +66,17 @@ func TestTags(t *testing.T) {
 	}
 	if _, err := c.Tags(context.Background(), host+"/mautrix/nope", "v"); err == nil {
 		t.Error("a missing repository has versions")
+	}
+}
+
+func TestTagsFromAnUnsortedRegistry(t *testing.T) {
+	c, host := fake(t)
+	old := unsorted
+	unsorted = host
+	t.Cleanup(func() { unsorted = old })
+	got, err := c.Tags(context.Background(), host+"/mautrix/signal", "v")
+	if err != nil || !slices.Equal(got, []string{"v26.12", "v26.11"}) {
+		t.Fatalf("%v %v", got, err)
 	}
 }
 

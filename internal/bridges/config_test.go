@@ -155,3 +155,34 @@ func TestInstanceIDs(t *testing.T) {
 		t.Errorf("suggest = %s", got)
 	}
 }
+
+// Every bridge in the catalogue needs what the Bridges page and the bot use.
+func TestCatalogIsComplete(t *testing.T) {
+	for _, b := range Catalog {
+		if b.Title == "" || b.Binary == "" || b.LoginHint == "" || b.Version == "" || Avatar(b.ID) == nil {
+			t.Errorf("%s is missing something: %+v", b.ID, b)
+		}
+		if ValidateInstanceID(b.ID) != nil {
+			t.Errorf("%s can't be an instance name", b.ID)
+		}
+	}
+}
+
+func TestWeChatSessionStaysWhereBackupsLeaveItOut(t *testing.T) {
+	ex, s, b := fixture(t)
+	if _, ok := getPath(Base(ex, s, b, true), "network.agent_wechat"); ok {
+		t.Error("another bridge got WeChat's settings")
+	}
+	ex["network"] = map[string]any{"agent_wechat": map[string]any{"data_dir": "./wechat"}}
+	if got := get(t, Base(ex, s, b, true), "network.agent_wechat.data_dir"); got != "/data/wechat" {
+		t.Errorf("data_dir = %v", got)
+	}
+	cfg := Base(ex, s, b, true)
+	if errs, _ := Guard(s, b, cfg); len(errs) != 0 {
+		t.Errorf("Honeycomb's own config is refused: %v", errs)
+	}
+	setPath(cfg, "network.agent_wechat.data_dir", "/data/session")
+	if errs, _ := Guard(s, b, cfg); len(errs) != 1 {
+		t.Errorf("a moved session gave %v", errs)
+	}
+}

@@ -1,4 +1,4 @@
-// Package bridges knows the mautrix bridges Honeycomb can run: which image
+// Package bridges knows the bridges Honeycomb can run: which image
 // and binary each uses, how its config is generated, and how to talk to its
 // provisioning API for logins.
 package bridges
@@ -127,6 +127,13 @@ var Catalog = []Type{
 		Image: images.Get("bridge-irc"), Binary: "/usr/bin/mautrix-irc", Releases: Unreleased,
 		LoginHint: "Pick a network and a nickname. Libera.Chat, OFTC, IRCnet and Ergo are set up; add others under networks in Advanced.",
 		Note:      "Early days: mautrix hasn't made a first release, so this runs its newest build.",
+	},
+	{
+		ID: "wechat", Title: "WeChat",
+		// Honeycomb's own bridge: mautrix has none for WeChat.
+		Image: images.Get("bridge-wechat"), Binary: "/usr/bin/honeycomb-wechat", Releases: Numbered,
+		LoginHint: "Scan a QR code with WeChat on your phone (+, then Scan). It counts as your WeChat computer, so it can sign out WeChat on your desktop.",
+		Note:      "New and barely tested. WeChat forbids unofficial apps and can restrict or ban the account, so try a spare one first. Needs an Intel or AMD computer.",
 	},
 }
 

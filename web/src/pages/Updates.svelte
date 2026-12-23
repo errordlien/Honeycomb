@@ -53,7 +53,7 @@
 <h1>Updates</h1>
 <p class="muted">
   Each Honeycomb release is tested with particular versions of Synapse and the other core services. When a newer
-  Honeycomb knows a newer version, it shows up here. Bridges follow mautrix's own releases instead, and update by
+  Honeycomb knows a newer version, it shows up here. Bridges follow their own releases instead, and update by
   themselves unless you pin them. Every update backs up the databases first, and a service that doesn't start on the
   new version goes back to the old one.
 </p>

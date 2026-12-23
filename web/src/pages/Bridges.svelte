@@ -116,7 +116,7 @@
 <h1>Bridges</h1>
 <p class="muted">
   Bridges connect your Matrix account to other networks. Honeycomb runs each one as its own container with its own
-  database, keeps it on mautrix's newest release unless you pin a version, and sets it up the way Nectar expects: phone numbers on contacts so
+  database, keeps it on the newest release unless you pin a version, and sets it up the way Nectar expects: phone numbers on contacts so
   people merge across networks, encryption on, and your own messages from the phone apps shown as you.
 </p>
 
@@ -259,7 +259,7 @@
     {/each}
   </div>
   <p class="muted small">
-    WeChat isn't here yet, and neither is iMessage, whose bridge only runs on a Mac. Adding a bridge downloads it, sets up its database, registers it with Synapse
+    iMessage isn't here because its bridge only runs on a Mac. Adding a bridge downloads it, sets up its database, registers it with Synapse
     (which restarts) and starts it. If it doesn't come up, everything is put back.
   </p>
 </div>

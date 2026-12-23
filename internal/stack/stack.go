@@ -332,14 +332,18 @@ func chownTree(dir string, uid, gid int) error {
 		return nil // only possible (and needed) when running as root
 	}
 	return filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() && d.Name() == "media_store" && path != dir {
+		if err == nil && d.IsDir() && d.Name() == "media_store" && path != dir {
 			_ = os.Lchown(path, uid, gid)
 			return filepath.SkipDir
 		}
-		return os.Lchown(path, uid, gid)
+		if err == nil {
+			err = os.Lchown(path, uid, gid)
+		}
+		// A running service can delete its own temporary files meanwhile.
+		if path != dir && errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
 	})
 }
 

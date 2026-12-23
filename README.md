@@ -21,8 +21,8 @@ This is **milestone 7**: everything from M1 (the controller, a fresh install of 
 | Advanced view: edit the real YAML, validate, apply, roll back | |
 | Caddy, nginx and Traefik config, plus outside checks | |
 | Post-quantum key exchange on every public address (your proxy does it; the checks show whether it does) | |
-| Bridges: every mautrix bridge that runs in Docker (WhatsApp, Signal, Messenger, Instagram, LinkedIn, Google Messages, Telegram, Discord, Slack, X, Google Voice, Google Chat, Bluesky, Zulip, IRC), with logins in the browser | |
-| Bridges follow mautrix's newest release by themselves, or stay on a version you pin | |
+| Bridges: every mautrix bridge that runs in Docker (WhatsApp, Signal, Messenger, Instagram, LinkedIn, Google Messages, Telegram, Discord, Slack, X, Google Voice, Google Chat, Bluesky, Zulip, IRC), plus our own for WeChat, with logins in the browser | |
+| Bridges follow the newest release by themselves, or stay on a version you pin | |
 | Sign-in through MAS: passwords and any OIDC provider (Authentik, Google, GitHub), accounts moved over from Synapse | |
 | Push for Nectar through Sygnal and Firebase, with a test button | |
 | Users: create, invite, reset passwords, make admin, deactivate, with or without MAS | |
@@ -96,7 +96,7 @@ Everything else is in **Advanced**, which shows the real `homeserver.yaml`:
 
 ## Bridges
 
-The **Bridges** page adds, turns on and off, and removes bridges. Each runs as its own container (`honeycomb-bridge-<name>`) on mautrix's own image, with its own PostgreSQL database.
+The **Bridges** page adds, turns on and off, and removes bridges. Each runs as its own container (`honeycomb-bridge-<name>`) on mautrix's own image (for WeChat, [ours](https://github.com/errordlien/honeycomb-wechat)), with its own PostgreSQL database.
 
 ![Bridges](docs/images/bridges.png)
 
@@ -104,11 +104,12 @@ The **Bridges** page adds, turns on and off, and removes bridges. Each runs as i
 - **Add** registers the bridge with Synapse (Synapse restarts), starts it and waits for it to report ready. If it doesn't, Synapse goes back to how it was.
 - Bridges come set up the way Nectar expects: phone numbers on contacts so people merge across networks, encryption on, backfill on, and double puppeting so messages you send from the phone apps show as you.
 - You can run two of the same kind, like the Messenger and Instagram pair, or a work and a personal WhatsApp. Name the second one (say `whatsappwork`) and its contacts get their own prefix (`@whatsappwork_…`).
-- **Versions**: a bridge follows mautrix's newest release. Honeycomb looks for new ones every six hours and moves the bridges overnight, an hour after the scheduled backup hour (4 am unless you changed it). It backs up the databases first, and a release that doesn't start here is undone and not tried again by itself. **Version** on each bridge pins it to a release instead, or goes back to the newest. Images you set yourself are left alone, and `HONEYCOMB_UPDATE_CHECK=off` turns both the looking and the moving off. A release that starts but can't talk to its network any more isn't noticed; pin the one before, or restore the backup.
+- **Versions**: a bridge follows its newest release. Honeycomb looks for new ones every six hours and moves the bridges overnight, an hour after the scheduled backup hour (4 am unless you changed it). It backs up the databases first, and a release that doesn't start here is undone and not tried again by itself. **Version** on each bridge pins it to a release instead, or goes back to the newest. Images you set yourself are left alone, and `HONEYCOMB_UPDATE_CHECK=off` turns both the looking and the moving off. A release that starts but can't talk to its network any more isn't noticed; pin the one before, or restore the backup.
 - **Telegram** needs your own API ID and hash, free from [my.telegram.org/apps](https://my.telegram.org/apps). **Discord** and **Google Chat** still run on mautrix's older frameworks: they log in and update like the rest, but Google Chat's chats aren't encrypted on your server, and Discord servers are added by sending the bridge bot `guilds`. **IRC** has no releases yet, so it runs mautrix's newest build. iMessage isn't here because its bridge only runs on a Mac.
 - **Settings** on each bridge is a simple form for what people change: how much history to bring in, encryption for new chats, a space per account, contact name format, and each network's own options (WhatsApp history sync and status updates, Signal contact photos, and so on). It saves through the same checks and rollback as Advanced, as overrides.
 - Bridge bots get Honeycomb's own avatars, uploaded to your server, instead of fetching mautrix's defaults from maunium.net.
 - Each bridge has its own page in **Advanced** with the full `config.yaml`, history and automatic rollback. The keys that link it to Synapse and Honeycomb, and the contact prefix, are locked.
+- **WeChat** is new and barely tested. WeChat forbids unofficial apps and can restrict or ban the account, so try a spare one first. The bridge counts as your WeChat computer, so WeChat on your desktop may get signed out. It needs an Intel or AMD computer.
 
 ## Sign-in
 
@@ -234,7 +235,7 @@ The default folder is `backups` inside the data folder. Pick one on another disk
 
 A backup holds every secret of the server, so only its owner can open the folder, and you can set a **backup password** on the same page to encrypt new backups. Set one if the backups leave the machine or sit on a share others can open. Keep it somewhere else, such as a password manager: without it an encrypted backup can't be restored. The files are in the [age](https://age-encryption.org) format, so `age -d postgres/synapse.dump.age` opens them without Honeycomb. `manifest.json` stays readable; it holds the server's name, the time and the database names.
 
-To restore, start a fresh Honeycomb with an empty data folder, create the temporary admin, choose **Restore a backup** and point it at the backup folder. It brings everything back as it was, including the admin password from the backup, and starts every service. Without `media.tar`, copy `synapse/media_store` back yourself.
+To restore, start a fresh Honeycomb with an empty data folder, create the temporary admin, choose **Restore a backup** and point it at the backup folder. It brings everything back as it was, including the admin password from the backup, and starts every service. Without `media.tar`, copy `synapse/media_store` back yourself. WeChat logins aren't in backups, so scan a new QR code for those.
 
 ## Updates
 
@@ -273,7 +274,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it fits together.
 5. **M5** Import and migrate an existing Synapse and its bridges
 6. **M6** Ready for others: Unraid template, backups, updates, docs
 7. **M7** Nectar integration: bridge logins from inside the app (this release)
-8. Later: IRC, WeChat, Synapse workers
+8. Later: Synapse workers
 
 ## Licence
 

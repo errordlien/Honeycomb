@@ -102,7 +102,7 @@
   <h2>Next steps</h2>
   <ol>
     <li>Point your reverse proxy at Synapse and run the checks on <a href="#proxy">Proxy &amp; checks</a>.</li>
-    <li>Add your networks on <a href="#bridges">Bridges</a>: WhatsApp, Signal, Messenger, Instagram, LinkedIn and Google Messages.</li>
+    <li>Add your networks on <a href="#bridges">Bridges</a>: WhatsApp, Signal, Messenger, Instagram, LinkedIn, Google Messages and WeChat.</li>
   </ol>
 </div>
 

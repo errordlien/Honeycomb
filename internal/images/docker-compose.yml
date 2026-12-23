@@ -52,3 +52,6 @@ services:
   # Has no releases yet, only builds. Honeycomb runs the newest one by digest.
   bridge-irc:
     image: dock.mau.dev/mautrix/irc:latest
+  # Honeycomb's own: github.com/errordlien/honeycomb-wechat.
+  bridge-wechat:
+    image: ghcr.io/errordlien/honeycomb-wechat:v0.0.1

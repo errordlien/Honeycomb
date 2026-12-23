@@ -23,6 +23,9 @@ func (r fakeRegistry) Tags(_ context.Context, repo, after string) ([]string, err
 	if strings.HasSuffix(repo, "/discord") {
 		return []string{"v0.7.6", "v0.7.10", "v0.7.7", "v0.2701.0", "v27.01"}, nil
 	}
+	if strings.HasSuffix(repo, "/honeycomb-wechat") {
+		return []string{"v0.0.1"}, nil
+	}
 	if strings.HasSuffix(repo, "/googlechat") {
 		return []string{"v0.5.1", "v0.5.2"}, nil
 	}

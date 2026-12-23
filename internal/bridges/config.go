@@ -25,6 +25,9 @@ func DatabaseUser(id string) string { return "bridge_" + id }
 // Address is where Synapse and Honeycomb reach the bridge.
 func Address(id string) string { return fmt.Sprintf("http://%s:%d", ContainerName(id), Port) }
 
+// WeChatDir is where the WeChat bridge keeps its session, inside its folder.
+const WeChatDir = "wechat"
+
 // SynapseAddress is where bridges reach Synapse on the Docker network.
 const SynapseAddress = "http://honeycomb-synapse:8008"
 
@@ -109,6 +112,9 @@ func Base(example map[string]any, s settings.Settings, b settings.Bridge, primar
 	setIfPresent("bridge.phone_numbers_in_profile", true)
 	setIfPresent("backfill.enabled", true)
 	setIfPresent("bridge.personal_filtering_spaces", true)
+
+	// WeChat's session files, which backups leave out.
+	setIfPresent("network.agent_wechat.data_dir", "/data/"+WeChatDir)
 
 	// Secrets the bridge would otherwise generate and write back. Derived
 	// from the instance's own secret so the config stays the same every
@@ -196,6 +202,11 @@ func DoublePuppetRegistration(s settings.Settings) map[string]any {
 func Guard(s settings.Settings, b settings.Bridge, cfg map[string]any) (errs, warnings []string) {
 	t, _ := Lookup(b.Type)
 	must := t.Framework.wiring(s, b)
+	if _, ok := getPath(cfg, "network.agent_wechat"); ok {
+		if v, _ := getPath(cfg, "network.agent_wechat.data_dir"); v != "/data/"+WeChatDir {
+			errs = append(errs, "network.agent_wechat.data_dir must stay as Honeycomb set it; it keeps the WeChat login out of backups.")
+		}
+	}
 	for path, want := range must {
 		got, _ := getPath(cfg, path)
 		if !yamlx.Equal(got, want) {

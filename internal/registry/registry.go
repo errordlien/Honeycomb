@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -28,6 +29,9 @@ func New(agent string) *Client {
 	return &Client{HTTP: &http.Client{Timeout: 20 * time.Second}, Agent: agent, Scheme: "https"}
 }
 
+// unsorted is GitHub's registry, a variable for tests.
+var unsorted = "ghcr.io"
+
 // maxPages stops a registry that never runs out of tags.
 const maxPages = 30
 
@@ -40,7 +44,9 @@ func (c *Client) Tags(ctx context.Context, repo, after string) ([]string, error)
 		return nil, fmt.Errorf("%q has no registry", repo)
 	}
 	q := url.Values{"n": {"1000"}}
-	if after != "" {
+	// GitHub's registry lists tags in the order they were pushed, and lists
+	// none after one it doesn't have.
+	if after != "" && host != unsorted {
 		q.Set("last", after)
 	}
 	next := &url.URL{Scheme: c.Scheme, Host: host, Path: "/v2/" + name + "/tags/list", RawQuery: q.Encode()}
@@ -63,7 +69,7 @@ func (c *Client) Tags(ctx context.Context, repo, after string) ([]string, error)
 		tags = append(tags, page.Tags...)
 		link := nextRe.FindStringSubmatch(resp.Header.Get("Link"))
 		if link == nil {
-			return tags, nil
+			return slices.DeleteFunc(tags, func(t string) bool { return t <= after }), nil
 		}
 		ref, err := next.Parse(link[1])
 		if err != nil || ref.Host != next.Host || ref.Scheme != next.Scheme {
