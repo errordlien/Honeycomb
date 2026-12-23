@@ -21,7 +21,7 @@ This is **milestone 7**: everything from M1 (the controller, a fresh install of 
 | Advanced view: edit the real YAML, validate, apply, roll back | |
 | Caddy, nginx and Traefik config, plus outside checks | |
 | Post-quantum key exchange on every public address (your proxy does it; the checks show whether it does) | |
-| Bridges: WhatsApp, Signal, Messenger, Instagram, LinkedIn, Google Messages, with logins in the browser | |
+| Bridges: WhatsApp, Signal, Messenger, Instagram, LinkedIn, Google Messages, WeChat, with logins in the browser | |
 | Sign-in through MAS: passwords and any OIDC provider (Authentik, Google, GitHub), accounts moved over from Synapse | |
 | Push for Nectar through Sygnal and Firebase, with a test button | |
 | Users: create, invite, reset passwords, make admin, deactivate, with or without MAS | |
@@ -95,7 +95,7 @@ Everything else is in **Advanced**, which shows the real `homeserver.yaml`:
 
 ## Bridges
 
-The **Bridges** page adds, turns on and off, and removes bridges. Each runs as its own container (`honeycomb-bridge-<name>`) on a pinned upstream mautrix image, with its own PostgreSQL database.
+The **Bridges** page adds, turns on and off, and removes bridges. Each runs as its own container (`honeycomb-bridge-<name>`) on a pinned image (mautrix's, or for WeChat [our own](https://github.com/errordlien/honeycomb-wechat)), with its own PostgreSQL database.
 
 ![Bridges](docs/images/bridges.png)
 
@@ -106,6 +106,7 @@ The **Bridges** page adds, turns on and off, and removes bridges. Each runs as i
 - **Settings** on each bridge is a simple form for what people change: how much history to bring in, encryption for new chats, a space per account, contact name format, and each network's own options (WhatsApp history sync and status updates, Signal contact photos, and so on). It saves through the same checks and rollback as Advanced, as overrides.
 - Bridge bots get Honeycomb's own avatars, uploaded to your server, instead of fetching mautrix's defaults from maunium.net.
 - Each bridge has its own page in **Advanced** with the full `config.yaml`, history and automatic rollback. The keys that link it to Synapse and Honeycomb, and the contact prefix, are locked.
+- **WeChat** is new and barely tested. WeChat forbids unofficial apps and can restrict or ban the account, so try a spare one first. The bridge counts as your WeChat computer, so WeChat on your desktop may get signed out. It needs an Intel or AMD computer.
 
 ## Sign-in
 
@@ -231,7 +232,7 @@ The default folder is `backups` inside the data folder. Pick one on another disk
 
 A backup holds every secret of the server, so only its owner can open the folder, and you can set a **backup password** on the same page to encrypt new backups. Set one if the backups leave the machine or sit on a share others can open. Keep it somewhere else, such as a password manager: without it an encrypted backup can't be restored. The files are in the [age](https://age-encryption.org) format, so `age -d postgres/synapse.dump.age` opens them without Honeycomb. `manifest.json` stays readable; it holds the server's name, the time and the database names.
 
-To restore, start a fresh Honeycomb with an empty data folder, create the temporary admin, choose **Restore a backup** and point it at the backup folder. It brings everything back as it was, including the admin password from the backup, and starts every service. Without `media.tar`, copy `synapse/media_store` back yourself.
+To restore, start a fresh Honeycomb with an empty data folder, create the temporary admin, choose **Restore a backup** and point it at the backup folder. It brings everything back as it was, including the admin password from the backup, and starts every service. Without `media.tar`, copy `synapse/media_store` back yourself. WeChat logins aren't in backups, so scan a new QR code for those.
 
 ## Updates
 

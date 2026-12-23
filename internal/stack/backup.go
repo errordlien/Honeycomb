@@ -130,10 +130,13 @@ func (m *Manager) backup(ctx context.Context, reason string, media bool, log fun
 	excludes := []string{"./postgres", "./synapse/media_store", "./import", "./bridges/.examples", "./backups", "./sessions.json", "./setup-token", "./tools", "./synapse/homeserver.pid",
 		// Live sessions and message keys. An old copy would clash with the
 		// real one, so people make a new API key after a restore.
-		"./ai"}
+		"./ai",
+		// The same goes for WeChat's session, which is also open databases that
+		// a copy would tear. People scan a new QR code after a restore.
+		"./bridges/*/" + bridges.WeChatDir}
 	var ex []string
 	for _, e := range excludes {
-		ex = append(ex, "--exclude="+e)
+		ex = append(ex, "'--exclude="+e+"'")
 	}
 	// Only the owner may read backups; they hold every secret there is.
 	// That goes for the ones older versions left readable too.

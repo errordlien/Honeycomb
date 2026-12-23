@@ -29,3 +29,6 @@ services:
     image: dock.mau.dev/mautrix/meta:ig-v26.12
   bridge-linkedin:
     image: dock.mau.dev/mautrix/linkedin:v26.11
+  # Honeycomb's own: github.com/errordlien/honeycomb-wechat.
+  bridge-wechat:
+    image: ghcr.io/errordlien/honeycomb-wechat:v0.0.1

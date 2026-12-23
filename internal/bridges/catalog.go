@@ -1,4 +1,4 @@
-// Package bridges knows the mautrix bridges Honeycomb can run: which image
+// Package bridges knows the bridges Honeycomb can run: which image
 // and binary each uses, how its config is generated, and how to talk to its
 // provisioning API for logins.
 package bridges
@@ -63,6 +63,13 @@ var Catalog = []Type{
 		Image: images.Get("bridge-linkedin"), Binary: "/usr/bin/mautrix-linkedin",
 		LoginHint: "Paste cookies from a signed-in linkedin.com session in Chrome (other browsers' cookies are rejected).",
 		Note:      "LinkedIn ends bridge sessions without warning. When the login shows as disconnected, log in again.",
+	},
+	{
+		ID: "wechat", Title: "WeChat",
+		// Honeycomb's own bridge: mautrix has none for WeChat.
+		Image: images.Get("bridge-wechat"), Binary: "/usr/bin/honeycomb-wechat",
+		LoginHint: "Scan a QR code with WeChat on your phone (+, then Scan). It counts as your WeChat computer, so it can sign out WeChat on your desktop.",
+		Note:      "New and barely tested. WeChat forbids unofficial apps and can restrict or ban the account, so try a spare one first. Needs an Intel or AMD computer.",
 	},
 }
 

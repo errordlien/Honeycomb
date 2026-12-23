@@ -120,6 +120,17 @@ var networkOptions = map[string][]Option{
 		{Path: "network.disable_view_once", Group: GroupPrivacy, Kind: "bool",
 			Label: "Don't bridge view-once media"},
 	},
+	"wechat": {
+		{Path: "network.initial_chats", Group: GroupHistory, Kind: "int", Min: intp(0),
+			Label: "Recent chats to bring in when it connects",
+			Help:  "Other chats appear when their next message arrives. WeChat only gives a new login the messages from then on."},
+		{Path: "network.official_accounts", Group: GroupChats, Kind: "bool",
+			Label: "Bridge official accounts",
+			Help:  "Companies and publishers. They mostly send articles and adverts."},
+		{Path: "network.agent_wechat.computer_name", Group: GroupNetwork, Kind: "text",
+			Label: "Computer name",
+			Help:  "What WeChat on your phone calls this login. Only applies to new logins."},
+	},
 	"linkedin": {
 		{Path: "network.sync.create_limit", Group: GroupHistory, Kind: "int", Min: intp(0),
 			Label: "Chats to bring in at login"},
