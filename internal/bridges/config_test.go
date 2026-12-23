@@ -177,4 +177,12 @@ func TestWeChatSessionStaysWhereBackupsLeaveItOut(t *testing.T) {
 	if got := get(t, Base(ex, s, b, true), "network.agent_wechat.data_dir"); got != "/data/wechat" {
 		t.Errorf("data_dir = %v", got)
 	}
+	cfg := Base(ex, s, b, true)
+	if errs, _ := Guard(s, b, cfg); len(errs) != 0 {
+		t.Errorf("Honeycomb's own config is refused: %v", errs)
+	}
+	setPath(cfg, "network.agent_wechat.data_dir", "/data/session")
+	if errs, _ := Guard(s, b, cfg); len(errs) != 1 {
+		t.Errorf("a moved session gave %v", errs)
+	}
 }

@@ -208,6 +208,11 @@ func Guard(s settings.Settings, b settings.Bridge, cfg map[string]any) (errs, wa
 		"appservice.hostname":        "0.0.0.0",
 		"provisioning.shared_secret": b.Secrets.Provisioning,
 	}
+	if _, ok := getPath(cfg, "network.agent_wechat"); ok {
+		if v, _ := getPath(cfg, "network.agent_wechat.data_dir"); v != "/data/"+WeChatDir {
+			errs = append(errs, "network.agent_wechat.data_dir must stay as Honeycomb set it; it keeps the WeChat login out of backups.")
+		}
+	}
 	for path, want := range must {
 		got, _ := getPath(cfg, path)
 		if !yamlx.Equal(got, want) {
