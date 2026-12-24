@@ -26,20 +26,26 @@ type fake struct {
 	logins  map[string][]Login // by bridge
 	down    map[string]bool
 	unheard map[string]bool // Honeycomb can't get through, but the bridge runs
+	hung    map[string]bool
+	stored  map[string]bool // still in the database, whatever the bridge says
 	sendErr error
 	sent    []sent
 }
 
 func (f *fake) BridgeUsers(context.Context) (map[string][]string, error) {
 	out := map[string][]string{}
-	for b := range f.logins {
-		out[b] = []string{me}
+	for b, l := range f.logins {
+		if len(l) > 0 || f.stored[b] {
+			out[b] = []string{me}
+		}
 	}
 	return out, nil
 }
-func (f *fake) BridgeUp(_ context.Context, id string) (bool, error) { return !f.down[id], nil }
-func (f *fake) BridgeTitle(b settings.Bridge) string                { return strings.ToUpper(b.ID[:1]) + b.ID[1:] }
-func (f *fake) AccountClosed(context.Context, string) bool          { return false }
+func (f *fake) BridgeUp(ctx context.Context, id string) (bool, error) {
+	return !f.down[id] && !f.hung[id], ctx.Err()
+}
+func (f *fake) BridgeTitle(b settings.Bridge) string       { return strings.ToUpper(b.ID[:1]) + b.ID[1:] }
+func (f *fake) AccountClosed(context.Context, string) bool { return false }
 func (f *fake) SendNotice(_ context.Context, user, room string, c map[string]any) (string, error) {
 	if f.sendErr != nil {
 		return "", f.sendErr
@@ -47,9 +53,13 @@ func (f *fake) SendNotice(_ context.Context, user, room string, c map[string]any
 	f.sent = append(f.sent, sent{user, room, c[ContentKey].(map[string]any)["problem"].(string), c["body"].(string)})
 	return "!r:example.com", nil
 }
-func (f *fake) ask(_ context.Context, b settings.Bridge, _ string) ([]Login, error) {
+func (f *fake) ask(ctx context.Context, b settings.Bridge, _ string) ([]Login, error) {
 	if f.down[b.ID] || f.unheard[b.ID] {
 		return nil, errors.New("connection refused")
+	}
+	if f.hung[b.ID] {
+		<-ctx.Done()
+		return nil, ctx.Err()
 	}
 	return f.logins[b.ID], nil
 }
@@ -108,7 +118,8 @@ func start(t *testing.T, ids ...string) *fake {
 		t.Fatal(err)
 	}
 	f := &fake{t: t, st: st, path: filepath.Join(dir, "alerts.json"), clock: time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC),
-		logins: map[string][]Login{}, down: map[string]bool{}, unheard: map[string]bool{}}
+		logins: map[string][]Login{}, down: map[string]bool{}, unheard: map[string]bool{},
+		hung: map[string]bool{}, stored: map[string]bool{}}
 	for _, id := range ids {
 		f.state(id, "CONNECTED")
 	}
@@ -218,6 +229,15 @@ func TestDisconnectedOnPurpose(t *testing.T) {
 	// Discord's drops it, unless it was disconnected here.
 	f.logins["discord"] = nil
 	f.want(f.run(time.Hour), "signed_out")
+	f.want(f.run(80*time.Hour), "")
+	if p := f.m.Problems(); len(p) != 0 {
+		t.Errorf("a login that's long gone still shows: %+v", p)
+	}
+	f.state("discord", "CONNECTED")
+	f.m.Watch("discord", me)
+	f.run(time.Minute)
+	f.logins["discord"] = nil
+	f.want(f.run(time.Hour), "signed_out")
 	f.state("discord", "CONNECTED")
 	f.want(f.run(time.Minute), "connected")
 	f.logins["discord"] = nil
@@ -249,5 +269,71 @@ func TestContent(t *testing.T) {
 	}
 	if !strings.Contains(c["body"].(string), "What the bridge said: Check your x") {
 		t.Errorf("body: %s", c["body"])
+	}
+}
+
+// Google Chat can leave an account out only because it couldn't connect.
+func TestStillInTheDatabase(t *testing.T) {
+	f := start(t, "googlechat")
+	f.run(time.Minute)
+	f.logins["googlechat"], f.stored["googlechat"] = nil, true
+	f.want(f.run(20*time.Minute), "")
+	f.want(f.run(4*time.Hour), "disconnected")
+	f.stored["googlechat"] = false
+	f.want(f.run(2*time.Hour), "signed_out")
+}
+
+func TestStoppedAgain(t *testing.T) {
+	f := start(t, "whatsapp")
+	f.run(time.Minute)
+	f.down["whatsapp"] = true
+	f.want(f.run(15*time.Minute), "stopped")
+	f.down["whatsapp"] = false
+	f.want(f.run(5*time.Minute), "connected")
+	f.down["whatsapp"] = true
+	f.want(f.run(15*time.Minute), "stopped")
+}
+
+// Old news doesn't count towards how long a problem has lasted.
+func TestGaps(t *testing.T) {
+	f := start(t, "whatsapp")
+	f.state("whatsapp", "CONNECTING")
+	f.run(5 * time.Minute)
+	f.clock = f.clock.Add(48 * time.Hour) // alerts were off
+	if len(f.m.Problems()) != 0 {
+		t.Error("shows an old problem")
+	}
+	f.want(f.run(20*time.Minute), "")
+	f.state("whatsapp", "CONNECTED")
+	f.run(time.Minute)
+
+	f.down["whatsapp"] = true
+	f.run(time.Minute)
+	f.down["whatsapp"], f.unheard["whatsapp"] = false, true
+	f.run(15 * time.Minute)
+	f.down["whatsapp"] = true
+	f.want(f.run(2*time.Minute), "")
+}
+
+func TestSignInDuringACheck(t *testing.T) {
+	f := start(t, "whatsapp")
+	b := f.st.Get().Bridges[0]
+	asked := f.clock
+	f.clock = f.clock.Add(time.Second)
+	f.m.Watch("whatsapp", me)
+	f.m.update(f.st.Get(), asked, []answer{{bridge: b, user: me}})
+	if _, ok := f.m.users["whatsapp"][me]; !ok {
+		t.Error("an old answer undid the sign-in")
+	}
+}
+
+func TestHungBridge(t *testing.T) {
+	f := start(t, "whatsapp", "signal")
+	f.hung["whatsapp"] = true
+	defer func(old time.Duration) { askTimeout = old }(askTimeout)
+	askTimeout = 5 * time.Millisecond
+	f.state("signal", "BAD_CREDENTIALS")
+	if got := f.run(20 * time.Minute); got != "signed_out stopped" {
+		t.Errorf("told %q", got)
 	}
 }

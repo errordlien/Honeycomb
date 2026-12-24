@@ -228,7 +228,8 @@ assert b["prefix"]=="whatsapp_" and b["botUser"]=="@whatsappbot:honeycomb.test",
   step "Bridge alerts reach their owner in a chat, without an invitation"
   api -X POST "$B/api/alerts/test" -d '{}' | grep -q '"ok":true' || fail "the test alert failed"
   ATOKEN=$(ulogin "http://127.0.0.1:$SYNAPSE_PORT" admin admin-password-1 | jq_py 'd["access_token"]')
-  alerts() { curl -sS -H "Authorization: Bearer $ATOKEN" "http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/v3/sync" | python3 -c '
+  # Synapse keeps the answer to a first sync for two minutes. Another timeout gets a new one.
+  alerts() { curl -sS -H "Authorization: Bearer $ATOKEN" "http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/v3/sync?timeout=$RANDOM" | python3 -c '
 import json,sys
 rooms=json.load(sys.stdin)["rooms"]
 assert not rooms.get("invite"), rooms["invite"]
@@ -237,9 +238,9 @@ rules=[e["content"]["join_rule"] for d in rooms["join"].values() for e in d["sta
 assert all(e["sender"]=="@honeycomb-service:honeycomb.test" for _,e in found), found
 assert rules[-1]=="invite", rules
 print(len(found), len({r for r,_ in found}))'; }
-  [ "$(alerts)" = "1 1" ] || fail "the alert didn't arrive"
+  got=$(alerts); [ "$got" = "1 1" ] || fail "the alert didn't arrive: $got"
   api -X POST "$B/api/alerts/test" -d '{}' | grep -q '"ok":true' || fail "the second test alert failed"
-  [ "$(alerts)" = "2 1" ] || fail "the second alert made another chat"
+  got=$(alerts); [ "$got" = "2 1" ] || fail "the second alert isn't in the same chat (messages, chats: $got)"
   api "$B/api/config/bridge-whatsapp" | grep -q 'bridge_status_notices: none' || fail "the bridge's bot reports lost logins too"
 
   step "Login flows come back through Honeycomb's login proxy"
@@ -390,7 +391,7 @@ policy:
   if [ "${SKIP_BRIDGES:-0}" != 1 ]; then
     step "Bridge alerts still arrive under MAS"
     api -X POST "$B/api/alerts/test" -d '{}' | grep -q '"ok":true' || fail "the test alert failed under MAS"
-    [ "$(alerts)" = "3 1" ] || fail "the alert didn't arrive under MAS"
+    got=$(alerts); [ "$got" = "3 1" ] || fail "the alert didn't arrive under MAS (messages, chats: $got)"
   fi
 
   step "Users through MAS"

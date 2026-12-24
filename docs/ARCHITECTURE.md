@@ -82,7 +82,7 @@ Bridge logins go through Honeycomb: `/api/bridges/<id>/provision/v3/...` forward
 - Alerts are messages from `@honeycomb-service` in a chat of its own, so they reach phones through normal push and show in any Matrix app. The chat is open for the moment it takes to add the person with Synapse's admin API, which would send an invitation otherwise. If they leave it, the next alert makes a new one; to stop them, mute it, or turn alerts off for everyone on the Bridges page.
 - The message carries `net.hive.honeycomb.bridge_alert`: `version`, `bridge`, `title`, `login`, `account`, `problem` (`signed_out`, `needs_action`, `stopped`, `disconnected`, `connected` when it's over, or `test`) and maybe `reason`. Nectar makes its notification from that.
 - mautrix's bots can report lost logins too (`bridge.bridge_status_notices`). Honeycomb turns that off while its own alerts are on. Bridges that already run pick that up the next time their config is written, such as at their next update.
-- Discord and Google Chat forget an account that the network signed out, so there a login that disappears counts as signed out unless it was disconnected through Honeycomb. Logging out with the bridge's bot raises an alert too.
+- Discord and Google Chat forget an account that the network signed out, so there a login that disappears counts as signed out unless it was disconnected through Honeycomb. The bridge's database has the last word, because the bridge can also leave out an account it couldn't connect. Logging out with the bridge's bot raises an alert too.
 
 ## Sign-in (MAS)
 
