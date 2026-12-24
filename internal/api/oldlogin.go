@@ -116,6 +116,13 @@ type oldAccount struct {
 	connected       bool
 }
 
+func (a oldAccount) state() string {
+	if a.connected {
+		return "CONNECTED"
+	}
+	return "TRANSIENT_DISCONNECT"
+}
+
 func (s *Server) oldProvision(w http.ResponseWriter, r *http.Request, b settings.Bridge, t bridges.Type, userID string) {
 	flows := oldFlows[t.ID]
 	call := func(method, path string, body, out any) error {
@@ -142,13 +149,9 @@ func (s *Server) oldProvision(w http.ResponseWriter, r *http.Request, b settings
 		}
 		logins, ids := []map[string]any{}, []string{}
 		if acc != nil {
-			state := "TRANSIENT_DISCONNECT"
-			if acc.connected {
-				state = "CONNECTED"
-			}
 			ids = append(ids, acc.id)
 			logins = append(logins, map[string]any{
-				"id": acc.id, "name": acc.name, "state_event": state,
+				"id": acc.id, "name": acc.name, "state_event": acc.state(),
 				"profile": map[string]string{"name": acc.name, "email": acc.email},
 			})
 		}
@@ -164,6 +167,7 @@ func (s *Server) oldProvision(w http.ResponseWriter, r *http.Request, b settings
 			fail(err)
 			return
 		}
+		s.noteLogin(b.ID, userID, r.Method, r.PathValue("path"))
 		writeJSON(w, http.StatusOK, map[string]any{})
 	case "login":
 		if segs[1] == "flows" {
@@ -215,6 +219,7 @@ func (s *Server) oldProvision(w http.ResponseWriter, r *http.Request, b settings
 			fail(fmt.Errorf("%s didn't accept that: %s", t.Title, res.Error))
 			return
 		}
+		s.noteLogin(b.ID, userID, r.Method, r.PathValue("path"))
 		writeJSON(w, http.StatusOK, map[string]any{
 			"login_id": flow.ID, "step_id": "complete", "type": "complete", "complete": map[string]any{},
 		})

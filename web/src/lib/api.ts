@@ -177,6 +177,18 @@ export interface BridgesInfo {
   versions: Record<string, string[]>;
   checks: VersionStatus;
   adminUser: string;
+  /** Whether people are told when a bridge signs them out or stops. */
+  alerts: boolean;
+  problems: BridgeProblem[];
+}
+
+export interface BridgeProblem {
+  bridge: string;
+  user: string;
+  name: string;
+  problem: 'disconnected' | 'needs_action' | 'signed_out';
+  message?: string;
+  since: string;
 }
 
 export interface Provider {

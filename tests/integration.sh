@@ -225,6 +225,23 @@ assert b["prefix"]=="whatsapp_" and b["botUser"]=="@whatsappbot:honeycomb.test",
 ' || fail "bridge not healthy"
   grep -q "/data/appservices/whatsapp.yaml" "$DATA/synapse/homeserver.yaml" 2>/dev/null || sudo grep -q "/data/appservices/whatsapp.yaml" "$DATA/synapse/homeserver.yaml" || fail "registration not in homeserver.yaml"
 
+  step "Bridge alerts reach their owner in a chat, without an invitation"
+  api -X POST "$B/api/alerts/test" -d '{}' | grep -q '"ok":true' || fail "the test alert failed"
+  ATOKEN=$(ulogin "http://127.0.0.1:$SYNAPSE_PORT" admin admin-password-1 | jq_py 'd["access_token"]')
+  alerts() { curl -sS -H "Authorization: Bearer $ATOKEN" "http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/v3/sync" | python3 -c '
+import json,sys
+rooms=json.load(sys.stdin)["rooms"]
+assert not rooms.get("invite"), rooms["invite"]
+found=[(r,e) for r,d in rooms["join"].items() for e in d["timeline"]["events"] if "net.hive.honeycomb.bridge_alert" in e["content"]]
+rules=[e["content"]["join_rule"] for d in rooms["join"].values() for e in d["state"]["events"]+d["timeline"]["events"] if e["type"]=="m.room.join_rules"]
+assert all(e["sender"]=="@honeycomb-service:honeycomb.test" for _,e in found), found
+assert rules[-1]=="invite", rules
+print(len(found), len({r for r,_ in found}))'; }
+  [ "$(alerts)" = "1 1" ] || fail "the alert didn't arrive"
+  api -X POST "$B/api/alerts/test" -d '{}' | grep -q '"ok":true' || fail "the second test alert failed"
+  [ "$(alerts)" = "2 1" ] || fail "the second alert made another chat"
+  api "$B/api/config/bridge-whatsapp" | grep -q 'bridge_status_notices: none' || fail "the bridge's bot reports lost logins too"
+
   step "Login flows come back through Honeycomb's login proxy"
   api "$B/api/bridges/whatsapp/provision/v3/login/flows" | grep -q '"flows"' || fail "no login flows"
   api "$B/api/bridges/whatsapp/provision/v3/whoami" | grep -q '"login_flows"' || fail "whoami failed"
@@ -369,6 +386,12 @@ policy:
   aitool "$KEY" read_messages "{\"chat_id\":\"$ROOM\"}" | grep -q "Laksa on Friday" || fail "message not read under MAS"
   dapi -X POST "$B/api/me/ai/keys/$(dapi "$B/api/me/ai" | jq_py 'd["keys"][0]["id"]')/delete" -d '{}' | grep -q '"ok":true' || fail "deleting the key failed"
   aitool "$KEY" list_chats '{}' | grep -q "Dinner plans" && fail "a deleted key still works"
+
+  if [ "${SKIP_BRIDGES:-0}" != 1 ]; then
+    step "Bridge alerts still arrive under MAS"
+    api -X POST "$B/api/alerts/test" -d '{}' | grep -q '"ok":true' || fail "the test alert failed under MAS"
+    [ "$(alerts)" = "3 1" ] || fail "the alert didn't arrive under MAS"
+  fi
 
   step "Users through MAS"
   result=$(api -X POST "$B/api/users" -d '{"username":"carol","password":"carol-password-1"}' | job_wait); echo "$result"

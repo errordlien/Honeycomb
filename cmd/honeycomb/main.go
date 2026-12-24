@@ -16,6 +16,7 @@ import (
 	_ "time/tzdata" // scheduled backups use the TZ variable's local time
 
 	"github.com/errordlien/honeycomb/internal/ai"
+	"github.com/errordlien/honeycomb/internal/alerts"
 	"github.com/errordlien/honeycomb/internal/api"
 	"github.com/errordlien/honeycomb/internal/auth"
 	"github.com/errordlien/honeycomb/internal/docker"
@@ -135,6 +136,12 @@ func run() error {
 	go func() { assistants.Run(ctx); close(aiDone) }()
 	defer func() { stop(); <-aiDone }()
 
+	monitor, err := alerts.New(store, mgr, filepath.Join(dataDir, "alerts.json"), api.BridgeLogins)
+	if err != nil {
+		return err
+	}
+	go monitor.Run(ctx)
+
 	srv := &http.Server{
 		Addr: listen,
 		Handler: (&api.Server{
@@ -143,6 +150,7 @@ func run() error {
 			Stack:    mgr,
 			Jobs:     runner,
 			AI:       assistants,
+			Alerts:   monitor,
 			UI:       web.FS(),
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,

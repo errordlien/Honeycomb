@@ -36,6 +36,8 @@ func (s *Server) listBridges(w http.ResponseWriter, r *http.Request) {
 		"versions":  versions,
 		"checks":    s.Stack.VersionStatus(),
 		"adminUser": st.AdminUser,
+		"alerts":    !st.Alerts.Off,
+		"problems":  s.Alerts.Problems(),
 	})
 }
 
@@ -154,6 +156,18 @@ func provisionAllowed(method, path string) bool {
 	return false
 }
 
+// noteLogin keeps the bridge alerts in step with a login request that worked.
+func (s *Server) noteLogin(bridge, userID, method, path string) {
+	if method != http.MethodPost {
+		return
+	}
+	if strings.HasPrefix(path, "v3/login/step/") {
+		s.Alerts.Watch(bridge, userID)
+	} else if login, ok := strings.CutPrefix(path, "v3/logout/"); ok {
+		s.Alerts.Forget(bridge, userID, login)
+	}
+}
+
 // provisionClient waits long enough for a QR code scan: display_and_wait
 // steps are long polls.
 var provisionClient = &http.Client{Timeout: 6 * time.Minute}
@@ -219,6 +233,9 @@ func (s *Server) provisionAs(w http.ResponseWriter, r *http.Request, userID stri
 		return
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode/100 == 2 {
+		s.noteLogin(id, userID, r.Method, path)
+	}
 	w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(resp.StatusCode)
