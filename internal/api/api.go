@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/errordlien/honeycomb/internal/ai"
+	"github.com/errordlien/honeycomb/internal/alerts"
 	"github.com/errordlien/honeycomb/internal/auth"
 	"github.com/errordlien/honeycomb/internal/checks"
 	"github.com/errordlien/honeycomb/internal/jobs"
@@ -34,6 +35,7 @@ type Server struct {
 	Stack    *stack.Manager
 	Jobs     *jobs.Runner
 	AI       *ai.Service
+	Alerts   *alerts.Monitor
 	UI       fs.FS
 }
 
@@ -102,6 +104,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/bridges/{id}/settings", s.authed(s.applyBridgeOptions))
 	mux.Handle("GET /api/bridges/{id}/provision/{path...}", s.authed(s.provision))
 	mux.Handle("POST /api/bridges/{id}/provision/{path...}", s.authed(s.provision))
+
+	mux.Handle("PUT /api/alerts", s.authed(s.putAlerts))
+	mux.Handle("POST /api/alerts/test", s.authed(s.testAlert))
 
 	mux.Handle("GET /api/auth", s.authed(s.getAuth))
 	mux.Handle("PUT /api/auth", s.authed(s.putAuth))

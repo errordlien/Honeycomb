@@ -113,6 +113,12 @@ func Base(example map[string]any, s settings.Settings, b settings.Bridge, primar
 	setIfPresent("backfill.enabled", true)
 	setIfPresent("bridge.personal_filtering_spaces", true)
 
+	// Honeycomb tells people about lost logins itself, so the bridge's bot
+	// doesn't need to as well.
+	if !s.Alerts.Off {
+		setIfPresent("bridge.bridge_status_notices", "none")
+	}
+
 	// WeChat's session files, which backups leave out.
 	setIfPresent("network.agent_wechat.data_dir", "/data/"+WeChatDir)
 

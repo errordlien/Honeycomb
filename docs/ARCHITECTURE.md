@@ -13,6 +13,7 @@ Honeycomb is a single Go binary with the web UI built in. It runs in its own con
             synapse/         homeserver.yaml, signing.key, media_store,
                              appservices/ (bridge registrations)
             bridges/<id>/    each bridge's config.yaml
+            alerts.json      what people were told about their bridges
             sessions.json    who is signed in to Honeycomb (token hashes)
             ai/              API key hashes and AI sessions
             postgres/        database files
@@ -33,6 +34,7 @@ Honeycomb is a single Go binary with the web UI built in. It runs in its own con
 | `internal/proxy` | Generates Caddy, nginx and Traefik config, and the `.well-known` bodies. |
 | `internal/checks` | DNS, client API, `.well-known`, federation and post-quantum key exchange checks from outside. |
 | `internal/ai` | AI access: API keys, the OAuth sign-in page, the MCP tools, and the Matrix sessions (with encryption) they use. |
+| `internal/alerts` | Notices when a bridge signs someone out or stops, and tells them in a chat. |
 | `internal/auth` | Setup token, admin password (bcrypt), sessions, login throttling. |
 | `internal/api` | JSON API and the embedded UI. Also serves `/.well-known/matrix/*` publicly. |
 | `web/` | Svelte 5 + Vite single-page app, embedded at build time. |
@@ -70,6 +72,17 @@ Discord and Google Chat are on mautrix's older frameworks (`Type.Framework`). `i
 Versions are in `internal/stack/versions.go`. `CheckVersions` lists release tags from the registry (IRC has none, so it takes the digest of `latest`) and keeps them in memory; `internal/images` is the floor, so there's something to run offline. `settings.Bridge.Image` is always the exact image that runs, `Pinned` holds it there, and `FailedImage` remembers a release that didn't start. `cmd/honeycomb` checks `AutoUpdateDue` every minute, after `BackupDue`, and starts `AutoUpdate` as a normal job.
 
 Bridge logins go through Honeycomb: `/api/bridges/<id>/provision/v3/...` forwards only the login routes of the bridge's provisioning API, adds the shared secret and `user_id=<admin Matrix ID>`, and never sends the secret to the browser. Honeycomb joins the `honeycomb` network at start (`HONEYCOMB_CONTAINER`, or its hostname) to reach the bridges by name.
+
+## Bridge alerts
+
+`internal/alerts` asks every bridge each minute how each person's logins are doing (`whoami` on the provisioning API, or the older frameworks' equivalents). Who to ask about comes from the bridges' databases, once an hour because that takes a container, and from logins made through Honeycomb.
+
+- A problem has to last before anyone hears of it: 2 minutes for a lost login, 10 for a stopped bridge, 30 for a lost connection, so updates, restarts and reconnects stay quiet. A connection that comes and goes raises at most one alert in 6 hours. When every bridge is cut off at once it's the server's own connection, and that's held back for up to 3 hours.
+- A bridge that doesn't answer only counts as stopped if Docker agrees.
+- Alerts are messages from `@honeycomb-service` in a chat of its own, so they reach phones through normal push and show in any Matrix app. The chat is open for the moment it takes to add the person with Synapse's admin API, which would send an invitation otherwise. If they leave it, the next alert makes a new one; to stop them, mute it, or turn alerts off for everyone on the Bridges page.
+- The message carries `net.hive.honeycomb.bridge_alert`: `version`, `bridge`, `title`, `login`, `account`, `problem` (`signed_out`, `needs_action`, `stopped`, `disconnected`, `connected` when it's over, or `test`) and maybe `reason`. Nectar makes its notification from that.
+- mautrix's bots can report lost logins too (`bridge.bridge_status_notices`). Honeycomb turns that off while its own alerts are on. Bridges that already run pick that up the next time their config is written, such as at their next update.
+- Discord and Google Chat forget an account that the network signed out, so there a login that disappears counts as signed out unless it was disconnected through Honeycomb. The bridge's database has the last word, because the bridge can also leave out an account it couldn't connect. Logging out with the bridge's bot raises an alert too.
 
 ## Sign-in (MAS)
 

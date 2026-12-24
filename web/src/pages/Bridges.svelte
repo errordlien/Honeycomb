@@ -19,6 +19,10 @@
   let settingsFor = $state('');
   let versionFor = $state('');
 
+  let testing = $state(false);
+  let tested = $state(false);
+  const problemText = { signed_out: 'signed out', needs_action: 'needs a check in its own app', disconnected: 'not connected' };
+
   let busy = $derived(job?.state === 'running');
   let typeTitle = (id: string) => info?.catalog.find((t) => t.id === id)?.title ?? id;
   let countOf = (type: string) => info?.bridges.filter((b) => b.type === type).length ?? 0;
@@ -51,6 +55,20 @@
     if (id && !id.includes(':')) id += ':' + serverName;
     adminUser = id;
     await run('/api/settings', { adminUser: id }, 'put');
+  }
+
+  async function testAlert() {
+    testing = true;
+    tested = false;
+    error = '';
+    try {
+      await post('/api/alerts/test', {});
+      tested = true;
+    } catch (e) {
+      error = (e as Error).message;
+    } finally {
+      testing = false;
+    }
   }
 
   function startAdd(type: string) {
@@ -137,6 +155,21 @@
   {/if}
 </div>
 
+<div class="card">
+  <h2>Bridge alerts</h2>
+  <p class="muted">
+    When a bridge signs someone out or stops working, Honeycomb sends them a message, and Nectar shows a notification
+    with a sign-in button. Short drops that fix themselves are left out.
+  </p>
+  <div class="row">
+    <button onclick={() => run('/api/alerts', { on: !info?.alerts }, 'put')} disabled={busy || !info}>
+      {info?.alerts === false ? 'Turn on' : 'Turn off'}
+    </button>
+    <button onclick={testAlert} disabled={testing || !info?.adminUser}>{testing ? 'Sending…' : 'Send me a test'}</button>
+    {#if tested}<span class="muted small">Sent to {info?.adminUser}.</span>{/if}
+  </div>
+</div>
+
 {#if job}<div class="card"><JobLog {job} /></div>{/if}
 
 <div class="card">
@@ -159,6 +192,11 @@
             {:else}· newest{/if}
           {/if}
         </div>
+        {#each (info?.problems ?? []).filter((p) => p.bridge === b.id) as p}
+          <div class="small warnline">
+            {p.name || p.user}{p.name && p.user !== info?.adminUser ? ` (${p.user})` : ''}: {problemText[p.problem]}{p.message ? `. ${p.message}` : ''}
+          </div>
+        {/each}
       </div>
       <span class={['pill', pill(b)[0]]}>{pill(b)[1]}</span>
       {#if b.enabled}
