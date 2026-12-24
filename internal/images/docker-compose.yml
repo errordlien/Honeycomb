@@ -46,7 +46,7 @@ services:
   # These two still run on mautrix's older frameworks. Their rewrites will need
   # new code here first, so Dependabot leaves out major versions.
   bridge-discord:
-    image: dock.mau.dev/mautrix/discord:v0.7.7
+    image: dock.mau.dev/mautrix/discord:v0.7.8
   bridge-googlechat:
     image: dock.mau.dev/mautrix/googlechat:v0.5.2
   # Has no releases yet, only builds. Honeycomb runs the newest one by digest.
