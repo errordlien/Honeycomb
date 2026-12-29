@@ -36,6 +36,8 @@ export interface State {
   /** Where this request reached Honeycomb from, and who it was for (admin only). */
   peer?: string;
   client?: string;
+  /** Visits come through a proxy whose address isn't in the settings. */
+  proxyUnknown?: boolean;
   activeJob?: Job;
 }
 
@@ -508,6 +510,8 @@ export interface AIKey {
   apps: string[] | null;
   /** The key opens encrypted chats. */
   encrypted: boolean;
+  /** Why encrypted chats didn't open with it last time. */
+  problem?: string;
 }
 
 /** A request to another device to open encrypted chats. */

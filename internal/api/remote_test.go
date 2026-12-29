@@ -2,10 +2,20 @@ package api
 
 import (
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 
 	"github.com/errordlien/honeycomb/internal/settings"
 )
+
+func TestGateway(t *testing.T) {
+	own := []netip.Prefix{netip.MustParsePrefix("172.18.0.3/16"), netip.MustParsePrefix("fd00:1::3/64")}
+	for host, want := range map[string]bool{"172.18.0.1": true, "::ffff:172.18.0.1": true, "fd00:1::1": true, "172.18.0.5": false, "192.168.1.1": false, "": false} {
+		if isGateway(host, own) != want {
+			t.Errorf("%q: want %v", host, want)
+		}
+	}
+}
 
 func TestRemoteAddr(t *testing.T) {
 	store, err := settings.Open(t.TempDir())

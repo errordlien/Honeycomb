@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -103,6 +104,7 @@ func (s *Server) runUpdates(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("pick what to update"))
 		return
 	}
+	auditDetail(w, strings.Join(req.Services, ", "))
 	s.startJob(w, "Update services", func(ctx context.Context, log func(string, ...any)) error {
 		return s.Stack.Update(ctx, req.Services, log)
 	})

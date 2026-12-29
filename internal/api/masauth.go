@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/errordlien/honeycomb/internal/auth"
+	"github.com/errordlien/honeycomb/internal/audit"
 	"github.com/errordlien/honeycomb/internal/render"
 	"github.com/errordlien/honeycomb/internal/settings"
 )
@@ -121,8 +121,10 @@ func (s *Server) masCallback(w http.ResponseWriter, r *http.Request) {
 	// first time, the portal asks for the admin password (linkAdmin).
 	if st.AdminUser != "" && user == st.AdminUser && subject != "" && user == st.Admin.MatrixUser && subject == st.Admin.MatrixSubject {
 		s.Auth.IssueSession(w, r, user)
+		s.signIn(r, user, "Matrix account, admin side", audit.OK)
 	} else {
 		s.Auth.IssueUserSession(w, r, user, subject)
+		s.signIn(r, user, "Matrix account, My account", audit.OK)
 	}
 	// A same-site page hop, so the browser sends the SameSite=Strict
 	// session cookie on the next request.
@@ -150,12 +152,7 @@ func (s *Server) linkAdmin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := s.Auth.CheckPassword(s.remoteAddr(r), req.Password); err != nil {
-		code := http.StatusUnauthorized
-		if errors.Is(err, auth.ErrTooMany) {
-			code = http.StatusTooManyRequests
-		}
-		writeErr(w, code, err)
+	if !s.checkAdminPassword(w, r, req.Password) {
 		return
 	}
 	user, subject := s.Auth.User(r), s.Auth.Subject(r)
@@ -168,6 +165,7 @@ func (s *Server) linkAdmin(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Auth.SignOut(w, r)
 	s.Auth.IssueSession(w, r, user)
+	s.signIn(r, user, "linked this Matrix account to the admin side", audit.OK)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

@@ -34,6 +34,7 @@ func (s *Server) changeUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	auditDetail(w, req.Action)
 	s.startJob(w, "Change "+id, func(ctx context.Context, log func(string, ...any)) error {
 		err := s.Stack.ChangeUser(ctx, id, req, log)
 		// A new password or a closed account ends their sessions here too,

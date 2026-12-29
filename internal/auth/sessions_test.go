@@ -90,6 +90,57 @@ func TestSessionsEnd(t *testing.T) {
 	}
 }
 
+// Strangers behind the same proxy can't lock out a browser that signed in before.
+func TestKnownBrowser(t *testing.T) {
+	a, _, _ := newAuth(t)
+	const proxy, ana, bob = "172.18.0.5", "@ana:example.com", "@bob:example.com"
+	stranger := httptest.NewRequest("GET", "/", nil)
+	admin := signedIn(func(w http.ResponseWriter, r *http.Request) { a.IssueSession(w, r, "") })
+	a.SignOut(httptest.NewRecorder(), admin)
+
+	// Attempt is CheckPassword's count without its slow password check.
+	for range maxFailures {
+		a.Attempt("admin " + a.From(stranger, "", proxy))
+	}
+	if err := a.CheckPassword(a.From(stranger, "", proxy), "a long test password"); err != ErrTooMany {
+		t.Fatalf("strangers: %v", err)
+	}
+	if err := a.CheckPassword(a.From(admin, "", proxy), "a long test password"); err != nil {
+		t.Errorf("the admin's own browser: %v", err)
+	}
+	// It isn't a way to guess without end either.
+	for range maxFailures {
+		a.Attempt("admin " + a.From(admin, "", proxy))
+	}
+	if err := a.CheckPassword(a.From(admin, "", proxy), "a long test password"); err != ErrTooMany {
+		t.Errorf("the admin's browser after 10 failures: %v", err)
+	}
+
+	// It only counts for the account that signed in.
+	r := signedIn(func(w http.ResponseWriter, r *http.Request) { a.IssueUserSession(w, r, ana, "") })
+	if a.From(r, ana, proxy) == proxy {
+		t.Error("Ana's browser isn't known to be hers")
+	}
+	if a.From(r, "@Ana:example.com", proxy) == proxy {
+		t.Error("it matters how she writes her name")
+	}
+	if a.From(r, bob, proxy) != proxy || a.From(r, "", proxy) != proxy {
+		t.Error("Ana's browser gets extra tries at other accounts")
+	}
+	forged := httptest.NewRequest("GET", "/", nil)
+	for _, v := range []string{"", ".", "x", "99999999999.abc", "99999999999.abc.def"} {
+		forged.Header.Set("Cookie", knownCookie("")+"="+v)
+		if a.From(forged, "", proxy) != proxy {
+			t.Errorf("%q accepted", v)
+		}
+	}
+	val := "1.abc"
+	forged.Header.Set("Cookie", knownCookie("")+"="+val+"."+a.signKnown("", val))
+	if a.From(forged, "", proxy) != proxy {
+		t.Error("an expired cookie counts")
+	}
+}
+
 func TestAttempts(t *testing.T) {
 	a, _, _ := newAuth(t)
 	var ok int

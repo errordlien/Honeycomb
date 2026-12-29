@@ -72,9 +72,11 @@ func (c chatKeys) lock(public []byte, user, device string) ([]byte, error) {
 	return hpke.Seal(pub, hpke.HKDFSHA256(), hpke.AES256GCM(), lockInfo(user, device), plain)
 }
 
+var errNoSeed = errors.New("the sign-in doesn't carry its key")
+
 func unlock(seed, locked []byte, user, device string) (c chatKeys, err error) {
 	if len(seed) == 0 {
-		return c, errors.New("the sign-in doesn't carry its key")
+		return c, errNoSeed
 	}
 	k, err := kem().DeriveKeyPair(seed)
 	if err != nil {

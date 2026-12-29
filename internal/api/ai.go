@@ -114,6 +114,7 @@ func (s *Server) createMyKey(w http.ResponseWriter, r *http.Request, user string
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	auditDetail(w, map[bool]string{false: "read only", true: "read and send"}[req.CanSend])
 	ctx, cancel := aiChange(r)
 	defer cancel()
 	key, err := s.AI.CreateKey(ctx, user, req.Name, req.CanSend)

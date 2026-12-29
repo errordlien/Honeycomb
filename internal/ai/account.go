@@ -35,6 +35,8 @@ type account struct {
 	mach   *crypto.OlmMachine
 	rooms  *roomState
 	backup *backup.MegolmBackupKey
+	// shut is what to say about encrypted chats while they aren't open.
+	shut error
 
 	cancel context.CancelFunc
 	synced sync.WaitGroup
@@ -58,7 +60,7 @@ func newAccount(sess session, homeserver string) (*account, error) {
 	}
 	cli.DeviceID = id.DeviceID(sess.DeviceID)
 	cli.SyncPresence = event.PresenceOffline
-	return &account{sess: sess, cli: cli, missing: map[id.SessionID]time.Time{}, caught: make(chan struct{})}, nil
+	return &account{sess: sess, cli: cli, shut: errEncryptedOff, missing: map[id.SessionID]time.Time{}, caught: make(chan struct{})}, nil
 }
 
 func (a *account) close() {
@@ -348,7 +350,7 @@ func (a *account) catchUp(ctx context.Context) {
 // when this device never got it.
 func (a *account) decrypt(ctx context.Context, evt *event.Event) (*event.Event, error) {
 	if a.mach == nil {
-		return nil, errEncryptedOff
+		return nil, a.shut
 	}
 	content, ok := evt.Content.Parsed.(*event.EncryptedEventContent)
 	if !ok {
@@ -422,6 +424,13 @@ func (a *account) fetchFromBackup(ctx context.Context, room id.RoomID, sess id.S
 
 var errEncryptedOff = errors.New("this chat is encrypted. To let your assistant use encrypted chats, open My account in Honeycomb and open them for its API key under AI access")
 
+// The key was allowed to open encrypted chats, but what it opens is damaged
+// or belongs to another device.
+var errKeyStuck = errors.New("this API key no longer opens your encrypted chats. Open My account in Honeycomb and open them again under AI access")
+
+// The app's sign-in didn't bring what opens them, while the key itself might.
+var errSignInAgain = errors.New("an assistant signed in with this API key can't open your encrypted chats. Disconnect it and connect it again")
+
 // send posts a text message as the account's owner, encrypted if the chat is.
 func (a *account) send(ctx context.Context, room id.RoomID, content *event.MessageEventContent) (id.EventID, error) {
 	a.sendMu.Lock()
@@ -440,7 +449,7 @@ func (a *account) send(ctx context.Context, room id.RoomID, content *event.Messa
 		return "", err
 	}
 	if a.mach == nil {
-		return "", errEncryptedOff
+		return "", a.shut
 	}
 	a.rooms.set(room, &enc)
 	members, err := a.cli.Members(ctx, room, mautrix.ReqMembers{NotMembership: event.MembershipLeave})

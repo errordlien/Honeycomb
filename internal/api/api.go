@@ -18,6 +18,7 @@ import (
 
 	"github.com/errordlien/honeycomb/internal/ai"
 	"github.com/errordlien/honeycomb/internal/alerts"
+	"github.com/errordlien/honeycomb/internal/audit"
 	"github.com/errordlien/honeycomb/internal/auth"
 	"github.com/errordlien/honeycomb/internal/checks"
 	"github.com/errordlien/honeycomb/internal/jobs"
@@ -36,6 +37,7 @@ type Server struct {
 	Jobs     *jobs.Runner
 	AI       *ai.Service
 	Alerts   *alerts.Monitor
+	Audit    *audit.Log
 	UI       fs.FS
 }
 
@@ -191,7 +193,7 @@ func (s *Server) authed(fn http.HandlerFunc) http.Handler {
 			writeErr(w, http.StatusNotFound, fmt.Errorf("unknown service %q", svc))
 			return
 		}
-		fn(w, r)
+		s.audited(s.Auth.Admin(r), true, w, r, func(w http.ResponseWriter) { fn(w, r) })
 	})
 }
 
@@ -238,6 +240,29 @@ func (s *Server) remoteAddr(r *http.Request) string {
 	return host
 }
 
+// gateway reports whether a peer is the gateway of one of Honeycomb's own
+// networks. Docker sometimes passes every visitor on from there, so it must
+// not be taken for the reverse proxy.
+func gateway(peer string) bool {
+	addrs, _ := net.InterfaceAddrs()
+	var own []netip.Prefix
+	for _, a := range addrs {
+		if p, err := netip.ParsePrefix(a.String()); err == nil && !p.Addr().IsLoopback() {
+			own = append(own, p)
+		}
+	}
+	host, _, _ := net.SplitHostPort(peer)
+	return isGateway(host, own)
+}
+
+// isGateway goes by Docker giving gateways the first address of a network.
+func isGateway(host string, own []netip.Prefix) bool {
+	a, err := netip.ParseAddr(host)
+	return err == nil && slices.ContainsFunc(own, func(p netip.Prefix) bool {
+		return p.Masked().Addr().Next() == a.Unmap().WithZone("")
+	})
+}
+
 func within(host string, prefixes []netip.Prefix) bool {
 	a, err := netip.ParseAddr(host)
 	if err != nil {
@@ -265,6 +290,9 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		// Helps the admin fill in the proxy's address in Settings.
 		out["peer"], _, _ = net.SplitHostPort(r.RemoteAddr)
 		out["client"] = s.remoteAddr(r)
+		// Everyone who comes through the proxy counts as one visitor until
+		// the admin says which address is the proxy's.
+		out["proxyUnknown"] = st.Proxy.Trusted == "" && r.Header.Get("X-Forwarded-For") != "" && !gateway(r.RemoteAddr)
 		if j, ok := s.Jobs.Active(); ok {
 			out["activeJob"] = j
 		}
@@ -288,6 +316,7 @@ func (s *Server) setupAdmin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.Auth.CheckSetupToken(req.Token) {
+		s.signIn(r, "", "setup token", audit.Refused)
 		writeErr(w, http.StatusForbidden, errors.New("that setup token is wrong. Find it in the Honeycomb container's log"))
 		return
 	}
@@ -297,7 +326,21 @@ func (s *Server) setupAdmin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Auth.IssueSession(w, r, "")
+	s.signIn(r, "admin", "setup token, and set the admin password", audit.OK)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// checkAdminPassword answers the request itself when pw is wrong.
+func (s *Server) checkAdminPassword(w http.ResponseWriter, r *http.Request, pw string) bool {
+	err := s.Auth.CheckPassword(s.Auth.From(r, "", s.remoteAddr(r)), pw)
+	if errors.Is(err, auth.ErrTooMany) {
+		// Not in the audit log, which this would let strangers fill.
+		writeErr(w, http.StatusTooManyRequests, err)
+	} else if err != nil {
+		s.signIn(r, "", "admin password", audit.Refused)
+		writeErr(w, http.StatusUnauthorized, err)
+	}
+	return err == nil
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
@@ -306,15 +349,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := s.Auth.CheckPassword(s.remoteAddr(r), req.Password); err != nil {
-		code := http.StatusUnauthorized
-		if errors.Is(err, auth.ErrTooMany) {
-			code = http.StatusTooManyRequests
-		}
-		writeErr(w, code, err)
+	if !s.checkAdminPassword(w, r, req.Password) {
 		return
 	}
 	s.Auth.IssueSession(w, r, "")
+	s.signIn(r, "admin", "admin password", audit.OK)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -326,9 +365,11 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 // logoutEverywhere ends every session of whoever asks, on every browser.
 func (s *Server) logoutEverywhere(w http.ResponseWriter, r *http.Request) {
 	if u := s.Auth.User(r); u != "" {
+		s.Audit.Add(audit.Entry{Who: u, From: s.remoteAddr(r), Action: "sign out everywhere", Result: audit.OK})
 		s.Auth.EndUser(u)
 	}
 	if s.Auth.Authenticated(r) {
+		s.Audit.Add(audit.Entry{Who: s.Auth.Admin(r), From: s.remoteAddr(r), Action: "sign out everywhere", Detail: "admin side", Result: audit.OK})
 		s.Auth.EndAdmins()
 	}
 	s.logout(w, r)
@@ -389,6 +430,9 @@ func (s *Server) startJob(w http.ResponseWriter, title string, fn func(context.C
 	if err != nil {
 		writeErr(w, http.StatusConflict, err)
 		return
+	}
+	if a, ok := w.(*auditWriter); ok {
+		a.job = j.ID
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"job": j})
 }

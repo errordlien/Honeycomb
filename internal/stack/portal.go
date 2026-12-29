@@ -239,13 +239,17 @@ var tokenCache = struct {
 	m map[[32]byte]tokenEntry
 }{m: map[[32]byte]tokenEntry{}}
 
+// tokenFor is how long a token that was signed out can still work here.
+const tokenFor = 15 * time.Second
+
 type tokenEntry struct {
 	user    string
 	expires time.Time
 }
 
 // UserForToken asks Synapse whose access token this is (which also works
-// for tokens from MAS). Results are kept for two minutes.
+// for tokens from MAS). A page of bridges asks several times in
+// a row, so results are kept for tokenFor.
 func (m *Manager) UserForToken(ctx context.Context, token string) (string, error) {
 	if token == "" {
 		return "", errors.New("no access token")
@@ -283,7 +287,7 @@ func (m *Manager) UserForToken(ctx context.Context, token string) (string, error
 			}
 		}
 	}
-	tokenCache.m[key] = tokenEntry{user: out.UserID, expires: now.Add(2 * time.Minute)}
+	tokenCache.m[key] = tokenEntry{user: out.UserID, expires: now.Add(tokenFor)}
 	return out.UserID, nil
 }
 

@@ -269,6 +269,8 @@ func (a *account) message(ctx context.Context, evt *event.Event, names map[id.Us
 			m.Text = "This message is encrypted and its key isn't available here."
 			if errors.Is(err, errEncryptedOff) {
 				m.Text = "Encrypted. The user can allow encrypted chats under AI access on Honeycomb's My account page."
+			} else if a.mach == nil {
+				m.Text = "Encrypted, and it can't be opened: " + err.Error() + "."
 			}
 			return m, true
 		}

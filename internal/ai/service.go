@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/errordlien/honeycomb/internal/audit"
 	"github.com/errordlien/honeycomb/internal/settings"
 	"maunium.net/go/mautrix/crypto/backup"
 )
@@ -29,6 +30,9 @@ type Backend interface {
 
 // Service holds everyone's keys and Matrix sessions.
 type Service struct {
+	// Audit records what assistants did. Set it before use.
+	Audit *audit.Log
+
 	settings *settings.Store
 	backend  Backend
 	dir      string
@@ -42,6 +46,7 @@ type Service struct {
 	trying   map[string]bool // devices being set up, see newDevice
 	ops      map[string]*sync.Mutex
 	limits   map[string][]time.Time
+	stuck    map[string]error // why a key didn't open the chats, by key ID
 }
 
 // New opens the AI access data in dir. sign makes a keyed signature with
@@ -51,7 +56,7 @@ func New(st *settings.Store, b Backend, dir string, sign func(string) string) (*
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{settings: st, backend: b, dir: dir, store: keys, accounts: map[string]*account{}, pending: map[string]*approval{}, trying: map[string]bool{}, ops: map[string]*sync.Mutex{}, limits: map[string][]time.Time{}}
+	s := &Service{settings: st, backend: b, dir: dir, store: keys, accounts: map[string]*account{}, pending: map[string]*approval{}, trying: map[string]bool{}, ops: map[string]*sync.Mutex{}, limits: map[string][]time.Time{}, stuck: map[string]error{}}
 	s.oauth = &oauthServer{svc: s, sign: sign, codes: map[string]authCode{}}
 	s.public = s.newPublicHandler()
 	return s, nil
@@ -201,15 +206,29 @@ func (s *Service) account(ctx context.Context, k Key) (a *account, release func(
 		return nil, nil, err
 	}
 	locked := sess.Locked[k.ID]
+	var why error // the key should open the chats but doesn't
 	if locked != nil {
 		if sess.chatKeys, err = unlock(k.seed, locked, sess.User, sess.DeviceID); err != nil {
 			log.Printf("AI access for %s with the key %q: %v", k.User, k.Name, err)
 			locked = nil
+			// The rest still works, so say it where the person and the
+			// assistant see it.
+			why = errKeyStuck
+			if errors.Is(err, errNoSeed) {
+				why = errSignInAgain
+			}
 		}
+		s.setStuck(k.ID, why)
 	}
 	a, err = newAccount(sess, s.backend.SynapseURL())
-	if err != nil || locked == nil {
+	if err != nil {
 		return a, func() {}, err
+	}
+	if locked == nil {
+		if why != nil {
+			a.shut = why
+		}
+		return a, func() {}, nil
 	}
 	s.closeAccount(k.User)
 	if err := a.openCrypto(ctx, s.cryptoPath(k.User, sess.DeviceID)); err != nil {
@@ -224,6 +243,23 @@ func (s *Service) account(ctx context.Context, k Key) (a *account, release func(
 	a.using.Add(1)
 	s.accounts[k.User] = a
 	return a, a.using.Done, nil
+}
+
+// setStuck notes why a key doesn't open encrypted chats, or that it does (nil).
+func (s *Service) setStuck(keyID string, why error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if why == nil {
+		delete(s.stuck, keyID)
+	} else {
+		s.stuck[keyID] = why
+	}
+}
+
+func (s *Service) stuckKey(keyID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stuck[keyID]
 }
 
 // opened returns the owner's session if encrypted chats are open in it and
@@ -361,6 +397,8 @@ type KeyInfo struct {
 	Apps     []string   `json:"apps"`
 	// Encrypted means the key opens encrypted chats.
 	Encrypted bool `json:"encrypted"`
+	// Problem is why encrypted chats didn't open with the key last time.
+	Problem string `json:"problem,omitempty"`
 }
 
 // Status is the AI access card on My account.
@@ -390,11 +428,18 @@ func (s *Service) Status(ctx context.Context, user string) Status {
 	st := s.settings.Get()
 	out := Status{Enabled: st.AI.Enabled, URL: st.AI.MCPURL(), Keys: []KeyInfo{}, Approval: s.approvalOf(user)}
 	sess, _ := s.readSession(user)
+	anyOpen := false
 	for _, k := range s.store.keysOf(user) {
 		info := KeyInfo{ID: k.ID, Name: k.Name, Hint: k.Hint, CanSend: k.CanSend, Created: k.Created, Apps: s.store.apps(k.ID), Encrypted: sess.Locked[k.ID] != nil}
 		if !k.LastUsed.IsZero() {
 			info.LastUsed = &k.LastUsed
 		}
+		if why := s.stuckKey(k.ID); why != nil && info.Encrypted {
+			info.Problem = why.Error()
+			// Approving again fixes a stuck key, so offer that like for a new one.
+			info.Encrypted = !errors.Is(why, errKeyStuck)
+		}
+		anyOpen = anyOpen || info.Encrypted
 		out.Keys = append(out.Keys, info)
 	}
 	if !out.Enabled || len(out.Keys) == 0 {
@@ -410,7 +455,7 @@ func (s *Service) Status(ctx context.Context, user string) Status {
 		out.Problem = friendly(err).Error()
 		return out
 	}
-	out.Connected, out.Encrypted, out.History = true, len(a.sess.Locked) > 0, a.sess.BackupPublic != ""
+	out.Connected, out.Encrypted, out.History = true, anyOpen, a.sess.BackupPublic != ""
 	if out.Encrypted {
 		if verified, history, err := a.current(ctx); err == nil {
 			// A backup this session can't open counts as outdated only if
@@ -458,6 +503,7 @@ func (s *Service) DeleteKey(ctx context.Context, user, id string) error {
 	if err := s.store.deleteKey(user, id); err != nil {
 		return err
 	}
+	s.setStuck(id, nil)
 	if len(s.store.keysOf(user)) == 0 {
 		return s.endSession(ctx, user)
 	}
@@ -682,6 +728,9 @@ func (s *Service) adopt(ctx context.Context, a *account, backupKey []byte) error
 	a.close()
 	if err := s.writeSession(sess); err != nil {
 		return err
+	}
+	for _, k := range keys {
+		s.setStuck(k.ID, nil)
 	}
 	os.Remove(s.signOutPath(sess.DeviceID))
 	s.settled(sess)

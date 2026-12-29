@@ -39,7 +39,7 @@ func (s *Server) tokenAuthed(fn func(http.ResponseWriter, *http.Request, string)
 			clientErr(w, http.StatusUnauthorized, "M_UNKNOWN_TOKEN", err.Error())
 			return
 		}
-		fn(w, r, user)
+		s.audited(user, false, w, r, func(w http.ResponseWriter) { fn(w, r, user) })
 	})
 }
 
