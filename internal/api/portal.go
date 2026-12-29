@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/errordlien/honeycomb/internal/audit"
 	"github.com/errordlien/honeycomb/internal/auth"
 )
 
@@ -35,7 +36,7 @@ func (s *Server) userAuthed(fn func(http.ResponseWriter, *http.Request, string))
 			writeErr(w, http.StatusUnauthorized, errors.New("sign in first"))
 			return
 		}
-		fn(w, r, u)
+		s.audited(u, w, r, func(w http.ResponseWriter) { fn(w, r, u) })
 	})
 }
 
@@ -50,7 +51,7 @@ func (s *Server) portalLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	key := "portal " + s.remoteAddr(r)
+	key := "portal " + s.Auth.From(r, s.matrixID(req.Username), s.remoteAddr(r))
 	if !s.Auth.Attempt(key) {
 		writeErr(w, http.StatusTooManyRequests, auth.ErrTooMany)
 		return
@@ -58,6 +59,8 @@ func (s *Server) portalLogin(w http.ResponseWriter, r *http.Request) {
 	id, err := s.Stack.CheckMatrixPassword(r.Context(), req.Username, req.Password)
 	if err != nil {
 		if strings.Contains(err.Error(), "wrong username") {
+			// Not the name they typed: people type passwords there by mistake.
+			s.signIn(r, "", "Matrix password, My account", audit.Refused)
 			writeErr(w, http.StatusUnauthorized, err)
 			return
 		}
@@ -67,7 +70,15 @@ func (s *Server) portalLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Auth.Succeed(key)
 	s.Auth.IssueUserSession(w, r, id, "")
+	s.signIn(r, id, "Matrix password, My account", audit.OK)
 	writeJSON(w, http.StatusOK, map[string]string{"user": id})
+}
+
+// matrixID is the full Matrix ID for a name typed at the portal's sign-in.
+func (s *Server) matrixID(name string) string {
+	name = strings.TrimPrefix(strings.TrimSpace(name), "@")
+	server := ":" + s.Settings.Get().ServerName
+	return "@" + strings.ToLower(strings.TrimSuffix(name, server)) + server
 }
 
 func (s *Server) myAccount(w http.ResponseWriter, r *http.Request, user string) {

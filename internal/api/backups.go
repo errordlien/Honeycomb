@@ -104,6 +104,7 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	auditDetail(w, req.Name)
 	s.startJob(w, "Restore a backup", func(ctx context.Context, log func(string, ...any)) error {
 		return s.Stack.Restore(ctx, req.Folder, req.Name, req.Password, log)
 	})

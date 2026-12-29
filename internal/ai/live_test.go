@@ -58,7 +58,6 @@ type person struct {
 	*account
 	recovery string
 	backup   *backup.MegolmBackupKey
-	version  id.KeyBackupVersion
 
 	// How the app answers a verification request: with emoji compared to
 	// what want returns, nil to decline.

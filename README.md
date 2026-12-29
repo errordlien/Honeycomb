@@ -237,6 +237,8 @@ The default folder is `backups` inside the data folder. Pick one on another disk
 
 A backup holds every secret of the server, so only its owner can open the folder, and you can set a **backup password** on the same page to encrypt new backups. Set one if the backups leave the machine or sit on a share others can open. Keep it somewhere else, such as a password manager: without it an encrypted backup can't be restored. The files are in the [age](https://age-encryption.org) format, so `age -d postgres/synapse.dump.age` opens them without Honeycomb. `manifest.json` stays readable; it holds the server's name, the time and the database names.
 
+`audit.jsonl` in the data folder lists who changed what and when: sign-ins, admin changes, restores, and every message an AI assistant sent for someone. It's one line of JSON per entry, never holds passwords or message texts, and is part of the backup.
+
 To restore, start a fresh Honeycomb with an empty data folder, create the temporary admin, choose **Restore a backup** and point it at the backup folder. It brings everything back as it was, including the admin password from the backup, and starts every service. Without `media.tar`, copy `synapse/media_store` back yourself. WeChat logins aren't in backups, so scan a new QR code for those.
 
 ## Updates

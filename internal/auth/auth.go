@@ -100,7 +100,7 @@ const (
 )
 
 // Attempt counts one try at signing in against key: what is being tried and
-// the address it comes from, such as "admin 192.168.1.5". Each sign-in has
+// where it comes from (see From), such as "admin 192.168.1.5". Each sign-in has
 // its own count, so guessing at one never locks another. It returns false
 // once there were 10 failures in 15 minutes. Counting before the password
 // is checked stops a burst of tries from slipping through together; Succeed
@@ -141,9 +141,10 @@ func (a *Auth) Succeed(key string) {
 	}
 }
 
-// CheckPassword verifies the admin password, rate limited per address.
-func (a *Auth) CheckPassword(remote, pw string) error {
-	key := "admin " + remote
+// CheckPassword verifies the admin password, with failures counted per from
+// (see From).
+func (a *Auth) CheckPassword(from, pw string) error {
+	key := "admin " + from
 	if !a.Attempt(key) {
 		return ErrTooMany
 	}

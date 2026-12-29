@@ -129,7 +129,7 @@ func TestMASAdminLogin(t *testing.T) {
 		t.Error("another account with the admin's name got the admin side")
 	}
 	subject = "01X"
-	c, state = login()
+	c, _ = login()
 	if rec := callback(c, "other-state", "good-code"); rec.Code == 200 || session(rec) {
 		t.Error("wrong state accepted")
 	}

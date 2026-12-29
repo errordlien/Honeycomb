@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/errordlien/honeycomb/internal/audit"
 	"github.com/errordlien/honeycomb/internal/settings"
 )
 
@@ -297,6 +298,7 @@ func (o *oauthServer) authorize(w http.ResponseWriter, r *http.Request) {
 	o.mu.Lock()
 	o.codes[hash(code)] = authCode{keyID: key.ID, seed: key.seed, clientID: r.Form.Get("client_id"), app: c.Name, redirect: redirect, challenge: challenge, until: time.Now().Add(codeTTL)}
 	o.mu.Unlock()
+	o.svc.Audit.Add(audit.Entry{Who: key.User, Action: "connected an assistant", On: c.Name, Detail: "key " + key.Name, Result: audit.OK})
 	answer(url.Values{"code": {code}})
 }
 

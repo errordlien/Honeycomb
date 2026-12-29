@@ -36,6 +36,9 @@ type Runner struct {
 	jobs   map[string]*Job
 	order  []string
 	active string
+
+	// Done, if set, hears about every job that ended.
+	Done func(Job)
 }
 
 func NewRunner() *Runner { return &Runner{jobs: map[string]*Job{}} }
@@ -74,13 +77,17 @@ func (r *Runner) Start(title string, fn func(ctx context.Context, log func(strin
 		defer cancel()
 		err := fn(ctx, logf)
 		r.mu.Lock()
-		defer r.mu.Unlock()
 		j.Finished = time.Now()
 		if err != nil {
 			j.State = Failed
 			j.Error = err.Error()
 		} else {
 			j.State = Succeeded
+		}
+		ended := j.copy()
+		r.mu.Unlock()
+		if r.Done != nil {
+			r.Done(*ended)
 		}
 	}()
 	return j.copy(), nil

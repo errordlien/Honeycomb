@@ -3,9 +3,9 @@ package ai
 import (
 	"context"
 	"errors"
-	"log"
 	"strings"
 
+	"github.com/errordlien/honeycomb/internal/audit"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
@@ -166,9 +166,11 @@ func (s *Service) server(k Key, version string) *mcp.Server {
 			content.RelatesTo = &event.RelatesTo{InReplyTo: &event.InReplyTo{EventID: id.EventID(in.ReplyTo)}}
 		}
 		sent, err := a.send(ctx, id.RoomID(in.ChatID), content)
-		if err == nil {
-			log.Printf("AI access: %s sent a message with the key %q", k.User, k.Name)
+		result := audit.OK
+		if err != nil {
+			result = audit.Failed
 		}
+		s.Audit.Add(audit.Entry{Who: k.User, Action: "assistant sent a message", On: in.ChatID, Detail: strings.TrimSpace("key " + k.Name + " " + sent.String()), Result: result})
 		return sendOut{MessageID: sent.String()}, err
 	}))
 	return srv

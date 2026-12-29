@@ -18,6 +18,7 @@ import (
 	"github.com/errordlien/honeycomb/internal/ai"
 	"github.com/errordlien/honeycomb/internal/alerts"
 	"github.com/errordlien/honeycomb/internal/api"
+	"github.com/errordlien/honeycomb/internal/audit"
 	"github.com/errordlien/honeycomb/internal/auth"
 	"github.com/errordlien/honeycomb/internal/docker"
 	"github.com/errordlien/honeycomb/internal/jobs"
@@ -75,7 +76,9 @@ func run() error {
 	}
 	mgr := stack.New(dc, store, stack.Paths{Local: dataDir, Host: hostDir})
 	stack.Version = api.Version
+	trail := audit.New(filepath.Join(dataDir, "audit.jsonl"))
 	runner := jobs.NewRunner()
+	runner.Done = api.AuditJob(trail)
 	a := auth.New(store, dataDir)
 
 	if !a.HasAdmin() {
@@ -132,6 +135,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	assistants.Audit = trail
 	aiDone := make(chan struct{})
 	go func() { assistants.Run(ctx); close(aiDone) }()
 	defer func() { stop(); <-aiDone }()
@@ -151,6 +155,7 @@ func run() error {
 			Jobs:     runner,
 			AI:       assistants,
 			Alerts:   monitor,
+			Audit:    trail,
 			UI:       web.FS(),
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,

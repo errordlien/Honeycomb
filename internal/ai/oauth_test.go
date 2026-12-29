@@ -162,6 +162,7 @@ func TestOAuthSignIn(t *testing.T) {
 	clientID, verifier, answer = signIn(t, svc, key, redirect)
 	loc, _ = url.Parse(answer.Header.Get("Location"))
 	swap.Set("client_id", clientID)
+	swap.Set("code_verifier", verifier)
 	swap.Set("code", loc.Query().Get("code"))
 	next = decode(t, do(svc, "POST", "/oauth/token", form, swap.Encode()))
 
@@ -407,6 +408,63 @@ func TestLocks(t *testing.T) {
 		if bytes.Contains(stored, seed) || bytes.Contains(stored, []byte(base64.StdEncoding.EncodeToString(seed))) {
 			t.Error("a secret is stored")
 		}
+	}
+}
+
+// A key that should open the chats but doesn't says so, on My account and to
+// the assistant, and approving again is offered.
+func TestStuckKey(t *testing.T) {
+	svc := testService(t)
+	const user = "@a:example.com"
+	secret, err := svc.CreateKey(t.Context(), user, "k", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, _ := svc.store.lookup(secret)
+	sess, err := svc.readSession(user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Locked for another device, as after a mixed-up restore.
+	locked, err := chatKeys{PickleKey: "pickle"}.lock(k.Public, user, "OTHER")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess.Locked = map[string][]byte{k.ID: locked}
+	if err := svc.writeSession(sess); err != nil {
+		t.Fatal(err)
+	}
+	status := func() KeyInfo { return svc.Status(t.Context(), user).Keys[0] }
+	if s := status(); !s.Encrypted || s.Problem != "" {
+		t.Errorf("before use: %+v", s)
+	}
+	open := func(k Key, want error) {
+		t.Helper()
+		a, release, err := svc.account(t.Context(), k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		if _, err := a.decrypt(t.Context(), nil); err != want {
+			t.Errorf("reading an encrypted message: %v, want %v", err, want)
+		}
+	}
+	open(k, errKeyStuck)
+	if s := status(); s.Encrypted || s.Problem != errKeyStuck.Error() {
+		t.Errorf("after use: %+v", s)
+	}
+	// An app whose sign-in carries no seed isn't the key's fault.
+	app := k
+	app.seed = nil
+	open(app, errSignInAgain)
+	if s := status(); !s.Encrypted || s.Problem != errSignInAgain.Error() {
+		t.Errorf("after the app's use: %+v", s)
+	}
+	if err := svc.DeleteKey(t.Context(), user, k.ID); err != nil {
+		t.Fatal(err)
+	}
+	if svc.stuckKey(k.ID) != nil {
+		t.Error("the problem outlived its key")
 	}
 }
 

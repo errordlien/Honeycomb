@@ -134,6 +134,7 @@
                   <strong>{k.name}</strong> <span class="pill">{k.canSend ? 'Read and send' : 'Read only'}</span>
                   {#if k.encrypted}<span class="pill good">Encrypted chats</span>{/if}
                   <div class="muted small">{k.hint}{#if k.apps?.length}{' · signed in: '}{k.apps.join(', ')}{/if}</div>
+                  {#if k.problem}<div class="bad small">{sentence(k.problem)}</div>{/if}
                 </td>
                 <td class="small">
                   {k.lastUsed ? `Last used ${day(k.lastUsed)}` : 'Never used'}
@@ -289,6 +290,7 @@
 
 <style>
   .small { font-size: 13px; }
+  div.bad.small { color: var(--bad); }
   h3 { font-size: 1rem; }
   form, section { border-top: 1px solid var(--line); padding-top: 16px; margin-top: 16px; }
   section form { border: none; padding: 0; margin: 0; }

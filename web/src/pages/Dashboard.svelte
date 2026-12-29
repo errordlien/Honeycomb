@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { followJob, get, post, type Job, type ServiceStatus, type Settings } from '../lib/api';
+  import { followJob, get, post, type State, type Job, type ServiceStatus, type Settings } from '../lib/api';
   import JobLog from '../lib/JobLog.svelte';
 
   let services = $state<ServiceStatus[]>([]);
   let settings = $state<Settings | null>(null);
+  let app = $state<State | null>(null);
   let logsFor = $state('');
   let logs = $state('');
   let job = $state<Job | null>(null);
@@ -54,6 +55,7 @@
   onMount(() => {
     load();
     get<Settings>('/api/settings').then((s) => (settings = s));
+    get<State>('/api/state').then((s) => (app = s));
     const t = setInterval(load, 10000);
     return () => clearInterval(t);
   });
@@ -78,6 +80,12 @@
 {/if}
 
 {#if error}<div class="notice bad">{error}</div>{/if}
+{#if app?.proxyUnknown}
+  <div class="notice">
+    You're visiting through a reverse proxy, at <code>{app.peer}</code>. Until Honeycomb knows that address is your proxy,
+    everyone behind it counts as one visitor, so a stranger's wrong passwords can keep you from signing in on a new browser. Enter it as "Your proxy's address" in <a href="#settings">Settings</a>.
+  </div>
+{/if}
 
 <div class="card">
   <h2>Services</h2>
