@@ -50,8 +50,9 @@ var asks = map[string]bool{
 	"POST /api/restore/list":          true,
 }
 
-// audited runs fn and records it, if it could have changed something.
-func (s *Server) audited(who string, w http.ResponseWriter, r *http.Request, fn func(http.ResponseWriter)) {
+// audited runs fn and records it, if it could have changed something. For
+// people who aren't the admin, only what worked is recorded, and only so much.
+func (s *Server) audited(who string, admin bool, w http.ResponseWriter, r *http.Request, fn func(http.ResponseWriter)) {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead || asks[r.Pattern] {
 		fn(w)
 		return
@@ -83,7 +84,11 @@ func (s *Server) audited(who string, w http.ResponseWriter, r *http.Request, fn 
 		}
 		e.Detail = strings.Join(segs[:min(n, len(segs))], "/")
 	}
-	s.Audit.Add(e)
+	if admin {
+		s.Audit.Add(e)
+	} else if e.Result != audit.Failed {
+		s.Audit.AddLimited(e)
+	}
 }
 
 // signIn records somebody signing in, or trying to.

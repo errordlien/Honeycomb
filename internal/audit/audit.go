@@ -41,9 +41,18 @@ const (
 type Log struct {
 	path string
 	mu   sync.Mutex
+
+	limitMu sync.Mutex
+	counts  map[string]*count
 }
 
-func New(path string) *Log { return &Log{path: path} }
+// count is how many entries somebody caused since an hour began.
+type count struct {
+	since time.Time
+	n     int
+}
+
+func New(path string) *Log { return &Log{path: path, counts: map[string]*count{}} }
 
 // maxField keeps what a request made up from filling the file.
 const maxField = 300
@@ -72,6 +81,33 @@ func (l *Log) Add(e Entry) {
 	}
 	if err != nil {
 		log.Printf("Couldn't write to the audit log: %v (%s by %q: %s)", err, e.Action, e.Who, e.Result)
+	}
+}
+
+// perHour is plenty for what a person does by hand.
+const perHour = 100
+
+// AddLimited is Add for what anyone with an account can do, so that nobody
+// fills the disk by repeating it. The entry where it stops says so.
+func (l *Log) AddLimited(e Entry) {
+	if l == nil {
+		return
+	}
+	now := time.Now()
+	l.limitMu.Lock()
+	c := l.counts[e.Who]
+	if c == nil || now.Sub(c.since) >= time.Hour {
+		c = &count{since: now}
+		l.counts[e.Who] = c
+	}
+	c.n++
+	n := c.n
+	l.limitMu.Unlock()
+	if n == perHour {
+		e.Detail = strings.TrimSpace(e.Detail + " (more from them this hour isn't recorded)")
+	}
+	if n <= perHour {
+		l.Add(e)
 	}
 }
 

@@ -98,8 +98,9 @@ func TestKnownBrowser(t *testing.T) {
 	admin := signedIn(func(w http.ResponseWriter, r *http.Request) { a.IssueSession(w, r, "") })
 	a.SignOut(httptest.NewRecorder(), admin)
 
-	for range maxFailures + 1 {
-		a.CheckPassword(a.From(stranger, "", proxy), "wrong")
+	// Attempt is CheckPassword's count without its slow password check.
+	for range maxFailures {
+		a.Attempt("admin " + a.From(stranger, "", proxy))
 	}
 	if err := a.CheckPassword(a.From(stranger, "", proxy), "a long test password"); err != ErrTooMany {
 		t.Fatalf("strangers: %v", err)
@@ -109,7 +110,7 @@ func TestKnownBrowser(t *testing.T) {
 	}
 	// It isn't a way to guess without end either.
 	for range maxFailures {
-		a.CheckPassword(a.From(admin, "", proxy), "wrong")
+		a.Attempt("admin " + a.From(admin, "", proxy))
 	}
 	if err := a.CheckPassword(a.From(admin, "", proxy), "a long test password"); err != ErrTooMany {
 		t.Errorf("the admin's browser after 10 failures: %v", err)
@@ -119,6 +120,9 @@ func TestKnownBrowser(t *testing.T) {
 	r := signedIn(func(w http.ResponseWriter, r *http.Request) { a.IssueUserSession(w, r, ana, "") })
 	if a.From(r, ana, proxy) == proxy {
 		t.Error("Ana's browser isn't known to be hers")
+	}
+	if a.From(r, "@Ana:example.com", proxy) == proxy {
+		t.Error("it matters how she writes her name")
 	}
 	if a.From(r, bob, proxy) != proxy || a.From(r, "", proxy) != proxy {
 		t.Error("Ana's browser gets extra tries at other accounts")

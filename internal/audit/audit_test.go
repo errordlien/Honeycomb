@@ -10,6 +10,22 @@ import (
 	"testing"
 )
 
+func TestLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	l := New(path)
+	for range perHour + 50 {
+		l.AddLimited(Entry{Who: "@a:b", Action: "x", Result: OK})
+	}
+	l.AddLimited(Entry{Who: "@c:b", Action: "x", Result: OK})
+	data, _ := os.ReadFile(path)
+	if n := bytes.Count(data, []byte("\n")); n != perHour+1 {
+		t.Errorf("%d entries", n)
+	}
+	if bytes.Count(data, []byte("isn't recorded")) != 1 {
+		t.Error("it doesn't say that it stopped")
+	}
+}
+
 func TestLog(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "audit.jsonl")
 	var none *Log

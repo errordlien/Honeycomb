@@ -83,7 +83,7 @@
 {#if app?.proxyUnknown}
   <div class="notice">
     You're visiting through a reverse proxy, at <code>{app.peer}</code>. Until Honeycomb knows that address is your proxy,
-    everyone behind it counts as one visitor, so a stranger's wrong passwords can keep you from signing in on a new browser. Enter it as "Your proxy's address" in <a href="#settings">Settings</a>.
+    everyone behind it counts as one visitor, so a stranger's wrong passwords can keep you from signing in on a new browser. If only your proxy reaches Honeycomb from that address, enter it as "Your proxy's address" in <a href="#settings">Settings</a>.
   </div>
 {/if}
 

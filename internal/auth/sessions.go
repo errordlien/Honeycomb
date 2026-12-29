@@ -136,7 +136,10 @@ func knownCookie(user string) string {
 	return userCookie + "_known"
 }
 
-func (a *Auth) signKnown(user, val string) string { return a.sign("known:" + user + ":" + val) }
+// People type their name in any case, and old accounts can have capitals.
+func (a *Auth) signKnown(user, val string) string {
+	return a.sign("known:" + strings.ToLower(user) + ":" + val)
+}
 
 // remember marks this browser as one user has signed in from ("" is the admin).
 func (a *Auth) remember(w http.ResponseWriter, r *http.Request, user string) {

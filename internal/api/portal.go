@@ -36,7 +36,7 @@ func (s *Server) userAuthed(fn func(http.ResponseWriter, *http.Request, string))
 			writeErr(w, http.StatusUnauthorized, errors.New("sign in first"))
 			return
 		}
-		s.audited(u, w, r, func(w http.ResponseWriter) { fn(w, r, u) })
+		s.audited(u, false, w, r, func(w http.ResponseWriter) { fn(w, r, u) })
 	})
 }
 
@@ -78,7 +78,7 @@ func (s *Server) portalLogin(w http.ResponseWriter, r *http.Request) {
 func (s *Server) matrixID(name string) string {
 	name = strings.TrimPrefix(strings.TrimSpace(name), "@")
 	server := ":" + s.Settings.Get().ServerName
-	return "@" + strings.ToLower(strings.TrimSuffix(name, server)) + server
+	return "@" + strings.TrimSuffix(name, server) + server
 }
 
 func (s *Server) myAccount(w http.ResponseWriter, r *http.Request, user string) {

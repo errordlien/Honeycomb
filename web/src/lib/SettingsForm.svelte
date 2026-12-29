@@ -135,7 +135,7 @@
         <small>
           When set, failed sign-ins are counted per visitor rather than for everyone behind the proxy together. Browsers you've
           signed in from before always have their own count. Only enter
-          your own proxy's address. {#if peer}Your visit now came to Honeycomb from <code>{peer}</code>{client && client !== peer ? `, for ${client}` : ''}.{/if}
+          your own proxy's address, and not Docker's own (it usually ends in .0.1), which other visitors can arrive from too. {#if peer}Your visit now came to Honeycomb from <code>{peer}</code>{client && client !== peer ? `, for ${client}` : ''}.{/if}
         </small>
       </label>
     {/if}

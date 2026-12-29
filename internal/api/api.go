@@ -193,7 +193,7 @@ func (s *Server) authed(fn http.HandlerFunc) http.Handler {
 			writeErr(w, http.StatusNotFound, fmt.Errorf("unknown service %q", svc))
 			return
 		}
-		s.audited(s.Auth.Admin(r), w, r, func(w http.ResponseWriter) { fn(w, r) })
+		s.audited(s.Auth.Admin(r), true, w, r, func(w http.ResponseWriter) { fn(w, r) })
 	})
 }
 
@@ -240,6 +240,29 @@ func (s *Server) remoteAddr(r *http.Request) string {
 	return host
 }
 
+// gateway reports whether a peer is the gateway of one of Honeycomb's own
+// networks. Docker sometimes passes every visitor on from there, so it must
+// not be taken for the reverse proxy.
+func gateway(peer string) bool {
+	addrs, _ := net.InterfaceAddrs()
+	var own []netip.Prefix
+	for _, a := range addrs {
+		if p, err := netip.ParsePrefix(a.String()); err == nil && !p.Addr().IsLoopback() {
+			own = append(own, p)
+		}
+	}
+	host, _, _ := net.SplitHostPort(peer)
+	return isGateway(host, own)
+}
+
+// isGateway goes by Docker giving gateways the first address of a network.
+func isGateway(host string, own []netip.Prefix) bool {
+	a, err := netip.ParseAddr(host)
+	return err == nil && slices.ContainsFunc(own, func(p netip.Prefix) bool {
+		return p.Masked().Addr().Next() == a.Unmap().WithZone("")
+	})
+}
+
 func within(host string, prefixes []netip.Prefix) bool {
 	a, err := netip.ParseAddr(host)
 	if err != nil {
@@ -269,7 +292,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		out["client"] = s.remoteAddr(r)
 		// Everyone who comes through the proxy counts as one visitor until
 		// the admin says which address is the proxy's.
-		out["proxyUnknown"] = st.Proxy.Trusted == "" && r.Header.Get("X-Forwarded-For") != ""
+		out["proxyUnknown"] = st.Proxy.Trusted == "" && r.Header.Get("X-Forwarded-For") != "" && !gateway(r.RemoteAddr)
 		if j, ok := s.Jobs.Active(); ok {
 			out["activeJob"] = j
 		}
