@@ -89,14 +89,31 @@ Entries that don't open, or have another `keyId`, stay as they are and count as 
 
 In Matrix [secret storage](https://spec.matrix.org/latest/client-server-api/#secret-storage) under the name `net.hive.settings.key`, as the unpadded base64 text of its 32 bytes, encrypted with `m.secret_storage.v1.aes-hmac-sha2` for the account's default key. That's the key the person's **recovery key** opens, the same one Nectar and Element ask for.
 
-A device gets it in one of two ways:
+A device gets it in one of these ways:
 
-- **The person enters their recovery key.** Check it against the key description's `mac` first. If `net.hive.settings.key` isn't in the account data (404 from the server, not from a cache), make a settings key and store it, then read it back and use the one that's there, in case another device was quicker. Don't keep the recovery key.
+- **The person enters their recovery key.** Check it against the key description's `mac` first. Then open the self-signing key with it and try the entry [for verified devices](#without-the-recovery-key) first: a key there is the one to use, and is stored in secret storage too if it's missing or different. Otherwise, if `net.hive.settings.key` isn't in the account data (404 from the server, not from a cache), make a settings key and store it, then read it back and use the one that's there, in case another device was quicker. Don't keep the recovery key.
 - **A device that has it sends it** over a connection that's already end-to-end encrypted between the person's own devices, like a Swarm link, after the person agrees.
+- **A verified device opens it** with the account's signing key, see [below](#without-the-recovery-key).
 
 Keep it where the device keeps its other secrets (Android Keystore, Windows DPAPI). Delete it at sign-out.
 
-If the account has no default secret storage key, the person has to set up recovery in Nectar or Element first. If `net.hive.settings.key` exists but isn't encrypted for the current default key, the recovery key was replaced: a device that still has the settings key asks for the new recovery key and stores it again. With no such device left, start over with a new settings key; the old sealed entries can't be opened any more. Never replace a settings key without telling the person that.
+If the account has no default secret storage key, the person has to set up recovery in Nectar or Element first. If `net.hive.settings.key` exists but isn't encrypted for the current default key, the recovery key was replaced: a device that still has the settings key asks for the new recovery key and stores it again. With no such device left, start over with a new settings key; the old sealed entries can't be opened any more. First try the entry for verified devices below, which survives a new recovery key: if it opens, that's still the settings key, so store it again for the new recovery key. Starting over replaces that entry too. Never replace a settings key without telling the person that.
+
+#### Without the recovery key
+
+A verified device can get the settings key another way. When Matrix devices verify each other, they share the account's signing keys (`m.cross_signing.self_signing` and so on) between them. The settings key is also kept closed with that key, in account data of type `net.hive.settings.key.devices`:
+
+```json
+{ "version": 1, "keyId": "87290382", "sealed": "<unpadded base64>" }
+```
+
+- The sealing key is HKDF-SHA-256 of the 32-byte private self-signing key, with no salt, the info `net.hive.settings.key` and 32 bytes of output.
+- `sealed` is a 12-byte nonce, then AES-256-GCM of the 32-byte settings key with its tag. The additional data is `net.hive.settings.key`, a line feed and the user ID.
+- Only take a self-signing key from the Matrix library once this device is verified, or from secret storage with the recovery key. Never keep it anywhere else.
+- **If this entry opens, it's the settings key to use**, also over the one in secret storage. If it's missing or doesn't open, a device that has both keys stores it. If there's no settings key anywhere, a verified device may make one, and then reads it back in case another was quicker.
+- If the entry's `version` is higher, leave it alone.
+
+So the recovery key still opens everything, because it opens the self-signing key in secret storage.
 
 A device that was signed out had the key. If it was lost or stolen, change the secrets themselves, like API keys.
 

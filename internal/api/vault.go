@@ -5,6 +5,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,26 @@ import (
 
 // transfer is how long one file may take.
 const transfer = 10 * time.Minute
+
+// idle is how long an upload may send nothing. A phone that lost its
+// connection would otherwise hold one of the person's places till the end.
+var idle = 30 * time.Second
+
+// steady gives up on an upload that stops, or takes longer than transfer.
+type steady struct {
+	io.ReadCloser
+	conn *http.ResponseController
+	end  time.Time
+}
+
+func (s steady) Read(p []byte) (int, error) {
+	next := time.Now().Add(idle)
+	if next.After(s.end) {
+		next = s.end
+	}
+	s.conn.SetReadDeadline(next)
+	return s.ReadCloser.Read(p)
+}
 
 func (s *Server) vaultRoutes(mux *http.ServeMux) {
 	mux.Handle("GET "+clientPrefix+"/store/{app}", s.vaulted(s.vaultList))
@@ -53,6 +74,8 @@ func vaultErr(w http.ResponseWriter, err error) {
 		clientErr(w, http.StatusTooManyRequests, "M_LIMIT_EXCEEDED", err.Error())
 	case errors.As(err, &big):
 		clientErr(w, http.StatusRequestEntityTooLarge, "M_TOO_LARGE", "that's too big to store")
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		clientErr(w, http.StatusRequestTimeout, "M_UNKNOWN", "the upload stopped arriving")
 	default:
 		log.Printf("App storage: %v", err)
 		clientErr(w, http.StatusInternalServerError, "M_UNKNOWN", "Honeycomb couldn't read or write its storage")
@@ -106,8 +129,8 @@ func (s *Server) vaultPut(w http.ResponseWriter, r *http.Request, user string) {
 		clientErr(w, http.StatusPreconditionRequired, "M_MISSING_PARAM", "say which version this replaces")
 		return
 	}
-	http.NewResponseController(w).SetReadDeadline(time.Now().Add(transfer))
-	tag, err := s.Vault.Put(user, r.PathValue("app"), r.PathValue("name"), was, http.MaxBytesReader(w, r.Body, vault.MaxItem), r.ContentLength)
+	body := steady{http.MaxBytesReader(w, r.Body, vault.MaxItem), http.NewResponseController(w), time.Now().Add(transfer)}
+	tag, err := s.Vault.Put(user, r.PathValue("app"), r.PathValue("name"), was, body, r.ContentLength)
 	if err != nil {
 		vaultErr(w, err)
 		return

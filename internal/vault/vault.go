@@ -98,6 +98,8 @@ type shelf struct {
 
 // New opens the store. Each person can keep up to limit bytes.
 func New(dir string, limit int64) *Store {
+	// What was still arriving when Honeycomb last stopped.
+	os.RemoveAll(filepath.Join(dir, "incoming"))
 	return &Store{dir: dir, limit: limit, users: map[string]*person{}}
 }
 
@@ -295,7 +297,8 @@ func (s *Store) room(p *person, app, name, was string, size int64) (*shelf, erro
 	if err != nil {
 		return nil, err
 	}
-	if used-old.Size+size > s.limit || (was == "" && len(sh.Items) >= maxItems) {
+	// Making something smaller is always fine, also after the limit was lowered.
+	if (size > old.Size && used-old.Size+size > s.limit) || (was == "" && len(sh.Items) >= maxItems) {
 		return nil, ErrFull
 	}
 	return sh, nil
@@ -423,6 +426,12 @@ func (s *Store) Snapshot(dir string) error {
 		}
 		if os.Link(path, to) == nil {
 			return nil
+		}
+		// Copies take room, and the databases are often on the same disk.
+		if st, err := d.Info(); err != nil {
+			return err
+		} else if free, err := freeSpace(dir); err == nil && free < 256<<20+uint64(st.Size()) {
+			return fmt.Errorf("not enough free space to copy what apps keep here: %w", ErrDisk)
 		}
 		from, err := os.Open(path)
 		if err != nil {
