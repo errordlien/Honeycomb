@@ -128,8 +128,9 @@ func TestUpdateVectors(t *testing.T) {
 	}
 	v.SecretStorage = storageVector{
 		RecoveryKey: key.RecoveryKey(), KeyID: key.ID, KeyDescription: desc, SettingsKey: v.Sealed.SettingsKey,
+		// Encrypt stores the bytes as base64 text, so it gets them raw.
 		Secret: ssss.EncryptedAccountDataEventContent{Encrypted: map[string]ssss.EncryptedKeyData{
-			key.ID: key.Encrypt(secretName, []byte(v.Sealed.SettingsKey)),
+			key.ID: key.Encrypt(secretName, secret),
 		}},
 	}
 	out, err := json.MarshalIndent(v, "", "  ")
@@ -221,9 +222,10 @@ func TestSecretStorageVector(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// mautrix does the base64 of what's stored itself, both ways.
 	got, err := v.Secret.Decrypt(secretName, key)
-	if err != nil || string(got) != v.SettingsKey {
-		t.Errorf("got %q, %v", got, err)
+	if err != nil || b64.EncodeToString(got) != v.SettingsKey {
+		t.Errorf("got %x, %v", got, err)
 	}
 }
 
