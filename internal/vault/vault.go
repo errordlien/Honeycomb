@@ -430,7 +430,7 @@ func (s *Store) Snapshot(dir string) error {
 		// Copies take room, and the databases are often on the same disk.
 		if st, err := d.Info(); err != nil {
 			return err
-		} else if free, err := freeSpace(dir); err == nil && free < spare+uint64(st.Size()) {
+		} else if free, err := freeSpace(dir); err == nil && free < 256<<20+uint64(st.Size()) {
 			return fmt.Errorf("not enough free space to copy what apps keep here: %w", ErrDisk)
 		}
 		from, err := os.Open(path)

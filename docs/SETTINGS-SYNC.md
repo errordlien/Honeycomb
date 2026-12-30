@@ -91,7 +91,7 @@ In Matrix [secret storage](https://spec.matrix.org/latest/client-server-api/#sec
 
 A device gets it in one of these ways:
 
-- **The person enters their recovery key.** Check it against the key description's `mac` first. If `net.hive.settings.key` isn't in the account data (404 from the server, not from a cache), make a settings key and store it, then read it back and use the one that's there, in case another device was quicker. Don't keep the recovery key.
+- **The person enters their recovery key.** Check it against the key description's `mac` first. Then open the self-signing key with it and try the entry [for verified devices](#without-the-recovery-key) first: a key there is the one to use, and is stored in secret storage too if it's missing or different. Otherwise, if `net.hive.settings.key` isn't in the account data (404 from the server, not from a cache), make a settings key and store it, then read it back and use the one that's there, in case another device was quicker. Don't keep the recovery key.
 - **A device that has it sends it** over a connection that's already end-to-end encrypted between the person's own devices, like a Swarm link, after the person agrees.
 - **A verified device opens it** with the account's signing key, see [below](#without-the-recovery-key).
 
