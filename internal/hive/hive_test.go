@@ -245,6 +245,10 @@ func TestSet(t *testing.T) {
 	if d.Get("missing", &got) || d.Get("theme", new(int)) {
 		t.Error("found something that isn't there")
 	}
+	null := parse(t, json.RawMessage(`{"entries":{"theme":{"value":null,"at":1,"by":"aaaaaaaa"}}}`))
+	if null.Get("theme", &got) {
+		t.Error("null counts as set")
+	}
 	raw, err := d.Encode()
 	if err != nil {
 		t.Fatal(err)

@@ -115,7 +115,7 @@ func (d Doc) Get(key string, out any) bool {
 	var e struct {
 		Value json.RawMessage `json:"value"`
 	}
-	if json.Unmarshal(d.entries[key].raw, &e) != nil || e.Value == nil {
+	if json.Unmarshal(d.entries[key].raw, &e) != nil || e.Value == nil || string(e.Value) == "null" {
 		return false
 	}
 	return json.Unmarshal(e.Value, out) == nil

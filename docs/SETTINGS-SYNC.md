@@ -32,7 +32,7 @@ Nectar's older `app.nectar.contacts`, `app.nectar.contacts.shard.N`, `app.nectar
 
 - `at`: when it was changed, in milliseconds since 1970, from 0 to 2^53 - 1.
 - `by`: a new random name for each change, 8 to 32 of `a-z0-9`. It settles ties and says nothing about the device.
-- `value`: any JSON except fractions, which Matrix doesn't allow. Neither `value` nor `sealed` means the setting is back to the app's default.
+- `value`: any JSON except fractions, which Matrix doesn't allow. `null`, or neither `value` nor `sealed`, means the setting is back to the app's default.
 - `sealed` and `keyId`: an encrypted value, see below.
 - Leave out entries whose `at` or `by` is missing or wrong. Keep settings and fields you don't know exactly as they are, because a newer app wrote them. A value you know the name of but can't use counts as not set, and stays stored.
 - A `version` above 1 means the format changed: don't use the section, and never write it.
