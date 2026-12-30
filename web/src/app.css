@@ -13,6 +13,7 @@
   --warn: #ffd15c;
   --good-back: #1d3a2a;
   --bad-back: #3d1d24;
+  --warn-back: #3d331a;
   --on-honey: #1b1300;
   --radius: 12px;
   color-scheme: dark;
@@ -37,6 +38,7 @@
   --warn: #8a4b00;
   --good-back: #dcf3e4;
   --bad-back: #fbe1df;
+  --warn-back: #fbecc8;
   --on-honey: #ffffff;
   color-scheme: light;
 }
@@ -79,5 +81,5 @@ label.check span { margin: 0; }
 .pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--ink-3); }
 .pill.good { background: var(--good-back); color: var(--good); }
 .pill.bad { background: var(--bad-back); color: var(--bad); }
-.pill.warn { background: #3d331a; color: var(--warn); }
+.pill.warn { background: var(--warn-back); color: var(--warn); }
 label.check small { font-weight: 400; }

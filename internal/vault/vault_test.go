@@ -106,3 +106,28 @@ func TestVault(t *testing.T) {
 		t.Fatal(files)
 	}
 }
+
+func TestVaultOverTheLimit(t *testing.T) {
+	dir := t.TempDir()
+	put := func(s *Store, was, data string) (string, error) {
+		return s.Put("@a:x", "swarm", "one", was, strings.NewReader(data), -1)
+	}
+	tag, err := put(New(dir, 100), "", strings.Repeat("x", 90))
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := filepath.Join(dir, "incoming", "left")
+	if err := os.WriteFile(left, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := New(dir, 50)
+	if _, err := os.Stat(left); err == nil {
+		t.Error("a cut-off upload is still there")
+	}
+	if _, err := put(s, tag, strings.Repeat("x", 91)); !errors.Is(err, ErrFull) {
+		t.Error("grew over the limit:", err)
+	}
+	if _, err := put(s, tag, strings.Repeat("x", 80)); err != nil {
+		t.Error("can't make it smaller:", err)
+	}
+}

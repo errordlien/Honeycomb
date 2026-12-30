@@ -93,7 +93,13 @@ func (s *Server) audited(who string, admin bool, w http.ResponseWriter, r *http.
 
 // signIn records somebody signing in, or trying to.
 func (s *Server) signIn(r *http.Request, who, how, result string) {
-	s.Audit.Add(audit.Entry{Who: who, From: s.remoteAddr(r), Action: "sign in", Detail: how, Result: result})
+	e := audit.Entry{Who: who, From: s.remoteAddr(r), Action: "sign in", Detail: how, Result: result}
+	if result == audit.OK {
+		// Failed ones are slowed down already. These aren't.
+		s.Audit.AddLimited(e)
+	} else {
+		s.Audit.Add(e)
+	}
 }
 
 // AuditJob records how a job ended, scheduled ones included.

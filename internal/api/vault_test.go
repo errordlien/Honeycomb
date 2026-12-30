@@ -1,10 +1,13 @@
 package api
 
 import (
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/errordlien/honeycomb/internal/settings"
 	"github.com/errordlien/honeycomb/internal/vault"
@@ -77,4 +80,32 @@ func clientServer(t *testing.T) *Server {
 		t.Fatal(err)
 	}
 	return &Server{Settings: store}
+}
+
+func TestVaultUploadThatStops(t *testing.T) {
+	usual := idle
+	idle = 200 * time.Millisecond
+	defer func() { idle = usual }()
+	s := &Server{Vault: vault.New(t.TempDir(), 1<<30)}
+	mux := http.NewServeMux()
+	mux.HandleFunc("PUT /{app}/{name}", func(w http.ResponseWriter, r *http.Request) { s.vaultPut(w, r, "@a:x") })
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	io.WriteString(conn, "PUT /swarm/one HTTP/1.1\r\nHost: x\r\nIf-None-Match: *\r\nContent-Length: 10\r\n\r\n")
+	// Slow is fine, as long as something comes.
+	for range 4 {
+		time.Sleep(100 * time.Millisecond)
+		io.WriteString(conn, "x")
+	}
+	start := time.Now()
+	answer, _ := io.ReadAll(conn)
+	if !strings.HasPrefix(string(answer), "HTTP/1.1 408") || time.Since(start) > 5*time.Second {
+		t.Errorf("after %v: %s", time.Since(start), answer)
+	}
 }

@@ -17,8 +17,9 @@ func TestLimit(t *testing.T) {
 		l.AddLimited(Entry{Who: "@a:b", Action: "x", Result: OK})
 	}
 	l.AddLimited(Entry{Who: "@c:b", Action: "x", Result: OK})
+	l.AddLimited(Entry{Who: "@a:b", Action: "y", Result: OK})
 	data, _ := os.ReadFile(path)
-	if n := bytes.Count(data, []byte("\n")); n != perHour+1 {
+	if n := bytes.Count(data, []byte("\n")); n != perHour+2 {
 		t.Errorf("%d entries", n)
 	}
 	if bytes.Count(data, []byte("isn't recorded")) != 1 {
