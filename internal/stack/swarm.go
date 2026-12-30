@@ -35,10 +35,7 @@ func (m *Manager) swarmSpec(s settings.Settings) docker.ContainerSpec {
 		Binds:   []string{m.paths.host("swarm") + ":/data"},
 		// It acts on what a model says, so it gets as little as it can start
 		// with: enough to hand its folder to the service user and become it.
-		CapDrop:     []string{"ALL"},
-		CapAdd:      []string{"CHOWN", "DAC_OVERRIDE", "SETGID", "SETUID"},
-		SecurityOpt: []string{"no-new-privileges"},
-		Memory:      1 << 30,
+		Limits: &docker.Limits{CapAdd: []string{"CHOWN", "DAC_OVERRIDE", "SETGID", "SETUID"}, Memory: 1 << 30},
 		// The image has its own health check.
 	}
 }

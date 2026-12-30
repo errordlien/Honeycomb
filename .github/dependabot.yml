@@ -103,6 +103,41 @@ updates:
       - dependency-name: node
         update-types: ['version-update:semver-major']
 
+  # What people's code runs in (internal/sandbox).
+  - package-ecosystem: docker
+    directory: /internal/sandbox/image
+    schedule:
+      interval: weekly
+      time: '05:00'
+      timezone: Australia/Brisbane
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: Update
+    assignees: [errordlien]
+    ignore:
+      # Packages for a new Python take months to appear, and every other major
+      # version of Node is short-lived; change them by hand.
+      - dependency-name: python
+        update-types: ['version-update:semver-major', 'version-update:semver-minor']
+      - dependency-name: node
+        update-types: ['version-update:semver-major']
+
+  - package-ecosystem: pip
+    directory: /internal/sandbox/image
+    schedule:
+      interval: weekly
+      time: '05:00'
+      timezone: Australia/Brisbane
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: Update
+    assignees: [errordlien]
+    groups:
+      sandbox:
+        patterns: ['*']
+
   - package-ecosystem: github-actions
     directory: /
     schedule:

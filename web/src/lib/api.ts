@@ -267,6 +267,16 @@ export interface CallsTest {
   fix?: string;
 }
 
+export interface ToolsInfo {
+  sandbox: boolean;
+  search: boolean;
+}
+
+export interface ToolTest {
+  ok: boolean;
+  detail: string;
+}
+
 export interface MatrixUser {
   id: string;
   displayName: string;

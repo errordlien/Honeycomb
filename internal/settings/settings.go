@@ -32,7 +32,8 @@ var (
 	DefaultLiveKitImage   = images.Get("livekit")
 	DefaultCallsAuthImage = images.Get("lk-jwt")
 	// Swarm, the assistant.
-	DefaultSwarmImage = images.Get("swarm")
+	DefaultSwarmImage  = images.Get("swarm")
+	DefaultSearchImage = images.Get("searxng")
 )
 
 const (
@@ -78,6 +79,8 @@ type Settings struct {
 
 	// Swarm gives everyone an always-on assistant to chat with.
 	Swarm Swarm `yaml:"swarm" json:"-"`
+	// Tools are what people's AI apps, such as Swarm, can do here.
+	Tools Tools `yaml:"tools" json:"-"`
 
 	// Alerts tell people when a bridge signs them out or stops working.
 	Alerts Alerts `yaml:"alerts,omitempty" json:"-"`
@@ -140,6 +143,18 @@ func (w Swarm) validate() []error {
 		return []error{fmt.Errorf("the assistant's name %q can only have small letters, digits and . _ -", w.Bot)}
 	}
 	return nil
+}
+
+// Tools are services for the models people chat with in their own apps.
+type Tools struct {
+	// Sandbox runs code in throwaway containers.
+	Sandbox bool `yaml:"sandbox"`
+	// SandboxImage is the one that was downloaded last, to clean up after.
+	SandboxImage string `yaml:"sandbox_image,omitempty"`
+	// Search is web search through SearXNG.
+	Search       bool   `yaml:"search"`
+	SearchImage  string `yaml:"search_image"`
+	SearchSecret string `yaml:"search_secret"`
 }
 
 // Alerts are on unless they're turned off.
@@ -694,6 +709,7 @@ func Defaults() *Settings {
 		Push:         Push{Image: DefaultSygnalImage, HostPort: DefaultSygnalPort, AppID: NectarPushAppID},
 		Calls:        DefaultCalls(),
 		Swarm:        Swarm{Image: DefaultSwarmImage, Bot: "swarm"},
+		Tools:        Tools{SearchImage: DefaultSearchImage, SearchSecret: RandomString(48)},
 		Backup:       Backup{Schedule: "daily", Hour: 3, Keep: 7},
 		Secrets: Secrets{
 			MacaroonKey:        RandomString(48),

@@ -122,6 +122,8 @@ func (m *Manager) serviceDir(svc string) string {
 		return m.callsDir()
 	case SwarmService:
 		return m.paths.local("swarm")
+	case SearchService:
+		return m.searchDir()
 	}
 	return ""
 }

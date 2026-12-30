@@ -516,7 +516,7 @@ func (m *Manager) Revert(ctx context.Context, svc, id string, log func(string, .
 				// Calls keep their address and keys; LiveKit's own history
 				// only brings back its config.
 				old.Calls = s.Calls
-				old.AI, old.Swarm = s.AI, s.Swarm
+				old.AI, old.Swarm, old.Tools = s.AI, s.Swarm, s.Tools
 				cur := s
 				prev, s = &cur, old
 			}

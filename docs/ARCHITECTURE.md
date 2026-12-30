@@ -34,6 +34,7 @@ Honeycomb is a single Go binary with the web UI built in. It runs in its own con
 | `internal/bridges` | The bridge catalogue (images and how each is versioned), each bridge's generated config and Synapse registration, and the guard rails for bridge edits. |
 | `internal/proxy` | Generates Caddy, nginx and Traefik config, and the `.well-known` bodies. |
 | `internal/checks` | DNS, client API, `.well-known`, federation and post-quantum key exchange checks from outside. |
+| `internal/sandbox` | Runs code from chats in containers of their own, and the image they use. |
 | `internal/ai` | AI access: API keys, the OAuth sign-in page, the MCP tools, and the Matrix sessions (with encryption) they use. |
 | `internal/alerts` | Notices when a bridge signs someone out or stops, and tells them in a chat. |
 | `internal/hive` | The settings a person's Hive apps share: the format, and joining two copies. |
@@ -187,6 +188,29 @@ Honeycomb finds its own host data path by inspecting its own container (hostname
 | `DELETE store/{app}/{name}` | Needs `If-Match`. |
 
 A version that has moved on gives 412 (`NET_HIVE_CHANGED`): the app reads, joins and tries again. Files can be 32 MB, and a person's total 2 GB unless `HONEYCOMB_APP_STORAGE_MB` says otherwise (507, `NET_HIVE_FULL`). Tags are random, so a restored backup can't pass for something newer. `index.json` in each folder is the truth; the files beside it are named `<name>.<tag>`. Backups pack `store.tar` from hard links made while writing is held up, so it's one moment in time. Changes aren't in the activity log. Deactivating an account keeps its files.
+
+### Tools for AI models
+
+For apps where people chat with AI models, now Swarm. Both are off until the admin turns them on (**AI tools**), and `info` answers `"sandbox": 1` and `"search": 1` when they're on.
+
+| Call | What it does |
+| --- | --- |
+| `POST sandbox/run` | `{"language": "python"\|"javascript"\|"bash", "code", "seconds", "files": [{"name", "data"}]}`, files as base64. Answers `{"exitCode", "timedOut", "seconds", "output", "files", "leftOut"}`, where `files` are the ones the code made or changed. |
+| `GET search?q=&page=&since=day\|month\|year&news=true` | `{"results": [{"title", "url", "text", "date"}], "answers", "silent"}`. `silent` names the search engines that didn't answer. 30 a minute for each person. |
+
+A run can take longer than a proxy waits, so once it starts the answer begins: 200, then a space every ten seconds, then the JSON. A run that fails after that point says so with `errcode` and `error` in the body.
+
+**The sandbox** (`internal/sandbox`). Every run is a new container that is removed afterwards, and nothing is kept between runs: the app sends the files again. Code gets in through a read-only folder and results come out through the container's log, because the socket proxy doesn't allow running commands in a container, and shouldn't. It has:
+
+- no network at all, not even a private one
+- uid 10001, no capabilities, `no-new-privileges`, no setuid programs, Docker's own seccomp filter
+- a read-only root, and one `tmpfs` of 512 MB for its files, so it can't fill the disk
+- 1 GB of memory, two CPUs, 128 processes, 60 seconds unless asked for more, five minutes at most
+- gVisor (`runsc`) when Docker has it. Without it the code shares the host's kernel, which is Docker's usual isolation and not a virtual machine's; the page says so.
+
+Three run at once, two for one person, and others wait up to a minute. The code can write whatever it likes as its answer, so nothing in an answer is trusted beyond its size: names are only names. The activity log notes who ran what language, never the code. The image is built from `internal/sandbox/image`. Its tag is a hash of those files, compiled into Honeycomb, so CI publishes it only when it changes and each Honeycomb finds the one that belongs to it.
+
+**Search** (`internal/stack/tools.go`) is SearXNG on Honeycomb's Docker network with no port on the host, a read-only root and no capabilities. Honeycomb asks it and passes on titles, addresses and excerpts.
 
 ## AI access (MCP)
 

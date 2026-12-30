@@ -42,6 +42,8 @@ type Server struct {
 	Audit    *audit.Log
 	Vault    *vault.Store
 	UI       fs.FS
+
+	paced pace
 }
 
 func (s *Server) Handler() http.Handler {
@@ -141,6 +143,10 @@ func (s *Server) Handler() http.Handler {
 
 	mux.Handle("GET /api/swarm", s.authed(s.getSwarm))
 	mux.Handle("PUT /api/swarm", s.authed(s.putSwarm))
+	mux.Handle("GET /api/tools", s.authed(s.getTools))
+	mux.Handle("POST /api/tools/{tool}/enable", s.authed(s.enableTool(true)))
+	mux.Handle("POST /api/tools/{tool}/disable", s.authed(s.enableTool(false)))
+	mux.Handle("POST /api/tools/{tool}/test", s.authed(s.testTool))
 
 	mux.Handle("GET /api/users", s.authed(s.listUsers))
 	mux.Handle("POST /api/users", s.authed(s.createUser))
@@ -404,7 +410,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	// Fields the UI never sees stay as they are.
 	next.Version, next.SetupComplete, next.Admin, next.Secrets = cur.Version, cur.SetupComplete, cur.Admin, cur.Secrets
 	next.Postgres.Password = cur.Postgres.Password
-	next.Bridges, next.DoublePuppet, next.Auth, next.Push, next.Calls, next.AI, next.Swarm = cur.Bridges, cur.DoublePuppet, cur.Auth, cur.Push, cur.Calls, cur.AI, cur.Swarm
+	next.Bridges, next.DoublePuppet, next.Auth, next.Push, next.Calls, next.AI, next.Swarm, next.Tools = cur.Bridges, cur.DoublePuppet, cur.Auth, cur.Push, cur.Calls, cur.AI, cur.Swarm, cur.Tools
 	if err := next.Validate(); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return

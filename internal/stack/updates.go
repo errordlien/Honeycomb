@@ -3,6 +3,7 @@ package stack
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -68,6 +69,10 @@ var imageSlots = []imageSlot{
 		func(s settings.Settings) bool { return s.Swarm.Enabled },
 		func(s settings.Settings) string { return s.Swarm.Image },
 		func(s *settings.Settings, v string) { s.Swarm.Image = v }},
+	{SearchService, "SearXNG (web search)", settings.DefaultSearchImage,
+		func(s settings.Settings) bool { return s.Tools.Search },
+		func(s settings.Settings) string { return s.Tools.SearchImage },
+		func(s *settings.Settings, v string) { s.Tools.SearchImage = v }},
 }
 
 // Updates compares each service's image with the newest it can move to.
@@ -178,6 +183,8 @@ func versionParts(t string) ([]int, bool) {
 	if i := strings.IndexByte(t, '+'); i >= 0 {
 		t = t[:i]
 	}
+	// 2026.12.26-b034a411c is SearXNG's of that day.
+	t = commitRe.ReplaceAllString(t, "")
 	if t == "" {
 		return nil, false
 	}
@@ -191,6 +198,8 @@ func versionParts(t string) ([]int, bool) {
 	}
 	return out, true
 }
+
+var commitRe = regexp.MustCompile(`-[0-9a-f]{7,}$`)
 
 // CompareVersions is compareTags for Honeycomb's own releases.
 func CompareVersions(a, b string) int { return compareTags(a, b) }
@@ -253,6 +262,8 @@ func (m *Manager) runUpdates(ctx context.Context, todo []ImageUpdate, keepGoing 
 		case u.Service == SwarmService:
 			next.Swarm.Image = u.Latest
 			err = m.ApplySwarm(ctx, next.Swarm, log)
+		case u.Service == SearchService:
+			err = m.updateSearch(ctx, u.Latest, log)
 		default:
 			id, ok := bridgeID(u.Service)
 			if !ok {
