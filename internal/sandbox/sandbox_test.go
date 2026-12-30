@@ -112,8 +112,11 @@ func TestTakesTurns(t *testing.T) {
 	f := &fake{reply: "{}", hold: make(chan struct{})}
 	r := New(f, t.TempDir(), "")
 	began := make(chan struct{}, 2)
+	var running sync.WaitGroup
 	for range perPerson {
-		go r.Run(context.Background(), "@a:x", Job{Language: "bash", Code: "x"}, func() { began <- struct{}{} })
+		running.Go(func() {
+			r.Run(context.Background(), "@a:x", Job{Language: "bash", Code: "x"}, func() { began <- struct{}{} })
+		})
 		<-began
 	}
 	ctx, stop := context.WithCancel(t.Context())
@@ -122,6 +125,7 @@ func TestTakesTurns(t *testing.T) {
 		t.Error("a third at once:", err)
 	}
 	close(f.hold)
+	running.Wait()
 }
 
 // TestReal runs the image itself: HONEYCOMB_SANDBOX_IMAGE=... go test ./internal/sandbox
