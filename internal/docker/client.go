@@ -190,9 +190,10 @@ type ContainerSpec struct {
 }
 
 // Limits holds a container back further than Docker does by itself. Any of
-// them means no extra rights: every capability is dropped, and nothing in it can
-// gain new ones.
+// them means no extra rights: every capability but those in CapAdd is dropped,
+// and nothing in it can gain new ones.
 type Limits struct {
+	CapAdd   []string          `json:",omitempty"`
 	ReadOnly bool              `json:",omitempty"` // the image's files can't change
 	Tmpfs    map[string]string `json:",omitempty"` // folders in memory, with their mount options
 	Memory   int64             `json:",omitempty"` // bytes, folders in memory included
@@ -240,6 +241,9 @@ func (c *Client) Create(ctx context.Context, spec ContainerSpec) (string, error)
 	if l := spec.Limits; l != nil {
 		hostConfig["CapDrop"] = []string{"ALL"}
 		hostConfig["SecurityOpt"] = []string{"no-new-privileges"}
+		if len(l.CapAdd) > 0 {
+			hostConfig["CapAdd"] = l.CapAdd
+		}
 		hostConfig["ReadonlyRootfs"] = l.ReadOnly
 		hostConfig["Tmpfs"] = l.Tmpfs
 		if l.Memory > 0 {

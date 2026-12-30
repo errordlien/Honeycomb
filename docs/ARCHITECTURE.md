@@ -15,6 +15,7 @@ Honeycomb is a single Go binary with the web UI built in. It runs in its own con
             bridges/<id>/    each bridge's config.yaml
             alerts.json      what people were told about their bridges
             sessions.json    who is signed in to Honeycomb (token hashes)
+            swarm/           what the assistant keeps, encrypted
             ai/              API key hashes and AI sessions
             postgres/        database files
 ```
@@ -149,13 +150,13 @@ Two services: `livekit` (container `honeycomb-livekit`, `livekit/livekit-server`
 
 ## Backups, restore and updates
 
-`internal/stack/backup.go`. A backup runs in a throwaway PostgreSQL-image container on the `honeycomb` network with the data folder mounted read-only and the backup folder read-write: `pg_dump -Fc` per database, then `tar` of the data folder minus `postgres/`, `synapse/media_store`, `import/`, `bridges/.examples`, the WeChat bridge's session (`bridges/<id>/wechat`) and `backups/`, an optional `media.tar`, and `manifest.json`. It writes to `<name>.partial` and renames at the end, so a half-made backup never shows in the list; files are made with `umask 077` and end up owned by the service user, and older backups lose access for others too. Pruning (also in a helper container) deletes the oldest beyond the number to keep and any leftover `.partial`. `cmd/honeycomb` checks `BackupDue` every minute and starts the scheduled backup as a normal job; it only starts within four hours of the chosen hour, so a missed one doesn't land in the middle of the day.
+`internal/stack/backup.go`. A backup runs in a throwaway PostgreSQL-image container on the `honeycomb` network with the data folder mounted read-only and the backup folder read-write: `pg_dump -Fc` per database, then `tar` of the data folder minus `postgres/`, `synapse/media_store`, `import/`, `bridges/.examples`, the WeChat bridge's session (`bridges/<id>/wechat`) and `backups/`, an optional `media.tar`, `swarm.tar` if the assistant has been on, and `manifest.json`. It writes to `<name>.partial` and renames at the end, so a half-made backup never shows in the list; files are made with `umask 077` and end up owned by the service user, and older backups lose access for others too. Pruning (also in a helper container) deletes the oldest beyond the number to keep and any leftover `.partial`. `cmd/honeycomb` checks `BackupDue` every minute and starts the scheduled backup as a normal job; it only starts within four hours of the chosen hour, so a missed one doesn't land in the middle of the day.
 
 With a backup password (`backup.password` in the settings), every file but the manifest is encrypted in the age format, with a key derived from the password by scrypt. The PostgreSQL image has no tool for that, so Honeycomb copies its own static binary to `tools/honeycomb` in the data folder, and the script runs `honeycomb seal <file> <command…>` around `pg_dump` and `tar`; `honeycomb open` does the reverse for a restore. Both fail if either side fails, and opening notices a file that was cut short or changed. The password reaches the container as an environment variable, like the database password.
 
 Restore only runs before setup is complete. For an encrypted backup it first reads the data archive through, so a wrong password or a damaged file changes nothing. It removes the half-made PostgreSQL, unpacks the data folder (the settings file included, which `Store.Reload` reads back), starts PostgreSQL with the backup's password, recreates each database and its role, `pg_restore`s it with `--role`, regenerates the bridges' example configs and reconciles.
 
-`internal/stack/updates.go` compares each service's image in the settings with the one this release pins, or for bridges the newest release known. Only a same-repository, numerically older tag counts as an update; anything else is "custom" and left alone. An update makes a database-only backup, then goes through the usual apply path for that service (ApplySettings, ApplyAuth, ApplyPush, ApplyCalls, or a bridge refresh), so the old image comes back if the new one doesn't start.
+`internal/stack/updates.go` compares each service's image in the settings with the one this release pins, or for bridges the newest release known. Only a same-repository, numerically older tag counts as an update; anything else is "custom" and left alone. An update makes a database-only backup, then goes through the usual apply path for that service (ApplySettings, ApplyAuth, ApplyPush, ApplyCalls, ApplySwarm, or a bridge refresh), so the old image comes back if the new one doesn't start.
 
 ### New versions of what Honeycomb runs
 
@@ -223,6 +224,18 @@ Three run at once, two for one person, and others wait up to a minute. The code 
 - **Locks.** What opens the message keys (the pickle key of `crypto-<device>.db` and the key backup's private key) is stored only sealed to each API key (`lock.go`). An API key's seed is HKDF of its secret and gives an HPKE key pair (ML-KEM-768 with X25519, AES-256-GCM); the public half is stored, so chats can be opened for keys that were made earlier. OAuth tokens each carry the seed, encrypted with the token. A request unlocks the chats in memory, and they close 15 minutes after the last one. The Matrix access token isn't locked: it reads nothing encrypted, and Synapse's data is on the same server anyway.
 - **Message keys.** While chats are open, a sync that asks for no rooms receives message keys. While they're locked, Synapse queues them, and the first request waits up to 5 seconds for the queue. A fallback key keeps the device reachable when its one-time keys run out in the meantime. Missing keys come from the backup, and each send uses a fresh megolm session shared with the room's current devices.
 - **Reading.** Chats come from Synapse's sliding sync, messages from `/messages`. Search looks through recent messages itself, since Synapse can't search encrypted text.
+
+## The assistant (Swarm)
+
+Service `swarm`, container `honeycomb-swarm`, image `ghcr.io/errordlien/swarm`, built from `server/` in the swarm repository. It's configured with environment variables only (`render.SwarmEnv`); its README lists them.
+
+- **In Matrix** it's an application service with one account (`swarm.yaml`, `render.SwarmRegistration`). Its namespace is that account alone, so its token can't act as anyone else, and Synapse only sends it events from rooms it's in. The name is chosen once, and refused if somebody has it. It stays reserved, and hidden from the Users page, while Swarm is off.
+- **Its page** is at `/_honeycomb/swarm/` on the Matrix address. `api.splitSwarm` passes it through to the container before Honeycomb's own routes, and only when the request is for the Matrix host: on any other address the page would share an origin with the admin pages. Honeycomb's cookies and `Authorization` aren't passed on. The page has its own session, which starts with a one-time link.
+- **Between the two**, Honeycomb calls `/internal/ticket` (a link for My account), `/internal/signout` (signing out everywhere, a new password) and `/internal/end` (a deactivated account), with a token only they have. That path is outside the page's, so it can't be reached through the proxy.
+- **Containment.** What it does is up to a model and what the model reads. The container has no published port, `no-new-privileges`, only the four capabilities it needs to hand its folder to the service user, and 1 GB of memory. Swarm itself refuses connections to its own network and the host, and to private addresses unless `swarm.home_network` is on. With that on, ports published on the server's LAN address can be reached, as from any device at home. The Docker socket proxy is on another network.
+- **What it keeps** is in `swarm/`, encrypted per person with keys made from `swarm.secrets.key` in `honeycomb.yaml`. That helps against a copy of the folder, not against whoever runs the server. Backups pack `swarm.tar` from a copy, since Swarm goes on writing.
+
+People's settings on that page are kept there, not in the synced settings, unless they sign in to Matrix on it.
 
 ## Labels
 

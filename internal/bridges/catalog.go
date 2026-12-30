@@ -156,7 +156,7 @@ func Lookup(id string) (Type, bool) {
 var instanceRe = regexp.MustCompile(`^[a-z][a-z0-9]{1,23}$`)
 
 // reserved names are taken by Honeycomb's own services and routes.
-var reserved = map[string]bool{"synapse": true, "postgres": true, "honeycomb": true, "mas": true, "sygnal": true, "doublepuppet": true}
+var reserved = map[string]bool{"synapse": true, "postgres": true, "honeycomb": true, "mas": true, "sygnal": true, "swarm": true, "doublepuppet": true}
 
 // ValidateInstanceID checks a bridge instance name. It becomes part of the
 // container name, appservice ID, database name and bot user ID.

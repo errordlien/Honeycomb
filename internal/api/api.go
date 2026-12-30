@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -63,6 +64,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/me/devices/{device}/remove", s.userAuthed(s.removeMyDevice))
 	mux.Handle("GET /api/me/settings", s.userAuthed(s.mySettings))
 	mux.Handle("POST /api/me/settings/theme", s.userAuthed(s.setMyTheme))
+	mux.Handle("GET /api/me/swarm", s.userAuthed(s.mySwarm))
+	mux.Handle("POST /api/me/swarm/open", s.userAuthed(s.openMySwarm))
 	mux.Handle("GET /api/me/ai", s.userAuthed(s.myAI))
 	mux.Handle("POST /api/me/ai/keys", s.userAuthed(s.createMyKey))
 	mux.Handle("POST /api/me/ai/keys/{key}/delete", s.userAuthed(s.deleteMyKey))
@@ -138,6 +141,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PUT /api/ai", s.authed(s.putAI))
 	mux.Handle("POST /api/ai/forget", s.authed(s.forgetAI))
 
+	mux.Handle("GET /api/swarm", s.authed(s.getSwarm))
+	mux.Handle("PUT /api/swarm", s.authed(s.putSwarm))
 	mux.Handle("GET /api/tools", s.authed(s.getTools))
 	mux.Handle("POST /api/tools/{tool}/enable", s.authed(s.enableTool(true)))
 	mux.Handle("POST /api/tools/{tool}/disable", s.authed(s.enableTool(false)))
@@ -159,7 +164,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /.well-known/matrix/client", s.wellKnown(proxy.WellKnownClient))
 
 	mux.Handle("/", s.ui())
-	return s.splitAI(securityHeaders(mux))
+	return s.splitAI(s.splitSwarm(securityHeaders(mux)))
 }
 
 // splitAI sends the public AI address to the MCP endpoint and nothing else,
@@ -378,6 +383,9 @@ func (s *Server) logoutEverywhere(w http.ResponseWriter, r *http.Request) {
 	if u := s.Auth.User(r); u != "" {
 		s.Audit.Add(audit.Entry{Who: u, From: s.remoteAddr(r), Action: "sign out everywhere", Result: audit.OK})
 		s.Auth.EndUser(u)
+		if err := s.Stack.SwarmSignOut(r.Context(), u); err != nil {
+			log.Printf("Signing %s out of Swarm's page: %v", u, err)
+		}
 	}
 	if s.Auth.Authenticated(r) {
 		s.Audit.Add(audit.Entry{Who: s.Auth.Admin(r), From: s.remoteAddr(r), Action: "sign out everywhere", Detail: "admin side", Result: audit.OK})
@@ -402,7 +410,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	// Fields the UI never sees stay as they are.
 	next.Version, next.SetupComplete, next.Admin, next.Secrets = cur.Version, cur.SetupComplete, cur.Admin, cur.Secrets
 	next.Postgres.Password = cur.Postgres.Password
-	next.Bridges, next.DoublePuppet, next.Auth, next.Push, next.Calls, next.AI, next.Tools = cur.Bridges, cur.DoublePuppet, cur.Auth, cur.Push, cur.Calls, cur.AI, cur.Tools
+	next.Bridges, next.DoublePuppet, next.Auth, next.Push, next.Calls, next.AI, next.Swarm, next.Tools = cur.Bridges, cur.DoublePuppet, cur.Auth, cur.Push, cur.Calls, cur.AI, cur.Swarm, cur.Tools
 	if err := next.Validate(); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return

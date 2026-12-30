@@ -65,6 +65,10 @@ var imageSlots = []imageSlot{
 		func(s settings.Settings) bool { return s.Calls.Enabled },
 		func(s settings.Settings) string { return s.Calls.AuthImage },
 		func(s *settings.Settings, v string) { s.Calls.AuthImage = v }},
+	{SwarmService, "Swarm (assistant)", settings.DefaultSwarmImage,
+		func(s settings.Settings) bool { return s.Swarm.Enabled },
+		func(s settings.Settings) string { return s.Swarm.Image },
+		func(s *settings.Settings, v string) { s.Swarm.Image = v }},
 	{SearchService, "SearXNG (web search)", settings.DefaultSearchImage,
 		func(s settings.Settings) bool { return s.Tools.Search },
 		func(s settings.Settings) string { return s.Tools.SearchImage },
@@ -255,6 +259,9 @@ func (m *Manager) runUpdates(ctx context.Context, todo []ImageUpdate, keepGoing 
 		case u.Service == "lk-jwt":
 			next.Calls.AuthImage = u.Latest
 			err = m.ApplyCalls(ctx, next.Calls, log)
+		case u.Service == SwarmService:
+			next.Swarm.Image = u.Latest
+			err = m.ApplySwarm(ctx, next.Swarm, log)
 		case u.Service == SearchService:
 			err = m.updateSearch(ctx, u.Latest, log)
 		default:

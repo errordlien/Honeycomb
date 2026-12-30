@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { bytes, get, post, type MyAccount } from '../lib/api';
+  import Assistant from '../lib/Assistant.svelte';
   import AIAccess from '../lib/AIAccess.svelte';
   import Appearance from '../lib/Appearance.svelte';
   import BridgeLogin from '../lib/BridgeLogin.svelte';
@@ -108,6 +109,8 @@
       <p class="muted">The admin hasn't turned on any bridges yet.</p>
     {/each}
   </div>
+
+  <Assistant />
 
   <AIAccess />
 

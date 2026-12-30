@@ -12,6 +12,7 @@
   import SignIn from './pages/SignIn.svelte';
   import Push from './pages/Push.svelte';
   import Calls from './pages/Calls.svelte';
+  import Swarm from './pages/Swarm.svelte';
   import AI from './pages/AI.svelte';
   import Users from './pages/Users.svelte';
   import Usage from './pages/Usage.svelte';
@@ -35,6 +36,7 @@
     { id: 'signin', label: 'Sign-in' },
     { id: 'push', label: 'Push' },
     { id: 'calls', label: 'Calls' },
+    { id: 'swarm', label: 'Swarm' },
     { id: 'ai', label: 'AI access' },
     { id: 'tools', label: 'AI tools' },
     { id: 'backups', label: 'Backups' },
@@ -125,6 +127,8 @@
       <Push />
     {:else if page === 'calls'}
       <Calls />
+    {:else if page === 'swarm'}
+      <Swarm />
     {:else if page === 'ai'}
       <AI />
     {:else if page === 'users'}

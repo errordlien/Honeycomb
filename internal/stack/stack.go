@@ -180,6 +180,9 @@ func AllServices(s settings.Settings) []Service {
 			Service{Name: LiveKitService, Title: "Calls (LiveKit)", Editable: true},
 			Service{Name: CallsAuthService, Title: "Call tokens (lk-jwt-service)"})
 	}
+	if s.Swarm.Enabled {
+		out = append(out, Service{Name: SwarmService, Title: "Assistant (Swarm)"})
+	}
 	if s.Tools.Search {
 		out = append(out, Service{Name: SearchService, Title: "Web search (SearXNG)"})
 	}
@@ -648,6 +651,11 @@ func (m *Manager) Reconcile(ctx context.Context, log func(string, ...any)) error
 		}
 		if err != nil {
 			log("Calls: %v", err)
+		}
+	}
+	if s.Swarm.Enabled {
+		if _, err := m.ensureContainer(ctx, m.swarmSpec(s), log); err != nil {
+			log("Swarm: %v", err)
 		}
 	}
 	m.reconcileTools(ctx, s, log)

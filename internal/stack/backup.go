@@ -27,6 +27,7 @@ import (
 //	                           signing key, every config, overrides and history
 //	media.tar                  uploaded files, when chosen
 //	store.tar                  what apps such as Swarm keep for people
+//	swarm.tar                  what the assistant keeps, when it has been on
 //	manifest.json              what's inside
 //
 // With a backup password, everything but the manifest is encrypted and ends
@@ -132,13 +133,18 @@ func (m *Manager) backup(ctx context.Context, reason string, media bool, log fun
 			return info, fmt.Errorf("couldn't copy what apps keep here: %w", err)
 		}
 	}
+	swarm, err := m.copySwarm()
+	defer os.RemoveAll(m.swarmCopy())
+	if err != nil {
+		return info, fmt.Errorf("couldn't copy what Swarm keeps: %w", err)
+	}
 	folder := m.BackupFolder(s)
 	log("Backing up to %s/%s", folder, info.Name)
 	if media {
 		log("Including uploaded files; this can take a while")
 	}
 	// Everything that can be rebuilt (or is the backups themselves) stays out.
-	excludes := []string{"./postgres", "./synapse/media_store", "./import", "./bridges/.examples", "./backups", "./store", "./store-copy", "./sessions.json", "./setup-token", "./tools", "./sandbox", "./synapse/homeserver.pid",
+	excludes := []string{"./postgres", "./synapse/media_store", "./import", "./bridges/.examples", "./backups", "./store", "./store-copy", "./swarm", "./swarm-copy", "./sessions.json", "./setup-token", "./tools", "./sandbox", "./synapse/homeserver.pid",
 		// Live sessions and message keys. An old copy would clash with the
 		// real one, so people make a new API key after a restore.
 		"./ai",
@@ -175,6 +181,10 @@ if [ "$STORE" = 1 ]; then
   echo "packing app storage"
   put "$d/store.tar" tar -C /data/store-copy -cf - .
 fi
+if [ "$SWARM" = 1 ]; then
+  echo "packing the assistant"
+  put "$d/swarm.tar" tar -C /data/swarm-copy -cf - .
+fi
 printf '%s' "$MANIFEST" > "$d/manifest.json"
 chown -R "$OWNER" "$d"
 mv "$d" /backup/"$NAME"
@@ -187,13 +197,17 @@ du -sk /backup/"$NAME" | cut -f1`
 	if store {
 		storeFlag = "1"
 	}
+	swarmFlag := "0"
+	if swarm {
+		swarmFlag = "1"
+	}
 	code, out, err := m.runOnce(ctx, docker.ContainerSpec{
 		Image:      s.Postgres.Image,
 		Network:    Network,
 		Entrypoint: []string{"sh", "-c", script},
 		Env: []string{
 			"PGPASSWORD=" + s.Postgres.Password, "NAME=" + info.Name, "DBS=" + strings.Join(dbs, " "),
-			"MEDIA=" + mediaFlag, "STORE=" + storeFlag, "MANIFEST=" + string(manifest),
+			"MEDIA=" + mediaFlag, "STORE=" + storeFlag, "SWARM=" + swarmFlag, "MANIFEST=" + string(manifest),
 			seal.PasswordEnv + "=" + s.Backup.Password,
 			fmt.Sprintf("OWNER=%d:%d", s.Host.UID, s.Host.GID),
 		},
@@ -453,6 +467,9 @@ if [ -f media.tar ] || [ -f media.tar.age ]; then
 fi
 if [ -f store.tar ] || [ -f store.tar.age ]; then
   echo "unpacking app storage"; mkdir -p /data/store; get store.tar tar -C /data/store -xf -
+fi
+if [ -f swarm.tar ] || [ -f swarm.tar.age ]; then
+  echo "unpacking the assistant"; mkdir -p /data/swarm; get swarm.tar tar -C /data/swarm -xf -
 fi`},
 		Env:    []string{"NAME=" + name, seal.PasswordEnv + "=" + password},
 		Binds:  []string{m.paths.host() + ":/data", folder + ":/backup:ro"},
