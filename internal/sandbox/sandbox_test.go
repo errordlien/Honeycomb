@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/errordlien/honeycomb/internal/docker"
@@ -15,6 +16,7 @@ import (
 
 // fake is a Docker without gVisor whose containers answer at once.
 type fake struct {
+	mu      sync.Mutex
 	specs   []docker.ContainerSpec
 	seen    string // the job a container found
 	reply   string
@@ -27,6 +29,8 @@ func (f *fake) Create(_ context.Context, s docker.ContainerSpec) (string, error)
 	if s.Limits.Runtime != "" {
 		return "", errors.New("unknown or invalid runtime name: runsc")
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.specs = append(f.specs, s)
 	dir, _, _ := strings.Cut(s.Binds[0], ":")
 	job, _ := os.ReadFile(filepath.Join(dir, "job.json"))
@@ -43,6 +47,8 @@ func (f *fake) Wait(ctx context.Context, _ string) (int, error) {
 	return f.code, nil
 }
 func (f *fake) Remove(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.removed = append(f.removed, id)
 	return nil
 }
