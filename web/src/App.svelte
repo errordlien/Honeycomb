@@ -18,6 +18,7 @@
   import Backups from './pages/Backups.svelte';
   import Updates from './pages/Updates.svelte';
   import Portal from './pages/Portal.svelte';
+  import Tools from './pages/Tools.svelte';
 
   let info = $state<State | null>(null);
   let loadError = $state('');
@@ -35,6 +36,7 @@
     { id: 'push', label: 'Push' },
     { id: 'calls', label: 'Calls' },
     { id: 'ai', label: 'AI access' },
+    { id: 'tools', label: 'AI tools' },
     { id: 'backups', label: 'Backups' },
     { id: 'updates', label: 'Updates' },
     { id: 'settings', label: 'Settings' },
@@ -127,6 +129,8 @@
       <AI />
     {:else if page === 'users'}
       <Users />
+    {:else if page === 'tools'}
+      <Tools />
     {:else if page === 'usage'}
       <Usage />
     {:else if page === 'backups'}

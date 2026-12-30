@@ -1,0 +1,203 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/errordlien/honeycomb/internal/audit"
+	"github.com/errordlien/honeycomb/internal/sandbox"
+	"github.com/errordlien/honeycomb/internal/stack"
+)
+
+// Tools for the models people chat with in their own apps, part of the client
+// API: running code and searching the web.
+
+func (s *Server) toolRoutes(mux *http.ServeMux) {
+	mux.Handle("POST "+clientPrefix+"/sandbox/run", s.tokenOnly(s.runCode))
+	mux.Handle("GET "+clientPrefix+"/search", s.tokenOnly(s.search))
+}
+
+// maxRun is a run's files as base64, its code and some room.
+const maxRun = sandbox.MaxFileBytes*4/3 + 4<<20
+
+// beat is how often a waiting app hears that its code is still running.
+// Proxies hang up when nothing comes for a minute or so.
+var beat = 10 * time.Second
+
+func (s *Server) runCode(w http.ResponseWriter, r *http.Request, user string) {
+	if !s.Settings.Get().Tools.Sandbox {
+		clientErr(w, http.StatusNotFound, "M_UNRECOGNIZED", "this server doesn't run code")
+		return
+	}
+	var job sandbox.Job
+	conn := http.NewResponseController(w)
+	body := steady{http.MaxBytesReader(w, r.Body, maxRun), conn, time.Now().Add(transfer)}
+	if err := json.NewDecoder(body).Decode(&job); err != nil {
+		var big *http.MaxBytesError
+		if errors.As(err, &big) {
+			clientErr(w, http.StatusRequestEntityTooLarge, "M_TOO_LARGE", "the files are too big to work on here")
+		} else {
+			clientErr(w, http.StatusBadRequest, "M_BAD_JSON", "that isn't a job this server understands")
+		}
+		return
+	}
+	conn.SetReadDeadline(time.Time{})
+
+	// Once it starts, the answer is on its way: spaces, which JSON allows in
+	// front, and then the result. So a run that fails after that says so in an
+	// "error" and not with a status.
+	var mu sync.Mutex
+	begun, done, every := false, make(chan struct{}), beat
+	defer close(done)
+	started := func() {
+		s.Audit.AddLimited(audit.Entry{Who: user, From: s.remoteAddr(r), Action: "run code", Detail: job.Language, Result: audit.OK})
+		mu.Lock()
+		defer mu.Unlock()
+		begun = true
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		conn.Flush()
+		go func() {
+			for {
+				select {
+				case <-done:
+					return
+				case <-time.After(every):
+				}
+				mu.Lock()
+				if begun {
+					w.Write([]byte(" "))
+					conn.Flush()
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	res, err := s.Stack.Sandbox.Run(r.Context(), user, job, started)
+	mu.Lock()
+	defer mu.Unlock()
+	was := begun
+	begun = false // no more spaces
+	if r.Context().Err() != nil {
+		return
+	}
+	conn.SetWriteDeadline(time.Now().Add(transfer))
+	if err == nil {
+		json.NewEncoder(w).Encode(res)
+		return
+	}
+	var bad sandbox.BadRequest
+	status, code, msg := http.StatusInternalServerError, "M_UNKNOWN", "Honeycomb couldn't run the code. Its log says why"
+	switch {
+	case errors.As(err, &bad):
+		status, code, msg = http.StatusBadRequest, "M_INVALID_PARAM", bad.Error()
+	case errors.Is(err, sandbox.ErrBusy):
+		status, code, msg = http.StatusTooManyRequests, "M_LIMIT_EXCEEDED", err.Error()
+	default:
+		log.Printf("Sandbox: %v", err)
+	}
+	if was {
+		json.NewEncoder(w).Encode(map[string]string{"errcode": code, "error": msg})
+		return
+	}
+	clientErr(w, status, code, msg)
+}
+
+// searches is how many one person can make in a minute. Search engines turn
+// away a server that asks too often, for everyone on it.
+const searches = 30
+
+type pace struct {
+	mu   sync.Mutex
+	made map[string][]time.Time
+}
+
+// allow says whether who may go ahead, and counts it if so.
+func (p *pace) allow(who string, limit int, now time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.made == nil {
+		p.made = map[string][]time.Time{}
+	}
+	recent := p.made[who][:0]
+	for _, t := range p.made[who] {
+		if now.Sub(t) < time.Minute {
+			recent = append(recent, t)
+		}
+	}
+	ok := len(recent) < limit
+	if ok {
+		recent = append(recent, now)
+	}
+	p.made[who] = recent
+	return ok
+}
+
+func (s *Server) search(w http.ResponseWriter, r *http.Request, user string) {
+	if !s.Settings.Get().Tools.Search {
+		clientErr(w, http.StatusNotFound, "M_UNRECOGNIZED", stack.ErrNoSearch.Error())
+		return
+	}
+	q := r.URL.Query()
+	page, _ := strconv.Atoi(q.Get("page"))
+	query := stack.SearchQuery{Text: strings.TrimSpace(q.Get("q")), Page: page, Since: q.Get("since"), News: q.Get("news") == "true"}
+	if query.Text == "" || len(query.Text) > 1000 {
+		clientErr(w, http.StatusBadRequest, "M_INVALID_PARAM", "say what to search for, in under 1000 characters")
+		return
+	}
+	if !s.paced.allow(user, searches, time.Now()) {
+		clientErr(w, http.StatusTooManyRequests, "M_LIMIT_EXCEEDED", "that's a lot of searches. Wait a minute")
+		return
+	}
+	res, err := s.Stack.Search(r.Context(), query)
+	if err != nil {
+		clientErr(w, http.StatusBadGateway, "M_UNKNOWN", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// --- the admin's side ----------------------------------------------------------
+
+func (s *Server) getTools(w http.ResponseWriter, r *http.Request) {
+	t := s.Settings.Get().Tools
+	writeJSON(w, http.StatusOK, map[string]bool{"sandbox": t.Sandbox, "search": t.Search})
+}
+
+func (s *Server) enableTool(on bool) http.HandlerFunc {
+	word := "off"
+	if on {
+		word = "on"
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		title, enable := "Turn the code sandbox "+word, s.Stack.EnableSandbox
+		switch r.PathValue("tool") {
+		case "sandbox":
+		case "search":
+			title, enable = "Turn web search "+word, s.Stack.EnableSearch
+		default:
+			writeErr(w, http.StatusNotFound, errors.New("no such tool"))
+			return
+		}
+		s.startJob(w, title, func(ctx context.Context, log func(string, ...any)) error { return enable(ctx, on, log) })
+	}
+}
+
+func (s *Server) testTool(w http.ResponseWriter, r *http.Request) {
+	switch r.PathValue("tool") {
+	case "sandbox":
+		writeJSON(w, http.StatusOK, s.Stack.TestSandbox(r.Context()))
+	case "search":
+		writeJSON(w, http.StatusOK, s.Stack.TestSearch(r.Context()))
+	default:
+		writeErr(w, http.StatusNotFound, errors.New("no such tool"))
+	}
+}

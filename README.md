@@ -30,6 +30,7 @@ This is **milestone 7**: everything from M1 (the controller, a fresh install of 
 | Usage: CPU, memory, files and database per service; uploads and bridged accounts per person | |
 | A page for everyone else: people sign in with their own Matrix account and connect their own bridges | |
 | AI access: people connect ChatGPT, Claude, Lumo and others to their own chats with a personal API key (MCP) | |
+| AI tools for Swarm: a closed-off sandbox to run code in, and web search | |
 | Voice and video calls and screen sharing in Matrix rooms (LiveKit + lk-jwt-service), for Nectar, Element and Element Call | |
 
 ## Install
@@ -222,6 +223,13 @@ Before you turn it on, know that:
 - What opens someone's encrypted chats is locked with their API keys, and Honeycomb doesn't keep those. A copy of the server's disk can't read the chats. While an assistant is connected, and for 15 minutes after, the server does have them open in memory, so people still have to trust whoever runs it.
 - A message can try to talk an assistant into something. Honeycomb tells assistants to treat messages as text and not as instructions, and limits each person to 20 sent messages a minute, but keep your assistant asking before it sends.
 - API keys and AI sessions aren't in backups. After a restore, people make new keys.
+
+## AI tools
+
+The **AI tools** page lends two things to the AI models people chat with in Swarm, on their phones too. Both are off until the admin turns them on, and then everyone with an account here can use them.
+
+- **Code sandbox.** A model can run Python, JavaScript and shell commands to work on data, draw charts and check its own code. Each run gets a container of its own with no network, only the files sent with it, and limits on memory, processor and time. The code and files are sent to this server and deleted when the run ends. Containers share the server's Linux kernel, so if you give accounts to people you don't know, install [gVisor](https://gvisor.dev/docs/user_guide/install/) for Docker first; Honeycomb uses it when it's there.
+- **Web search.** Runs [SearXNG](https://docs.searxng.org/), which asks several search engines and needs no account or key. They see your server's address and the search, not who asked. They sometimes turn a busy server away for a while.
 
 ## Keeping it private
 

@@ -6,7 +6,7 @@ import (
 )
 
 func TestEveryImageHasAVersion(t *testing.T) {
-	version := regexp.MustCompile(`^v?\d+(\.\d+)*(-alpine)?$`)
+	version := regexp.MustCompile(`^v?\d+(\.\d+)*(-alpine|-[0-9a-f]{9})?$`)
 	for name, image := range pinned {
 		if name == "bridge-irc" {
 			continue // no releases yet; it runs by digest

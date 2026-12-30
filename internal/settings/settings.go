@@ -31,6 +31,7 @@ var (
 	// out LiveKit tokens for Synapse.
 	DefaultLiveKitImage   = images.Get("livekit")
 	DefaultCallsAuthImage = images.Get("lk-jwt")
+	DefaultSearchImage    = images.Get("searxng")
 )
 
 const (
@@ -74,6 +75,9 @@ type Settings struct {
 	// AI lets people connect AI assistants to their own chats (MCP).
 	AI AI `yaml:"ai" json:"-"`
 
+	// Tools are what people's AI apps, such as Swarm, can do here.
+	Tools Tools `yaml:"tools" json:"-"`
+
 	// Alerts tell people when a bridge signs them out or stops working.
 	Alerts Alerts `yaml:"alerts,omitempty" json:"-"`
 
@@ -91,6 +95,18 @@ type Settings struct {
 
 	Admin   Admin   `yaml:"admin" json:"-"`
 	Secrets Secrets `yaml:"secrets" json:"-"`
+}
+
+// Tools are services for the models people chat with in their own apps.
+type Tools struct {
+	// Sandbox runs code in throwaway containers.
+	Sandbox bool `yaml:"sandbox"`
+	// SandboxImage is the one that was downloaded last, to clean up after.
+	SandboxImage string `yaml:"sandbox_image,omitempty"`
+	// Search is web search through SearXNG.
+	Search       bool   `yaml:"search"`
+	SearchImage  string `yaml:"search_image"`
+	SearchSecret string `yaml:"search_secret"`
 }
 
 // Alerts are on unless they're turned off.
@@ -644,6 +660,7 @@ func Defaults() *Settings {
 		Auth:         Auth{Image: DefaultMASImage, HostPort: DefaultMASHostPort, Passwords: true},
 		Push:         Push{Image: DefaultSygnalImage, HostPort: DefaultSygnalPort, AppID: NectarPushAppID},
 		Calls:        DefaultCalls(),
+		Tools:        Tools{SearchImage: DefaultSearchImage, SearchSecret: RandomString(48)},
 		Backup:       Backup{Schedule: "daily", Hour: 3, Keep: 7},
 		Secrets: Secrets{
 			MacaroonKey:        RandomString(48),
