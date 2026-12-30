@@ -11,7 +11,7 @@ import (
 )
 
 func TestVaultRoutes(t *testing.T) {
-	s := &Server{Vault: vault.New(t.TempDir())}
+	s := &Server{Vault: vault.New(t.TempDir(), 1<<30)}
 	mux := http.NewServeMux()
 	as := func(fn func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) { fn(w, r, "@a:x") }

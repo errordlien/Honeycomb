@@ -264,6 +264,8 @@ print(len(found), len({r for r,_ in found}))'; }
   echo "$CB" | grep -q '"userId":"@erin:honeycomb.test"' && echo "$CB" | grep -q '"id":"whatsapp"' || fail "client bridge list wrong"
   capi "$B/_honeycomb/client/v1/bridges/whatsapp/provision/v3/whoami" | grep -q '"login_flows"' || fail "client whoami failed"
   capi "$B/_honeycomb/client/v1/bridges/whatsapp/provision/v3/debug" | grep -q "not a login route" || fail "client reached a non-login route"
+  capi -X PUT -H 'If-None-Match: *' --data-binary sealed-bytes "$B/_honeycomb/client/v1/store/swarm/one" | grep -q '"tag"' || fail "app storage didn't take a file"
+  capi "$B/_honeycomb/client/v1/store/swarm" | grep -q '"one":{"tag"' || fail "app storage doesn't list its file"
   curl -sS -b "$EJAR" "$B/api/bridges/whatsapp/provision/v3/whoami" | grep -q "sign in first" || fail "portal user reached the admin login proxy"
   api "$B/api/bridges/whatsapp/provision/v1/bridge" | grep -q 'not a login route' || fail "proxy forwarded a non-login route"
 
@@ -506,7 +508,7 @@ DBS=$(echo "$BK" | jq_py '" ".join(d["backups"][0]["databases"])')
 USERS_BEFORE=$(api "$B/api/users" | jq_py 'sorted(u["id"] for u in d["users"])')
 echo "$BK" | grep -q backup-password-1 && fail "the backup password is shown"
 [ "$(sudo stat -c %a "$DATA/backups/$NAME" "$DATA/backups/$(echo "$BK" | jq_py 'd["backups"][1]["name"]')" | sort -u)" = 700 ] || fail "others can open the backups"
-sudo ls "$DATA/backups/$NAME/data.tar.gz.age" "$DATA/backups/$NAME/media.tar.age" "$DATA/backups/$NAME/postgres/synapse.dump.age" >/dev/null || fail "the backup isn't encrypted"
+sudo ls "$DATA/backups/$NAME/data.tar.gz.age" "$DATA/backups/$NAME/media.tar.age" "$DATA/backups/$NAME/store.tar.age" "$DATA/backups/$NAME/postgres/synapse.dump.age" >/dev/null || fail "the backup isn't encrypted"
 [ -z "$(sudo find "$DATA/backups/$NAME" -type f ! -name '*.age' ! -name manifest.json)" ] || fail "the encrypted backup has readable files"
 KEY_BEFORE=$(sudo cat "$DATA/synapse/signing.key" 2>/dev/null || cat "$DATA/synapse/signing.key")
 (sudo ls "$DATA/backups/$NAME" 2>/dev/null || ls "$DATA/backups/$NAME") | tr '\n' ' '; echo
@@ -551,6 +553,7 @@ result=$(echo "$RJOB" | job_wait); echo "$result"
 api "$B/api/state" | grep -q '"setupComplete":true' || fail "not installed after the restore"
 [ "$(api "$B/api/users" | jq_py 'sorted(u["id"] for u in d["users"])')" = "$USERS_BEFORE" ] || fail "users differ after the restore"
 [ "$(sudo cat "$DATA2/synapse/signing.key" 2>/dev/null || cat "$DATA2/synapse/signing.key")" = "$KEY_BEFORE" ] || fail "signing key differs"
+[ -z "$(sudo ls "$DATA/store" 2>/dev/null)" ] || sudo grep -rq sealed-bytes "$DATA2/store" || fail "app storage didn't come back"
 curl -fsS "http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/versions" >/dev/null || fail "Synapse isn't answering"
 for db in $DBS; do
   docker exec honeycomb-postgres psql -U synapse -d "$db" -Atc "select count(*) from information_schema.tables where table_schema='public'" | grep -qv '^0$' || fail "$db is empty"

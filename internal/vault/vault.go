@@ -11,12 +11,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/errordlien/honeycomb/internal/settings"
@@ -25,8 +27,10 @@ import (
 const (
 	// MaxItem leaves room for a 20 MB picture with its encryption.
 	MaxItem = 32 << 20
-	// MaxUser is how much one person can keep, over all their apps.
-	MaxUser = 2 << 30
+	// spare is left free on the disk, which the databases share.
+	spare = 2 << 30
+	// uploads is how many files one person can send at once.
+	uploads = 4
 	// maxItems keeps the list of names a sensible size.
 	maxItems = 50_000
 )
@@ -35,7 +39,9 @@ var (
 	ErrMissing = errors.New("there's nothing under that name")
 	// ErrChanged means another device got there first.
 	ErrChanged = errors.New("that has changed since")
-	ErrFull    = fmt.Errorf("your storage on this server is full (%d GB)", MaxUser>>30)
+	ErrFull    = errors.New("your storage on this server is full")
+	ErrDisk    = errors.New("the server is running out of disk space")
+	ErrBusy    = errors.New("too many uploads at once")
 	ErrName    = errors.New("that isn't a name for a file here")
 )
 
@@ -62,16 +68,23 @@ type List struct {
 
 // Store is the folder that holds it all.
 type Store struct {
-	dir   string
+	dir string
+	// limit is how much one person can keep, over all their apps.
+	limit int64
 	mu    sync.Mutex
 	users map[string]*person
+	// still is held for reading by whatever changes files, and for writing
+	// while a backup copies them.
+	still sync.RWMutex
 }
 
 // person has one lock for all their apps, because they share the limit.
 type person struct {
 	mu    sync.Mutex
+	name  string
 	dir   string
 	shelf map[string]*shelf
+	busy  chan struct{}
 }
 
 // shelf is one app's part, loaded from index.json. Each file is stored as
@@ -83,7 +96,13 @@ type shelf struct {
 	changed chan struct{}
 }
 
-func New(dir string) *Store { return &Store{dir: dir, users: map[string]*person{}} }
+// New opens the store. Each person can keep up to limit bytes.
+func New(dir string, limit int64) *Store {
+	return &Store{dir: dir, limit: limit, users: map[string]*person{}}
+}
+
+// On tells whether there's any room at all.
+func (s *Store) On() bool { return s != nil && s.limit > 0 }
 
 func newTag() string {
 	b := make([]byte, 12)
@@ -97,7 +116,7 @@ func (s *Store) person(user string) *person {
 	p, ok := s.users[user]
 	if !ok {
 		h := sha256.Sum256([]byte(user))
-		p = &person{dir: filepath.Join(s.dir, hex.EncodeToString(h[:16])), shelf: map[string]*shelf{}}
+		p = &person{name: user, dir: filepath.Join(s.dir, hex.EncodeToString(h[:16])), shelf: map[string]*shelf{}, busy: make(chan struct{}, uploads)}
 		s.users[user] = p
 	}
 	return p
@@ -211,7 +230,7 @@ func (s *Store) List(ctx context.Context, user, app, after string, wait time.Dur
 	defer timer.Stop()
 	for waited := false; ; waited = true {
 		p.mu.Lock()
-		sh, err := p.open(app)
+		sh, err := s.shelf(p, app)
 		if err != nil {
 			p.mu.Unlock()
 			return List{}, err
@@ -219,7 +238,7 @@ func (s *Store) List(ctx context.Context, user, app, after string, wait time.Dur
 		if sh.at != after || waited {
 			used, err := p.used()
 			// The map is replaced on a change, never written to.
-			out := List{At: sh.at, Items: sh.Items, Used: used, Limit: MaxUser}
+			out := List{At: sh.at, Items: sh.Items, Used: used, Limit: s.limit}
 			p.mu.Unlock()
 			return out, err
 		}
@@ -234,12 +253,22 @@ func (s *Store) List(ctx context.Context, user, app, after string, wait time.Dur
 	}
 }
 
-// Get reads a file and says which version it is.
-func (s *Store) Get(user, app, name string) ([]byte, string, error) {
+// shelf is open, kept apart from a backup because opening can tidy up.
+func (s *Store) shelf(p *person, app string) (*shelf, error) {
+	if sh, ok := p.shelf[app]; ok {
+		return sh, nil
+	}
+	s.still.RLock()
+	defer s.still.RUnlock()
+	return p.open(app)
+}
+
+// Get opens a file and says which version it is. The caller closes it.
+func (s *Store) Get(user, app, name string) (*os.File, string, error) {
 	p := s.person(user)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	sh, err := p.open(app)
+	sh, err := s.shelf(p, app)
 	if err != nil {
 		return nil, "", err
 	}
@@ -247,39 +276,92 @@ func (s *Store) Get(user, app, name string) ([]byte, string, error) {
 	if !ok {
 		return nil, "", ErrMissing
 	}
-	data, err := os.ReadFile(p.path(app, name, it.Tag))
-	return data, it.Tag, err
+	f, err := os.Open(p.path(app, name, it.Tag))
+	return f, it.Tag, err
 }
 
-// Put stores a file, if the one there now is version was, or none if was is
-// empty. It returns the new version.
-func (s *Store) Put(user, app, name, was string, data []byte) (string, error) {
+// room says whether size more bytes can go under name, in place of version
+// was. The person must be locked.
+func (s *Store) room(p *person, app, name, was string, size int64) (*shelf, error) {
+	sh, err := s.shelf(p, app)
+	if err != nil {
+		return nil, err
+	}
+	old := sh.Items[name]
+	if old.Tag != was {
+		return nil, ErrChanged
+	}
+	used, err := p.used()
+	if err != nil {
+		return nil, err
+	}
+	if used-old.Size+size > s.limit || (was == "" && len(sh.Items) >= maxItems) {
+		return nil, ErrFull
+	}
+	return sh, nil
+}
+
+// Put stores what body holds, if the version there now is was, or if was is
+// empty and there's none. It returns the new version. size is what the app
+// says it's sending, or below zero.
+func (s *Store) Put(user, app, name, was string, body io.Reader, size int64) (string, error) {
 	if !nameRe.MatchString(name) {
 		return "", ErrName
 	}
 	p := s.person(user)
+	select {
+	case p.busy <- struct{}{}:
+		defer func() { <-p.busy }()
+	default:
+		return "", ErrBusy
+	}
+	// Once before reading it all, and again after.
+	p.mu.Lock()
+	_, err := s.room(p, app, name, was, max(size, 0))
+	p.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Join(s.dir, "incoming"), 0o700); err != nil {
+		return "", err
+	}
+	if free, err := freeSpace(s.dir); err == nil && free < spare {
+		return "", ErrDisk
+	}
+	tmp, err := os.CreateTemp(filepath.Join(s.dir, "incoming"), "")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	n, err := io.Copy(tmp, body)
+	if err != nil {
+		return "", err
+	}
+	if err := tmp.Sync(); err != nil {
+		return "", err
+	}
+
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	sh, err := p.open(app)
+	sh, err := s.room(p, app, name, was, n)
 	if err != nil {
 		return "", err
 	}
-	old := sh.Items[name]
-	if old.Tag != was {
-		return "", ErrChanged
-	}
-	used, err := p.used()
-	if err != nil {
+	s.still.RLock()
+	defer s.still.RUnlock()
+	it := Item{Tag: newTag(), Size: n}
+	if err := os.MkdirAll(filepath.Join(p.dir, app), 0o700); err != nil {
 		return "", err
 	}
-	if used-old.Size+int64(len(data)) > MaxUser || (was == "" && len(sh.Items) >= maxItems) {
-		return "", ErrFull
+	// So the admin can tell whose folder it is.
+	owner := filepath.Join(p.dir, "owner")
+	if _, err := os.Stat(owner); err != nil {
+		if err := os.WriteFile(owner, []byte(p.name+"\n"), 0o600); err != nil {
+			return "", err
+		}
 	}
-	it := Item{Tag: newTag(), Size: int64(len(data))}
-	if err := os.MkdirAll(p.dir, 0o700); err != nil {
-		return "", err
-	}
-	if err := settings.WriteFileAtomic(p.path(app, name, it.Tag), data, 0o600); err != nil {
+	if err := os.Rename(tmp.Name(), p.path(app, name, it.Tag)); err != nil {
 		return "", err
 	}
 	if err := p.save(app, sh, name, &it); err != nil {
@@ -294,7 +376,7 @@ func (s *Store) Delete(user, app, name, was string) error {
 	p := s.person(user)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	sh, err := p.open(app)
+	sh, err := s.shelf(p, app)
 	if err != nil {
 		return err
 	}
@@ -305,5 +387,64 @@ func (s *Store) Delete(user, app, name, was string) error {
 	if it.Tag != was {
 		return ErrChanged
 	}
+	s.still.RLock()
+	defer s.still.RUnlock()
 	return p.save(app, sh, name, nil)
+}
+
+// Snapshot puts everything as it is this moment in dir, for a backup. The
+// files are linked rather than copied where the disk can do that.
+func (s *Store) Snapshot(dir string) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	s.still.Lock()
+	defer s.still.Unlock()
+	return filepath.WalkDir(s.dir, func(path string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) && path == s.dir {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(s.dir, path)
+		if err != nil {
+			return err
+		}
+		if rel == "incoming" {
+			return filepath.SkipDir
+		}
+		to := filepath.Join(dir, rel)
+		if d.IsDir() {
+			return os.MkdirAll(to, 0o700)
+		}
+		if os.Link(path, to) == nil {
+			return nil
+		}
+		from, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer from.Close()
+		out, err := os.OpenFile(to, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(out, from); err != nil {
+			out.Close()
+			return err
+		}
+		return out.Close()
+	})
+}
+
+func freeSpace(dir string) (uint64, error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(dir, &st); err != nil {
+		return 0, err
+	}
+	return st.Bavail * uint64(st.Bsize), nil
 }

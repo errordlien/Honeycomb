@@ -75,6 +75,9 @@ type Manager struct {
 	// Self is Honeycomb's own container ID or name, when it runs in Docker.
 	Self string
 
+	// AppFiles is what people's apps keep here, for backups. Nil for none.
+	AppFiles interface{ Snapshot(dir string) error }
+
 	// Registry is asked for new bridge versions.
 	Registry Registry
 	versions versionCache

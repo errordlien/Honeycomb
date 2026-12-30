@@ -192,7 +192,7 @@ This needs one extra line in your reverse proxy: `/_honeycomb/` on the Matrix ad
 
 ## Swarm
 
-[Swarm](https://github.com/errordlien/swarm) can keep a person's chats, projects and memory here, so they survive a reinstall and stay the same on all their devices. Swarm encrypts them first with a key only the person's devices have, so neither Honeycomb nor its admin can read them, and losing both the devices and the recovery key loses the chats. Each person can keep 2 GB, in `store/` in the data folder. Backups include it, so it adds to each backup's size.
+[Swarm](https://github.com/errordlien/swarm) can keep a person's chats, projects and memory here, so they survive a reinstall and stay the same on all their devices. Swarm encrypts them first with a key only the person's devices have, so neither Honeycomb nor its admin can read them, and losing both the devices and the recovery key loses the chats. Each person can keep 2 GB, in `store/` in the data folder, where a file called `owner` says whose each folder is. `HONEYCOMB_APP_STORAGE_MB` changes the limit, and `0` turns this off. Nothing more is taken once the disk has less than 2 GB free. Scheduled backups, and ones made by hand, include it.
 
 It uses the same `/_honeycomb/` line in your reverse proxy as Nectar. On nginx, copy that block again from the **Proxy** page: it now allows bigger uploads.
 

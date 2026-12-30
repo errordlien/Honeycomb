@@ -15,11 +15,25 @@ import (
 // Storage for people's apps, part of the client API. Changes aren't in the
 // activity log: an app makes one with every chat message.
 
+// transfer is how long one file may take.
+const transfer = 10 * time.Minute
+
 func (s *Server) vaultRoutes(mux *http.ServeMux) {
-	mux.Handle("GET "+clientPrefix+"/store/{app}", s.tokenOnly(s.vaultList))
-	mux.Handle("GET "+clientPrefix+"/store/{app}/{name}", s.tokenOnly(s.vaultGet))
-	mux.Handle("PUT "+clientPrefix+"/store/{app}/{name}", s.tokenOnly(s.vaultPut))
-	mux.Handle("DELETE "+clientPrefix+"/store/{app}/{name}", s.tokenOnly(s.vaultDelete))
+	mux.Handle("GET "+clientPrefix+"/store/{app}", s.vaulted(s.vaultList))
+	mux.Handle("GET "+clientPrefix+"/store/{app}/{name}", s.vaulted(s.vaultGet))
+	mux.Handle("PUT "+clientPrefix+"/store/{app}/{name}", s.vaulted(s.vaultPut))
+	mux.Handle("DELETE "+clientPrefix+"/store/{app}/{name}", s.vaulted(s.vaultDelete))
+}
+
+// vaulted is for when the admin hasn't turned storage off.
+func (s *Server) vaulted(fn func(http.ResponseWriter, *http.Request, string)) http.Handler {
+	return s.tokenOnly(func(w http.ResponseWriter, r *http.Request, user string) {
+		if !s.Vault.On() {
+			clientErr(w, http.StatusNotFound, "M_UNRECOGNIZED", "this server doesn't store files for apps")
+			return
+		}
+		fn(w, r, user)
+	})
 }
 
 func vaultErr(w http.ResponseWriter, err error) {
@@ -33,6 +47,10 @@ func vaultErr(w http.ResponseWriter, err error) {
 		clientErr(w, http.StatusBadRequest, "M_INVALID_PARAM", err.Error())
 	case errors.Is(err, vault.ErrFull):
 		clientErr(w, http.StatusInsufficientStorage, "NET_HIVE_FULL", err.Error())
+	case errors.Is(err, vault.ErrDisk):
+		clientErr(w, http.StatusInsufficientStorage, "NET_HIVE_FULL", err.Error())
+	case errors.Is(err, vault.ErrBusy):
+		clientErr(w, http.StatusTooManyRequests, "M_LIMIT_EXCEEDED", err.Error())
 	case errors.As(err, &big):
 		clientErr(w, http.StatusRequestEntityTooLarge, "M_TOO_LARGE", "that's too big to store")
 	default:
@@ -55,16 +73,21 @@ func (s *Server) vaultList(w http.ResponseWriter, r *http.Request, user string) 
 }
 
 func (s *Server) vaultGet(w http.ResponseWriter, r *http.Request, user string) {
-	data, tag, err := s.Vault.Get(user, r.PathValue("app"), r.PathValue("name"))
+	f, tag, err := s.Vault.Get(user, r.PathValue("app"), r.PathValue("name"))
 	if err != nil {
 		vaultErr(w, err)
 		return
 	}
+	defer f.Close()
 	w.Header().Set("ETag", `"`+tag+`"`)
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Write(data)
+	if st, err := f.Stat(); err == nil {
+		w.Header().Set("Content-Length", strconv.FormatInt(st.Size(), 10))
+	}
+	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(transfer))
+	io.Copy(w, f)
 }
 
 // version reads which version a change is based on: If-Match with its tag,
@@ -83,12 +106,8 @@ func (s *Server) vaultPut(w http.ResponseWriter, r *http.Request, user string) {
 		clientErr(w, http.StatusPreconditionRequired, "M_MISSING_PARAM", "say which version this replaces")
 		return
 	}
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, vault.MaxItem))
-	if err != nil {
-		vaultErr(w, err)
-		return
-	}
-	tag, err := s.Vault.Put(user, r.PathValue("app"), r.PathValue("name"), was, data)
+	http.NewResponseController(w).SetReadDeadline(time.Now().Add(transfer))
+	tag, err := s.Vault.Put(user, r.PathValue("app"), r.PathValue("name"), was, http.MaxBytesReader(w, r.Body, vault.MaxItem), r.ContentLength)
 	if err != nil {
 		vaultErr(w, err)
 		return

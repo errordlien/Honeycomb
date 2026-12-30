@@ -73,7 +73,7 @@ func (r *Runner) Start(title string, fn func(ctx context.Context, log func(strin
 		r.mu.Unlock()
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 		defer cancel()
 		err := fn(ctx, logf)
 		r.mu.Lock()

@@ -185,7 +185,7 @@ Honeycomb finds its own host data path by inspecting its own container (hostname
 | `PUT store/{app}/{name}` | Needs `If-Match: "<tag>"`, or `If-None-Match: *` for a new one. Answers `{"tag"}`. |
 | `DELETE store/{app}/{name}` | Needs `If-Match`. |
 
-A version that has moved on gives 412 (`NET_HIVE_CHANGED`): the app reads, joins and tries again. Files can be 32 MB, and a person's total 2 GB (507, `NET_HIVE_FULL`). Tags are random, so a restored backup can't pass for something newer. `index.json` in each folder is the truth; the files beside it are named `<name>.<tag>`. Changes aren't in the activity log. Deactivating an account keeps its files.
+A version that has moved on gives 412 (`NET_HIVE_CHANGED`): the app reads, joins and tries again. Files can be 32 MB, and a person's total 2 GB unless `HONEYCOMB_APP_STORAGE_MB` says otherwise (507, `NET_HIVE_FULL`). Tags are random, so a restored backup can't pass for something newer. `index.json` in each folder is the truth; the files beside it are named `<name>.<tag>`. Backups pack `store.tar` from hard links made while writing is held up, so it's one moment in time. Changes aren't in the activity log. Deactivating an account keeps its files.
 
 ## AI access (MCP)
 

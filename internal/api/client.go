@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -44,7 +45,12 @@ func (s *Server) tokenOnly(fn func(http.ResponseWriter, *http.Request, string)) 
 		}
 		user, err := s.Stack.UserForToken(r.Context(), tok)
 		if err != nil {
-			clientErr(w, http.StatusUnauthorized, "M_UNKNOWN_TOKEN", err.Error())
+			if errors.Is(err, stack.ErrBadToken) {
+				clientErr(w, http.StatusUnauthorized, "M_UNKNOWN_TOKEN", err.Error())
+			} else {
+				// Nothing's wrong with the token, so apps mustn't sign out over it.
+				clientErr(w, http.StatusBadGateway, "M_UNKNOWN", "Synapse didn't answer. Try again soon.")
+			}
 			return
 		}
 		fn(w, r, user)
@@ -58,13 +64,17 @@ func clientErr(w http.ResponseWriter, status int, code, msg string) {
 
 func (s *Server) clientInfo(w http.ResponseWriter, r *http.Request) {
 	st := s.Settings.Get()
+	store := 0
+	if s.Vault.On() {
+		store = 1
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"name":       "honeycomb",
 		"version":    Version,
 		"serverName": st.ServerName,
 		"ready":      st.SetupComplete,
-		// Storage for apps' own encrypted files, by version of its API.
-		"store": 1,
+		// Storage for apps' own encrypted files, by version of its API. 0 is off.
+		"store": store,
 	})
 }
 
