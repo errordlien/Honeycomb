@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { get, post, type State } from './lib/api';
+  import { theme } from './lib/theme.svelte';
   import Login from './pages/Login.svelte';
   import Setup from './pages/Setup.svelte';
   import Dashboard from './pages/Dashboard.svelte';
@@ -46,6 +47,7 @@
     try {
       info = await get<State>('/api/state');
       loadError = '';
+      if (info.setupComplete && (info.authenticated || info.user)) theme.follow();
     } catch (e) {
       loadError = (e as Error).message;
     }

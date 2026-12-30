@@ -267,6 +267,22 @@ print(len(found), len({r for r,_ in found}))'; }
   curl -sS -b "$EJAR" "$B/api/bridges/whatsapp/provision/v3/whoami" | grep -q "sign in first" || fail "portal user reached the admin login proxy"
   api "$B/api/bridges/whatsapp/provision/v1/bridge" | grep -q 'not a login route' || fail "proxy forwarded a non-login route"
 
+  step "Settings that follow a person across Hive apps"
+  ESET="http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/v3/user/%40erin%3Ahoneycomb.test/account_data/net.hive.settings.shared"
+  esess() { curl -sS -b "$EJAR" -H 'Content-Type: application/json' "$@"; }
+  esess "$B/api/me/settings" | grep -q '"synced":true,"theme":""' || fail "settings before any were stored"
+  # As another app would, with a setting Honeycomb doesn't know.
+  capi -X PUT "$ESET" -d '{"version":1,"entries":{"theme":{"value":"light","at":1000,"by":"aaaaaaaa"},"later":{"value":[1],"at":1000,"by":"aaaaaaaa"}}}' | grep -q '^{}$' || fail "storing settings failed"
+  esess "$B/api/me/settings" | grep -q '"theme":"light"' || fail "another app's theme not picked up"
+  esess -X POST "$B/api/me/settings/theme" -d '{"theme":"dark"}' | grep -q '"synced":true' || fail "theme not saved"
+  esess -X POST "$B/api/me/settings/theme" -d '{"theme":"pink"}' | grep -q error || fail "took a theme that doesn't exist"
+  capi "$ESET" | python3 -c '
+import json,sys
+e=json.load(sys.stdin)["entries"]
+assert e["theme"]["value"] == "dark" and e["theme"]["at"] > 1000, e
+assert e["later"] == {"value":[1],"at":1000,"by":"aaaaaaaa"}, e
+' || fail "the stored settings are wrong"
+
   step "The bot avatar is uploaded locally, not fetched from maunium.net"
   api "$B/api/config/bridge-whatsapp" | grep -q 'avatar: mxc://honeycomb.test/' || fail "bot avatar isn't local"
 

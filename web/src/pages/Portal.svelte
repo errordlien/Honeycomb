@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { bytes, get, post, type MyAccount } from '../lib/api';
   import AIAccess from '../lib/AIAccess.svelte';
+  import Appearance from '../lib/Appearance.svelte';
   import BridgeLogin from '../lib/BridgeLogin.svelte';
 
   let { admin = false, linkAdmin = false, onlinked }: { admin?: boolean; linkAdmin?: boolean; onlinked?: () => void } = $props();
@@ -109,6 +110,8 @@
   </div>
 
   <AIAccess />
+
+  <Appearance />
 
   <div class="card">
     <h2>Devices</h2>
