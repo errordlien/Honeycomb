@@ -21,6 +21,7 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 	mux.Handle("GET "+clientPrefix+"/bridges/{id}/provision/{path...}", s.tokenAuthed(s.provisionAs))
 	mux.Handle("POST "+clientPrefix+"/bridges/{id}/provision/{path...}", s.tokenAuthed(s.provisionAs))
 	s.vaultRoutes(mux)
+	s.toolRoutes(mux)
 }
 
 // tokenAuthed lets a request through with a valid Matrix access token in
@@ -64,18 +65,24 @@ func clientErr(w http.ResponseWriter, status int, code, msg string) {
 
 func (s *Server) clientInfo(w http.ResponseWriter, r *http.Request) {
 	st := s.Settings.Get()
-	store := 0
-	if s.Vault.On() {
-		store = 1
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"name":       "honeycomb",
 		"version":    Version,
 		"serverName": st.ServerName,
 		"ready":      st.SetupComplete,
 		// Storage for apps' own encrypted files, by version of its API. 0 is off.
-		"store": store,
+		"store": on(s.Vault.On()),
+		// Tools for the models people chat with, the same way.
+		"sandbox": on(st.Tools.Sandbox),
+		"search":  on(st.Tools.Search),
 	})
+}
+
+func on(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func (s *Server) clientBridges(w http.ResponseWriter, r *http.Request, user string) {

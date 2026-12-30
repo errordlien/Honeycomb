@@ -20,6 +20,7 @@ import (
 	"github.com/errordlien/honeycomb/internal/docker"
 	"github.com/errordlien/honeycomb/internal/registry"
 	"github.com/errordlien/honeycomb/internal/render"
+	"github.com/errordlien/honeycomb/internal/sandbox"
 	"github.com/errordlien/honeycomb/internal/settings"
 	"github.com/errordlien/honeycomb/internal/yamlx"
 )
@@ -58,6 +59,8 @@ type Docker interface {
 	Logs(ctx context.Context, id string, tail int) (string, error)
 	EnsureNetwork(ctx context.Context, name string) error
 	List(ctx context.Context) ([]docker.ContainerSummary, error)
+	Output(ctx context.Context, id string, limit int64) ([]byte, error)
+	RemoveImage(ctx context.Context, ref string) error
 }
 
 // Manager coordinates every change to the running services.
@@ -78,13 +81,16 @@ type Manager struct {
 	// AppFiles is what people's apps keep here, for backups. Nil for none.
 	AppFiles interface{ Snapshot(dir string) error }
 
+	// Sandbox runs people's code.
+	Sandbox *sandbox.Runner
+
 	// Registry is asked for new bridge versions.
 	Registry Registry
 	versions versionCache
 }
 
 func New(d Docker, st *settings.Store, p Paths) *Manager {
-	return &Manager{docker: d, settings: st, paths: p, HealthTimeout: 3 * time.Minute, Registry: registry.New("honeycomb")}
+	return &Manager{docker: d, settings: st, paths: p, HealthTimeout: 3 * time.Minute, Registry: registry.New("honeycomb"), Sandbox: sandbox.New(d, p.local("sandbox"), p.host("sandbox"))}
 }
 
 // Service describes one managed service for the UI.
@@ -173,6 +179,9 @@ func AllServices(s settings.Settings) []Service {
 		out = append(out,
 			Service{Name: LiveKitService, Title: "Calls (LiveKit)", Editable: true},
 			Service{Name: CallsAuthService, Title: "Call tokens (lk-jwt-service)"})
+	}
+	if s.Tools.Search {
+		out = append(out, Service{Name: SearchService, Title: "Web search (SearXNG)"})
 	}
 	for _, b := range s.Bridges {
 		title := b.Type
@@ -641,6 +650,7 @@ func (m *Manager) Reconcile(ctx context.Context, log func(string, ...any)) error
 			log("Calls: %v", err)
 		}
 	}
+	m.reconcileTools(ctx, s, log)
 	m.backfillAvatars(ctx, log)
 	return nil
 }

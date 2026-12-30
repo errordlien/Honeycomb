@@ -30,6 +30,9 @@ const (
 	SpecLabel    = "net.hive.honeycomb.spec"
 )
 
+// NoNetwork is the Network of a container that has none.
+const NoNetwork = "none"
+
 // ErrNotFound is returned when a container or network doesn't exist.
 var ErrNotFound = errors.New("not found")
 
@@ -183,6 +186,20 @@ type ContainerSpec struct {
 	ExtraHosts  []string `json:",omitempty"` // host:ip entries for /etc/hosts
 	Restart     string   // unless-stopped by default
 	AutoRemove  bool
+	Limits      *Limits `json:",omitempty"` // nil for services Honeycomb trusts with Docker's defaults
+}
+
+// Limits holds a container back further than Docker does by itself. Any of
+// them means no extra rights: every capability is dropped, and nothing in it can
+// gain new ones.
+type Limits struct {
+	ReadOnly bool              `json:",omitempty"` // the image's files can't change
+	Tmpfs    map[string]string `json:",omitempty"` // folders in memory, with their mount options
+	Memory   int64             `json:",omitempty"` // bytes, folders in memory included
+	CPUs     float64           `json:",omitempty"`
+	Pids     int64             `json:",omitempty"`
+	LogMB    int               `json:",omitempty"` // how much output Docker keeps
+	Runtime  string            `json:",omitempty"` // such as runsc (gVisor); empty is Docker's own
 }
 
 type Healthcheck struct {
@@ -220,6 +237,28 @@ func (c *Client) Create(ctx context.Context, spec ContainerSpec) (string, error)
 	if len(spec.ExtraHosts) > 0 {
 		hostConfig["ExtraHosts"] = spec.ExtraHosts
 	}
+	if l := spec.Limits; l != nil {
+		hostConfig["CapDrop"] = []string{"ALL"}
+		hostConfig["SecurityOpt"] = []string{"no-new-privileges"}
+		hostConfig["ReadonlyRootfs"] = l.ReadOnly
+		hostConfig["Tmpfs"] = l.Tmpfs
+		if l.Memory > 0 {
+			hostConfig["Memory"], hostConfig["MemorySwap"] = l.Memory, l.Memory // no swap on top
+		}
+		if l.CPUs > 0 {
+			// Unlike NanoCpus, this may be more than the machine has.
+			hostConfig["CpuPeriod"], hostConfig["CpuQuota"] = 100_000, int64(l.CPUs*100_000)
+		}
+		if l.Pids > 0 {
+			hostConfig["PidsLimit"] = l.Pids
+		}
+		if l.LogMB > 0 {
+			hostConfig["LogConfig"] = map[string]any{"Type": "json-file", "Config": map[string]string{"max-size": fmt.Sprintf("%dm", l.LogMB), "max-file": "1"}}
+		}
+		if l.Runtime != "" {
+			hostConfig["Runtime"] = l.Runtime
+		}
+	}
 	if restart != "" {
 		hostConfig["RestartPolicy"] = map[string]any{"Name": restart}
 	}
@@ -242,7 +281,7 @@ func (c *Client) Create(ctx context.Context, spec ContainerSpec) (string, error)
 	if spec.Healthcheck != nil {
 		body["Healthcheck"] = spec.Healthcheck
 	}
-	if spec.Network != "" {
+	if spec.Network != "" && spec.Network != NoNetwork {
 		body["NetworkingConfig"] = map[string]any{"EndpointsConfig": map[string]any{
 			spec.Network: map[string]any{"Aliases": spec.Aliases},
 		}}
@@ -374,6 +413,30 @@ func (c *Client) Logs(ctx context.Context, id string, tail int) (string, error) 
 	}
 	defer resp.Body.Close()
 	return demux(resp.Body)
+}
+
+// Output returns what a container wrote to stdout, up to limit bytes.
+func (c *Client) Output(ctx context.Context, id string, limit int64) ([]byte, error) {
+	resp, err := c.do(ctx, http.MethodGet, "/containers/"+id+"/logs", url.Values{"stdout": {"1"}}, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	// Each piece of up to 16 KB has a header of 8 bytes.
+	out, err := demux(io.LimitReader(resp.Body, limit+limit/1024+1024))
+	if int64(len(out)) > limit {
+		return nil, fmt.Errorf("it wrote more than %d MB", limit>>20)
+	}
+	return []byte(out), err
+}
+
+// RemoveImage deletes an image that nothing uses.
+func (c *Client) RemoveImage(ctx context.Context, ref string) error {
+	err := c.json(ctx, http.MethodDelete, "/images/"+url.PathEscape(ref), nil, nil, nil)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	return err
 }
 
 // demux strips Docker's 8-byte stream headers from non-TTY log output.

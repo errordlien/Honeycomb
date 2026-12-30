@@ -30,7 +30,7 @@ cleanup() {
     done
   fi
   docker rm -f $(docker ps -aq --filter label=net.hive.honeycomb.managed) >/dev/null 2>&1 || true
-  docker rm -f honeycomb-it honeycomb-it-proxy honeycomb-synapse honeycomb-postgres honeycomb-mas honeycomb-sygnal honeycomb-livekit honeycomb-lk-jwt >/dev/null 2>&1 || true
+  docker rm -f honeycomb-it honeycomb-it-proxy honeycomb-synapse honeycomb-postgres honeycomb-mas honeycomb-sygnal honeycomb-livekit honeycomb-lk-jwt honeycomb-searxng >/dev/null 2>&1 || true
   docker network rm "$NET" honeycomb >/dev/null 2>&1 || true
   [ -n "${DATA2:-}" ] && { sudo rm -rf "$DATA2" 2>/dev/null || rm -rf "$DATA2" 2>/dev/null || true; }
   exit $status
@@ -266,6 +266,22 @@ print(len(found), len({r for r,_ in found}))'; }
   capi "$B/_honeycomb/client/v1/bridges/whatsapp/provision/v3/debug" | grep -q "not a login route" || fail "client reached a non-login route"
   capi -X PUT -H 'If-None-Match: *' --data-binary sealed-bytes "$B/_honeycomb/client/v1/store/swarm/one" | grep -q '"tag"' || fail "app storage didn't take a file"
   capi "$B/_honeycomb/client/v1/store/swarm" | grep -q '"one":{"tag"' || fail "app storage doesn't list its file"
+
+  step "AI tools: the code sandbox and web search"
+  RUN='{"language":"python","code":"import pandas as pd\nt = pd.read_csv(\"a.csv\")\nt.to_excel(\"a.xlsx\")\nt.x.sum()","files":[{"name":"a.csv","data":"eAoxCjIK"}]}'
+  capi -X POST "$B/_honeycomb/client/v1/sandbox/run" -d "$RUN" | grep -q M_UNRECOGNIZED || fail "code runs while the sandbox is off"
+  for tool in sandbox search; do
+    result=$(api -X POST "$B/api/tools/$tool/enable" -d '{}' | job_wait); echo "$result"
+    [ "$(echo "$result" | tail -1)" = succeeded ] || { docker logs honeycomb-searxng 2>&1 | tail -30; fail "turning $tool on failed"; }
+  done
+  curl -sS "$B/_honeycomb/client/v1/info" | grep -q '"sandbox":1' || fail "info doesn't offer the sandbox"
+  OUT=$(capi -X POST "$B/_honeycomb/client/v1/sandbox/run" -d "$RUN"); echo "$OUT" | head -c 300; echo
+  echo "$OUT" | jq_py 'd["output"], [f["name"] for f in d["files"]]' | grep -qF "('3\\n', ['a.xlsx'])" || fail "the sandbox answered something else"
+  [ -z "$(docker ps -aq --filter label=net.hive.honeycomb.sandbox)" ] || fail "a sandbox is left over"
+  [ -z "$(sudo ls "$DATA/sandbox")" ] || fail "files from a run are left on disk"
+  # What the search engines answer to a test machine varies, so only that it asked them.
+  capi "$B/_honeycomb/client/v1/search?q=brisbane" | tee /dev/stderr | head -c 2000 | grep -q '"results":' || fail "search didn't answer"
+  curl -sS "$B/_honeycomb/client/v1/search?q=x" | grep -q M_MISSING_TOKEN || fail "search without a token"
   curl -sS -b "$EJAR" "$B/api/bridges/whatsapp/provision/v3/whoami" | grep -q "sign in first" || fail "portal user reached the admin login proxy"
   api "$B/api/bridges/whatsapp/provision/v1/bridge" | grep -q 'not a login route' || fail "proxy forwarded a non-login route"
 
