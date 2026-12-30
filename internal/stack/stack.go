@@ -174,6 +174,9 @@ func AllServices(s settings.Settings) []Service {
 			Service{Name: LiveKitService, Title: "Calls (LiveKit)", Editable: true},
 			Service{Name: CallsAuthService, Title: "Call tokens (lk-jwt-service)"})
 	}
+	if s.Swarm.Enabled {
+		out = append(out, Service{Name: SwarmService, Title: "Assistant (Swarm)"})
+	}
 	for _, b := range s.Bridges {
 		title := b.Type
 		if t, ok := bridges.Lookup(b.Type); ok {
@@ -639,6 +642,11 @@ func (m *Manager) Reconcile(ctx context.Context, log func(string, ...any)) error
 		}
 		if err != nil {
 			log("Calls: %v", err)
+		}
+	}
+	if s.Swarm.Enabled {
+		if _, err := m.ensureContainer(ctx, m.swarmSpec(s), log); err != nil {
+			log("Swarm: %v", err)
 		}
 	}
 	m.backfillAvatars(ctx, log)

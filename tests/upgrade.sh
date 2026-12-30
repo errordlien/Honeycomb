@@ -127,6 +127,9 @@ job "push key" -X POST "$B/api/push/key" -d @"$DATA.key"
 job "push" -X POST "$B/api/push/enable" -d '{}'
 job "call settings" -X PUT "$B/api/calls" -d '{"publicUrl":"https://rtc.honeycomb.test/","hostPort":0,"authHostPort":0,"tcpPort":17881,"udpPort":17882,"nodeIp":"127.0.0.1"}'
 job "calls" -X POST "$B/api/calls/enable" -d '{}'
+# Not every Honeycomb this starts from has it.
+swarm_on() { api "$B/api/swarm" | grep -q botId; }
+swarm_on && job "Swarm" -X PUT "$B/api/swarm" -d '{"enabled":true}'
 healthy || fail "not healthy before the upgrade"
 BEFORE=$(running)
 
@@ -139,6 +142,8 @@ healthy || fail "not healthy under the new Honeycomb"
 if [ -n "$LATE" ]; then
   job "adding $LATE" -X POST "$B/api/bridges" -d "{\"type\":\"$LATE\"}"
 fi
+
+swarm_on || fail "no Swarm page"
 
 step "Updating every service from the Updates page"
 UP=$(api "$B/api/updates")

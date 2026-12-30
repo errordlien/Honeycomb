@@ -181,6 +181,10 @@ type ContainerSpec struct {
 	Aliases     []string
 	Healthcheck *Healthcheck
 	ExtraHosts  []string `json:",omitempty"` // host:ip entries for /etc/hosts
+	CapDrop     []string `json:",omitempty"`
+	CapAdd      []string `json:",omitempty"`
+	SecurityOpt []string `json:",omitempty"`
+	Memory      int64    `json:",omitempty"` // most it may use, in bytes
 	Restart     string   // unless-stopped by default
 	AutoRemove  bool
 }
@@ -219,6 +223,18 @@ func (c *Client) Create(ctx context.Context, spec ContainerSpec) (string, error)
 	}
 	if len(spec.ExtraHosts) > 0 {
 		hostConfig["ExtraHosts"] = spec.ExtraHosts
+	}
+	if len(spec.CapDrop) > 0 {
+		hostConfig["CapDrop"] = spec.CapDrop
+	}
+	if len(spec.CapAdd) > 0 {
+		hostConfig["CapAdd"] = spec.CapAdd
+	}
+	if len(spec.SecurityOpt) > 0 {
+		hostConfig["SecurityOpt"] = spec.SecurityOpt
+	}
+	if spec.Memory > 0 {
+		hostConfig["Memory"] = spec.Memory
 	}
 	if restart != "" {
 		hostConfig["RestartPolicy"] = map[string]any{"Name": restart}

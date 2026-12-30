@@ -30,6 +30,7 @@ This is **milestone 7**: everything from M1 (the controller, a fresh install of 
 | Usage: CPU, memory, files and database per service; uploads and bridged accounts per person | |
 | A page for everyone else: people sign in with their own Matrix account and connect their own bridges | |
 | AI access: people connect ChatGPT, Claude, Lumo and others to their own chats with a personal API key (MCP) | |
+| Swarm: an always-on assistant for everyone, in a chat in Nectar, with scheduled tasks that message you | |
 | Voice and video calls and screen sharing in Matrix rooms (LiveKit + lk-jwt-service), for Nectar, Element and Element Call | |
 
 ## Install
@@ -192,6 +193,24 @@ This needs one extra line in your reverse proxy: `/_honeycomb/` on the Matrix ad
 
 ## Swarm
 
+### The assistant
+
+The **Swarm** page gives everyone on the server an assistant that's always on. People write to it in an ordinary chat, from Nectar or any Matrix app, and can link it to the [Swarm](https://github.com/errordlien/swarm) app. Ask it for something later or regularly, such as "every weekday at 7, tell me what's on", and it does that by itself and sends you a message.
+
+1. Turn it on. Synapse restarts once. The page it needs is under `/_honeycomb/swarm/` on the Matrix address and uses the line your proxy already has for Nectar.
+2. Each person opens **My account > Open my Swarm page** and adds a model: any OpenAI-compatible service with their own key, or one on your home network if you allow that on the Swarm page. Tool servers (MCP) are connected there too.
+3. The assistant starts a chat. Write "settings" in it to get back to the page.
+
+Good to know:
+
+- The chat isn't end-to-end encrypted, and the server has the key to what the assistant saves. People have to trust whoever runs it. What they write also goes to the company behind the model they picked.
+- It sees its own chat with each person and no others.
+- Before it uses a tool, it shows what it wants to send and waits for a yes, unless the person has allowed that tool for good. Tasks stop for the day at 500,000 tokens per person, until they change that.
+- It runs without a port, without Docker access and without most of a container's usual rights, and can't connect to this server's own containers directly. It reaches your home network only if you allow that, which includes whatever this server shows there.
+- Scheduled backups, and ones made by hand, include it. The key is in Honeycomb's settings, so keep the whole backup together.
+
+### Storage for the app
+
 [Swarm](https://github.com/errordlien/swarm) can keep a person's chats, projects and memory here, so they survive a reinstall and stay the same on all their devices. Swarm encrypts them first with a key only the person's devices have, so neither Honeycomb nor its admin can read them, and losing both the devices and the recovery key loses the chats. Each person can keep 2 GB, in `store/` in the data folder, where a file called `owner` says whose each folder is. `HONEYCOMB_APP_STORAGE_MB` changes the limit, and `0` turns this off. Nothing more is taken once the disk has less than 2 GB free. Scheduled backups, and ones made by hand, include it.
 
 It uses the same `/_honeycomb/` line in your reverse proxy as Nectar. On nginx, copy that block again from the **Proxy** page: it now allows bigger uploads.
@@ -238,6 +257,7 @@ The **Backups** page backs up every night at 3am by default (the `TZ` variable's
 - a dump of each database (Synapse, MAS and every bridge), made while everything keeps running;
 - the data folder without the database files and uploads: Honeycomb's settings and secrets, the admin password, the signing key, every config and override, and the bridges' own files;
 - the uploads (`media.tar`), only if you tick **Include uploaded files**, since every backup holds a full copy;
+- what the assistant keeps (`swarm.tar`), if you use it;
 - `manifest.json`, which says when and by which Honeycomb version it was made.
 
 The default folder is `backups` inside the data folder. Pick one on another disk, or copy it off the machine, so a dead disk doesn't take the backups too. On Unraid a share such as `/mnt/user/backups/honeycomb` works well.
@@ -250,7 +270,7 @@ To restore, start a fresh Honeycomb with an empty data folder, create the tempor
 
 ## Updates
 
-Each Honeycomb release is tested with particular versions of Synapse, MAS, Sygnal, LiveKit and the bridges. After you update Honeycomb (on Unraid: **apply update** in the Docker tab), the **Updates** page lists the services with a newer tested version. **Back up and update** backs up the databases, then moves each service over, and a service that doesn't start on the new version goes back to the old one. Nothing moves to a new version until you click that, the bridges included. An image you set yourself in the Advanced view is left alone. PostgreSQL isn't updated here, since a new major version needs its data moved.
+Each Honeycomb release is tested with particular versions of Synapse, MAS, Sygnal, LiveKit, Swarm and the bridges. After you update Honeycomb (on Unraid: **apply update** in the Docker tab), the **Updates** page lists the services with a newer tested version. **Back up and update** backs up the databases, then moves each service over, and a service that doesn't start on the new version goes back to the old one. Nothing moves to a new version until you click that, the bridges included. An image you set yourself in the Advanced view is left alone. PostgreSQL isn't updated here, since a new major version needs its data moved.
 
 The page also tells you when a new Honeycomb release is out. It asks GitHub at most every six hours; set `HONEYCOMB_UPDATE_CHECK=off` to stop that.
 
@@ -271,6 +291,8 @@ For UI work, run `npm run dev` in `web/` (it proxies `/api` to `127.0.0.1:8080`)
 `tests/integration.sh <image>` does a real install behind the socket proxy, then checks validation, apply and rollback, and adds, edits, rolls back and removes a WhatsApp bridge (`SKIP_BRIDGES=1` skips that part), then moves sign-in to MAS and checks that sessions and passwords survive (`SKIP_MAS=1` skips that), then sets up push with a made-up Firebase key, turns calls on, checks what Synapse advertises, rolls back a broken LiveKit config and turns calls off, and finally makes backups, checks the updates list, and restores the newest backup into a fresh Honeycomb that finds its own host folder. CI runs it on every pull request. It also turns AI access on and uses a key over MCP before and after the move to MAS. `tests/upgrade.sh <old image> <new image>` installs with one Honeycomb and updates every service with another. `HC_KEEP=1` leaves a passing run up on port 18080 (admin password `integration-test-pw`) to try the UI against.
 
 `tests/import.sh <image>` builds an old server the usual Docker way (Synapse, PostgreSQL and a WhatsApp bridge, each in its own container on its own network), fills it with accounts, a room, a message and an upload, then imports it into a fresh Honeycomb and checks that passwords, old access tokens, messages, media, the signing key and the bridge's identity, settings and data all came across. CI runs it too.
+
+`tests/swarm.sh <image>` turns the assistant on, opens somebody's page, checks what has to stay closed, and restores a backup of it. `HC_SWARM_IMAGE` tries another Swarm image.
 
 `tests/ai.sh` starts a throwaway Synapse and tests AI access against it: API keys, the MCP tools, and encrypted chats opened with a recovery key and key backup. It needs only Docker and Go.
 

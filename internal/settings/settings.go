@@ -31,6 +31,8 @@ var (
 	// out LiveKit tokens for Synapse.
 	DefaultLiveKitImage   = images.Get("livekit")
 	DefaultCallsAuthImage = images.Get("lk-jwt")
+	// Swarm, the assistant.
+	DefaultSwarmImage = images.Get("swarm")
 )
 
 const (
@@ -74,6 +76,9 @@ type Settings struct {
 	// AI lets people connect AI assistants to their own chats (MCP).
 	AI AI `yaml:"ai" json:"-"`
 
+	// Swarm gives everyone an always-on assistant to chat with.
+	Swarm Swarm `yaml:"swarm" json:"-"`
+
 	// Alerts tell people when a bridge signs them out or stops working.
 	Alerts Alerts `yaml:"alerts,omitempty" json:"-"`
 
@@ -91,6 +96,50 @@ type Settings struct {
 
 	Admin   Admin   `yaml:"admin" json:"-"`
 	Secrets Secrets `yaml:"secrets" json:"-"`
+}
+
+// Swarm runs the Swarm assistant: one Matrix account that each person has
+// their own private chat with.
+type Swarm struct {
+	Enabled bool   `yaml:"enabled" json:"enabled"`
+	Image   string `yaml:"image" json:"image"`
+	// Bot is the assistant's name before the colon. It can't change once the
+	// assistant has been on, because people's chats are with that account.
+	Bot string `yaml:"bot" json:"bot"`
+	// HomeNetwork lets assistants connect to other machines at home, such as
+	// a computer that runs models.
+	HomeNetwork bool `yaml:"home_network" json:"homeNetwork"`
+
+	Secrets SwarmSecrets `yaml:"secrets" json:"-"`
+}
+
+// SwarmSecrets connect Swarm to Synapse and to Honeycomb. Key encrypts what
+// it saves about people: losing it loses all of that.
+type SwarmSecrets struct {
+	ASToken string `yaml:"as_token"`
+	HSToken string `yaml:"hs_token"`
+	Admin   string `yaml:"admin"`
+	Key     string `yaml:"key"`
+}
+
+// NewSwarmSecrets makes fresh secrets for Swarm.
+func NewSwarmSecrets() SwarmSecrets {
+	return SwarmSecrets{ASToken: RandomString(64), HSToken: RandomString(64), Admin: RandomString(64), Key: RandomString(64)}
+}
+
+// Used reports whether Swarm has been on at least once.
+func (w Swarm) Used() bool { return w.Secrets.Key != "" }
+
+// SwarmBotID is the assistant's Matrix ID.
+func (s *Settings) SwarmBotID() string { return "@" + s.Swarm.Bot + ":" + s.ServerName }
+
+var swarmBotRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+
+func (w Swarm) validate() []error {
+	if !swarmBotRe.MatchString(w.Bot) || w.Bot == ServiceLocalpart {
+		return []error{fmt.Errorf("the assistant's name %q can only have small letters, digits and . _ -", w.Bot)}
+	}
+	return nil
 }
 
 // Alerts are on unless they're turned off.
@@ -644,6 +693,7 @@ func Defaults() *Settings {
 		Auth:         Auth{Image: DefaultMASImage, HostPort: DefaultMASHostPort, Passwords: true},
 		Push:         Push{Image: DefaultSygnalImage, HostPort: DefaultSygnalPort, AppID: NectarPushAppID},
 		Calls:        DefaultCalls(),
+		Swarm:        Swarm{Image: DefaultSwarmImage, Bot: "swarm"},
 		Backup:       Backup{Schedule: "daily", Hour: 3, Keep: 7},
 		Secrets: Secrets{
 			MacaroonKey:        RandomString(48),
@@ -707,6 +757,7 @@ func (s *Settings) Validate() error {
 	}
 	errs = append(errs, s.Calls.validate()...)
 	errs = append(errs, s.validateAI()...)
+	errs = append(errs, s.Swarm.validate()...)
 	switch s.Proxy.Kind {
 	case "caddy", "nginx", "traefik", "none":
 	default:

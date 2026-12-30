@@ -175,7 +175,7 @@ func previewBlacklist() []any {
 
 // AppserviceFiles lists the registration files of the enabled bridges, plus
 // the shared double-puppet appservice when bridges or AI access need it, plus
-// lk-jwt-service when calls are on.
+// lk-jwt-service when calls are on and Swarm when the assistant is.
 func AppserviceFiles(s settings.Settings) []any {
 	var files []any
 	if s.NeedsDoublePuppet() {
@@ -186,6 +186,9 @@ func AppserviceFiles(s settings.Settings) []any {
 	}
 	if callsHostOK(s) {
 		files = append(files, "/data/"+AppserviceDir+"/"+CallsRegistrationFile)
+	}
+	if s.Swarm.Enabled && s.Swarm.Used() {
+		files = append(files, "/data/"+AppserviceDir+"/"+SwarmRegistrationFile)
 	}
 	return files
 }
