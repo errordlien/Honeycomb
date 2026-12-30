@@ -65,7 +65,7 @@ Each device has a switch for syncing, on by default. The switch itself isn't syn
 Assume the server can read and change every plain `value`. So a setting is one of three kinds, and the app fixes which:
 
 1. **Plain:** harmless if the server reads it or changes it, like the theme.
-2. **Sealed:** secrets, and anything that would do harm if the server changed it. The address a key is sent to belongs in the same sealed value as the key: with a plain address, the server could have the key sent to itself. A tool server's address and an AI's instructions are sealed for the same reason. **Ignore a plain `value` for a setting that's meant to be sealed.**
+2. **Sealed:** secrets, and anything that would do harm if the server changed it. The address a key is sent to belongs in the same sealed value as the key: with a plain address, the server could have the key sent to itself. A tool server's address and an AI's instructions are sealed for the same reason. **Ignore an entry without `sealed` for a setting that's meant to be sealed**, whether it has a plain `value` or nothing at all. To put such a setting back to its default, store a sealed `null`.
 3. **Not synced:** what's about one device (app lock, folders, `localhost` addresses, downloads, notification permissions), and whatever loosens a protection against the server itself, like Nectar's link previews in encrypted chats.
 
 Names of entries are always readable. Use random ids for things people name.
@@ -82,6 +82,8 @@ All sealed values of an account use one 32-byte random **settings key**.
 - `keyId` = the first 8 hex characters of SHA-256 of the settings key.
 
 Entries that don't open, or have another `keyId`, stay as they are and count as not set. Joining never needs the key.
+
+"Not set" is not "removed". Only an entry that opens may change or remove a sealed setting on a device. When a newer entry is ignored or doesn't open, the device keeps using the value it last opened, so it has to keep that value apart from its replica. Otherwise anyone who can write to the account could remove someone's keys from all their devices with a later, empty or unreadable entry.
 
 ### Where the settings key is
 
