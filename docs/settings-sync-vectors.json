@@ -1,0 +1,327 @@
+{
+  "merge": [
+    {
+      "name": "the later change wins",
+      "a": {
+        "version": 1,
+        "entries": {
+          "theme": {
+            "value": "dark",
+            "at": 2,
+            "by": "aaaaaaaa"
+          }
+        }
+      },
+      "b": {
+        "version": 1,
+        "entries": {
+          "theme": {
+            "value": "light",
+            "at": 1,
+            "by": "bbbbbbbb"
+          }
+        }
+      },
+      "expected": {
+        "version": 1,
+        "entries": {
+          "theme": {
+            "value": "dark",
+            "at": 2,
+            "by": "aaaaaaaa"
+          }
+        }
+      }
+    },
+    {
+      "name": "the same moment goes to the greater by",
+      "a": {
+        "version": 1,
+        "entries": {
+          "theme": {
+            "value": "dark",
+            "at": 5,
+            "by": "aaaaaaaa"
+          }
+        }
+      },
+      "b": {
+        "version": 1,
+        "entries": {
+          "theme": {
+            "value": "light",
+            "at": 5,
+            "by": "bbbbbbbb"
+          }
+        }
+      },
+      "expected": {
+        "version": 1,
+        "entries": {
+          "theme": {
+            "value": "light",
+            "at": 5,
+            "by": "bbbbbbbb"
+          }
+        }
+      }
+    },
+    {
+      "name": "changes to different settings are both kept",
+      "a": {
+        "version": 1,
+        "entries": {
+          "theme": {
+            "value": "dark",
+            "at": 1,
+            "by": "aaaaaaaa"
+          }
+        }
+      },
+      "b": {
+        "version": 1,
+        "entries": {
+          "autoEmoji": {
+            "value": false,
+            "at": 2,
+            "by": "bbbbbbbb"
+          }
+        }
+      },
+      "expected": {
+        "version": 1,
+        "entries": {
+          "theme": {
+            "value": "dark",
+            "at": 1,
+            "by": "aaaaaaaa"
+          },
+          "autoEmoji": {
+            "value": false,
+            "at": 2,
+            "by": "bbbbbbbb"
+          }
+        }
+      }
+    },
+    {
+      "name": "back to the default is a change like any other",
+      "a": {
+        "version": 1,
+        "entries": {
+          "translateTo": {
+            "value": "de",
+            "at": 1,
+            "by": "aaaaaaaa"
+          }
+        }
+      },
+      "b": {
+        "version": 1,
+        "entries": {
+          "translateTo": {
+            "at": 2,
+            "by": "bbbbbbbb"
+          }
+        }
+      },
+      "expected": {
+        "version": 1,
+        "entries": {
+          "translateTo": {
+            "at": 2,
+            "by": "bbbbbbbb"
+          }
+        }
+      }
+    },
+    {
+      "name": "unknown settings and fields are kept as they are",
+      "a": {
+        "version": 1,
+        "entries": {
+          "fromTheFuture": {
+            "value": {
+              "nested": [
+                1,
+                "two",
+                null
+              ]
+            },
+            "at": 3,
+            "by": "aaaaaaaa",
+            "hint": "new"
+          }
+        }
+      },
+      "b": {
+        "version": 1,
+        "entries": {}
+      },
+      "expected": {
+        "version": 1,
+        "entries": {
+          "fromTheFuture": {
+            "value": {
+              "nested": [
+                1,
+                "two",
+                null
+              ]
+            },
+            "at": 3,
+            "by": "aaaaaaaa",
+            "hint": "new"
+          }
+        }
+      }
+    },
+    {
+      "name": "sealed settings merge without being opened",
+      "a": {
+        "version": 1,
+        "entries": {
+          "secret": {
+            "sealed": "AAAA",
+            "keyId": "00000000",
+            "at": 4,
+            "by": "aaaaaaaa"
+          }
+        }
+      },
+      "b": {
+        "version": 1,
+        "entries": {
+          "secret": {
+            "sealed": "BBBB",
+            "keyId": "11111111",
+            "at": 3,
+            "by": "bbbbbbbb"
+          }
+        }
+      },
+      "expected": {
+        "version": 1,
+        "entries": {
+          "secret": {
+            "sealed": "AAAA",
+            "keyId": "00000000",
+            "at": 4,
+            "by": "aaaaaaaa"
+          }
+        }
+      }
+    },
+    {
+      "name": "entries that make no sense are left out",
+      "a": {
+        "version": 1,
+        "entries": {
+          "noTime": {
+            "value": 1,
+            "by": "aaaaaaaa"
+          },
+          "noBy": {
+            "value": 1,
+            "at": 1
+          },
+          "badBy": {
+            "value": 1,
+            "at": 1,
+            "by": "No!"
+          },
+          "negative": {
+            "value": 1,
+            "at": -1,
+            "by": "aaaaaaaa"
+          },
+          "text": "hello",
+          "tooLate": {
+            "value": 1,
+            "at": 9007199254740992,
+            "by": "aaaaaaaa"
+          },
+          "stringTime": {
+            "value": 1,
+            "at": "5",
+            "by": "aaaaaaaa"
+          }
+        }
+      },
+      "b": {
+        "version": 1,
+        "entries": {
+          "theme": {
+            "value": "dark",
+            "at": 1,
+            "by": "aaaaaaaa"
+          }
+        }
+      },
+      "expected": {
+        "version": 1,
+        "entries": {
+          "theme": {
+            "value": "dark",
+            "at": 1,
+            "by": "aaaaaaaa"
+          }
+        }
+      }
+    },
+    {
+      "name": "nothing stored yet",
+      "a": {},
+      "b": {
+        "version": 1,
+        "entries": {
+          "theme": {
+            "value": "dark",
+            "at": 1,
+            "by": "aaaaaaaa"
+          }
+        }
+      },
+      "expected": {
+        "version": 1,
+        "entries": {
+          "theme": {
+            "value": "dark",
+            "at": 1,
+            "by": "aaaaaaaa"
+          }
+        }
+      }
+    }
+  ],
+  "sealed": {
+    "settingsKey": "yDHCDy8muyb/F5HO23fwB3zXMzBsaq6zrQUcenMARN8",
+    "keyId": "87290382",
+    "userId": "@ada:example.org",
+    "type": "net.hive.settings.swarm",
+    "entryKey": "provider/7c9e6679",
+    "at": 1767100000000,
+    "by": "k3j9x0ab2m5q7r1t",
+    "plaintext": "{\"name\":\"Café AI\",\"url\":\"https://api.example.org/v1\",\"key\":\"not-a-real-key\"}",
+    "sealed": "OruRjkfd0O1DWT4skVb8Mcqm2s9ew1lsYB36MIepGYh8Gkmcf7jGleaz7/0jkTNj3WX3Eij1aL/3fOQGS7WTMnfATBJnHxV7jWHGZvJMLq94zcIoH+TRICpPUpP1zWEz9QwHN3fO8ind"
+  },
+  "secretStorage": {
+    "recoveryKey": "EsU3 ABfb tAFM YbFj eQ4J Qr67 a1M3 5KCv SGbV wn9B QMJh wW7n",
+    "keyId": "AZrPjelUC4rVSVmSIbtV9xBv2oi8+y8N",
+    "keyDescription": {
+      "algorithm": "m.secret_storage.v1.aes-hmac-sha2",
+      "iv": "RYfUzKwqGaz9baJ6AsWH7Q",
+      "mac": "nxMgEI/GdI/xjMzMwSA7R6AEGdMadW3VBp3b6LFt+l8"
+    },
+    "secret": {
+      "encrypted": {
+        "AZrPjelUC4rVSVmSIbtV9xBv2oi8+y8N": {
+          "ciphertext": "cI1jPeDikH7XHGP/56YgAbbVIRHPOPNHcdp2NwDGfBrnRWXrSjKwbdpc7mNlwddJEYkbVY+UAt/xBQ",
+          "iv": "xeehKlv6T8h6V7suiwtNPw",
+          "mac": "1WqRZLD/lBrL3nASdlY0uBnD0ixWaEXJHqY8h1yc7MA"
+        }
+      }
+    },
+    "settingsKey": "yDHCDy8muyb/F5HO23fwB3zXMzBsaq6zrQUcenMARN8"
+  }
+}
