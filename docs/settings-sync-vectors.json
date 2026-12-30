@@ -295,33 +295,33 @@
     }
   ],
   "sealed": {
-    "settingsKey": "yDHCDy8muyb/F5HO23fwB3zXMzBsaq6zrQUcenMARN8",
-    "keyId": "87290382",
+    "settingsKey": "CVg47XBawOC3/H5OIzRuNvMSpnlm2oSSwhiv6vn15Ls",
+    "keyId": "1e165cf8",
     "userId": "@ada:example.org",
     "type": "net.hive.settings.swarm",
     "entryKey": "provider/7c9e6679",
     "at": 1767100000000,
     "by": "k3j9x0ab2m5q7r1t",
     "plaintext": "{\"name\":\"Café AI\",\"url\":\"https://api.example.org/v1\",\"key\":\"not-a-real-key\"}",
-    "sealed": "OruRjkfd0O1DWT4skVb8Mcqm2s9ew1lsYB36MIepGYh8Gkmcf7jGleaz7/0jkTNj3WX3Eij1aL/3fOQGS7WTMnfATBJnHxV7jWHGZvJMLq94zcIoH+TRICpPUpP1zWEz9QwHN3fO8ind"
+    "sealed": "UgU3MCTLvFCbdXJ7wtHkakdVWxmCi0dlKhvoBHzHbNo8CcXwuKgTIkP48zd2Wu5VuW6ir0IkaEgAmp8nc/BaVpBdM/JntGtVWfduN8dzoLgo30JjBdft4aerB6CfsSBO5No5aANmGz3B"
   },
   "secretStorage": {
-    "recoveryKey": "EsU3 ABfb tAFM YbFj eQ4J Qr67 a1M3 5KCv SGbV wn9B QMJh wW7n",
-    "keyId": "AZrPjelUC4rVSVmSIbtV9xBv2oi8+y8N",
+    "recoveryKey": "EsTt d3CR 1muV nNBV qG7W Kw79 VHni nqxk BK6W RUpa x6ym v22w",
+    "keyId": "IEf1zdkbqu7WuELbW6smRQLEZEvzCYAR",
     "keyDescription": {
       "algorithm": "m.secret_storage.v1.aes-hmac-sha2",
-      "iv": "RYfUzKwqGaz9baJ6AsWH7Q",
-      "mac": "nxMgEI/GdI/xjMzMwSA7R6AEGdMadW3VBp3b6LFt+l8"
+      "iv": "PirTEtxGqTEfl50uT7WK8g",
+      "mac": "Vfzj69htEd0u9hLUIsQY/n1ICtFeGI/aWU/WIybo98Y"
     },
     "secret": {
       "encrypted": {
-        "AZrPjelUC4rVSVmSIbtV9xBv2oi8+y8N": {
-          "ciphertext": "cI1jPeDikH7XHGP/56YgAbbVIRHPOPNHcdp2NwDGfBrnRWXrSjKwbdpc7mNlwddJEYkbVY+UAt/xBQ",
-          "iv": "xeehKlv6T8h6V7suiwtNPw",
-          "mac": "1WqRZLD/lBrL3nASdlY0uBnD0ixWaEXJHqY8h1yc7MA"
+        "IEf1zdkbqu7WuELbW6smRQLEZEvzCYAR": {
+          "ciphertext": "Z7b2YEAsJWQrHWLhXtLiiI57wn4vDRjbRAqt3gifUIXQz0f7MoBUiGFsow",
+          "iv": "JzNKTx5REEIbvsVkBR03FQ",
+          "mac": "u0+AuYbx/T4EAta74IKGAlO91NvB9toyJp6EPHW20So"
         }
       }
     },
-    "settingsKey": "yDHCDy8muyb/F5HO23fwB3zXMzBsaq6zrQUcenMARN8"
+    "settingsKey": "CVg47XBawOC3/H5OIzRuNvMSpnlm2oSSwhiv6vn15Ls"
   }
 }
