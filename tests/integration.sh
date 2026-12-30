@@ -276,7 +276,7 @@ print(len(found), len({r for r,_ in found}))'; }
   done
   curl -sS "$B/_honeycomb/client/v1/info" | grep -q '"sandbox":1' || fail "info doesn't offer the sandbox"
   OUT=$(capi -X POST "$B/_honeycomb/client/v1/sandbox/run" -d "$RUN"); echo "$OUT" | head -c 300; echo
-  echo "$OUT" | jq_py 'd["output"], [f["name"] for f in d["files"]]' | grep -qF "('3\\n', ['a.xlsx'])" || fail "the sandbox answered something else"
+  [ "$(echo "$OUT" | jq_py '" ".join([d["output"].strip()] + [f["name"] for f in d["files"]])')" = "3 a.xlsx" ] || fail "the sandbox answered something else"
   [ -z "$(docker ps -aq --filter label=net.hive.honeycomb.sandbox)" ] || fail "a sandbox is left over"
   [ -z "$(sudo ls "$DATA/sandbox")" ] || fail "files from a run are left on disk"
   # What the search engines answer to a test machine varies, so only that it asked them.
