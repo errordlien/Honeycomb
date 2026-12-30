@@ -25,6 +25,7 @@ import (
 	"github.com/errordlien/honeycomb/internal/seal"
 	"github.com/errordlien/honeycomb/internal/settings"
 	"github.com/errordlien/honeycomb/internal/stack"
+	"github.com/errordlien/honeycomb/internal/vault"
 	"github.com/errordlien/honeycomb/web"
 )
 
@@ -156,6 +157,7 @@ func run() error {
 			AI:       assistants,
 			Alerts:   monitor,
 			Audit:    trail,
+			Vault:    vault.New(filepath.Join(dataDir, "store")),
 			UI:       web.FS(),
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,

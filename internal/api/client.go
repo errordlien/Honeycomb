@@ -19,11 +19,19 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 	mux.Handle("GET "+clientPrefix+"/bridges", s.tokenAuthed(s.clientBridges))
 	mux.Handle("GET "+clientPrefix+"/bridges/{id}/provision/{path...}", s.tokenAuthed(s.provisionAs))
 	mux.Handle("POST "+clientPrefix+"/bridges/{id}/provision/{path...}", s.tokenAuthed(s.provisionAs))
+	s.vaultRoutes(mux)
 }
 
 // tokenAuthed lets a request through with a valid Matrix access token in
 // the Authorization header.
 func (s *Server) tokenAuthed(fn func(http.ResponseWriter, *http.Request, string)) http.Handler {
+	return s.tokenOnly(func(w http.ResponseWriter, r *http.Request, user string) {
+		s.audited(user, false, w, r, func(w http.ResponseWriter) { fn(w, r, user) })
+	})
+}
+
+// tokenOnly is tokenAuthed without the activity log.
+func (s *Server) tokenOnly(fn func(http.ResponseWriter, *http.Request, string)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.Settings.Get().SetupComplete {
 			clientErr(w, http.StatusServiceUnavailable, "M_UNKNOWN", "Honeycomb isn't set up yet")
@@ -39,7 +47,7 @@ func (s *Server) tokenAuthed(fn func(http.ResponseWriter, *http.Request, string)
 			clientErr(w, http.StatusUnauthorized, "M_UNKNOWN_TOKEN", err.Error())
 			return
 		}
-		s.audited(user, false, w, r, func(w http.ResponseWriter) { fn(w, r, user) })
+		fn(w, r, user)
 	})
 }
 
@@ -55,6 +63,8 @@ func (s *Server) clientInfo(w http.ResponseWriter, r *http.Request) {
 		"version":    Version,
 		"serverName": st.ServerName,
 		"ready":      st.SetupComplete,
+		// Storage for apps' own encrypted files, by version of its API.
+		"store": 1,
 	})
 }
 

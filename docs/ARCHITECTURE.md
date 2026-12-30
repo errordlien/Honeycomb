@@ -174,6 +174,19 @@ Honeycomb finds its own host data path by inspecting its own container (hostname
 
 `internal/api/client.go`, under `/_honeycomb/client/v1` on the Matrix address. The generated proxy configs forward only `/_honeycomb/` to Honeycomb, so the admin pages stay on the LAN port. `GET info` is open (apps use it to find Honeycomb); the rest needs `Authorization: Bearer <Matrix access token>`. Honeycomb asks Synapse's `whoami` whose token it is (this works for MAS tokens too) and keeps the answer for 15 seconds, keyed by a SHA-256 of the token, so a token that was signed out can work here for that long. Guests, other servers' users and the service account are refused. `GET bridges` lists the enabled bridges; `bridges/{id}/provision/{path}` goes through the same `provisionAs` and route allow-list as the portal, with `user_id` set to the token's owner. Errors use the Matrix shape (`errcode`, `error`). `/.well-known/matrix/client` carries `"net.hive.honeycomb": {"api": ".../_honeycomb/client/v1"}`.
 
+### Storage for apps
+
+`internal/vault`, for apps that `info` answers `"store": 1`. Files are opaque: apps encrypt them and pick names that say nothing (`a-z0-9_-`, up to 100). `{app}` is one of a fixed list, now only `swarm`.
+
+| Call | What it does |
+| --- | --- |
+| `GET store/{app}?after=<at>&wait=<seconds>` | `{"at", "items": {name: {"tag", "size"}}, "used", "limit"}`. With `after` still current, it waits for a change first, up to 50 seconds. |
+| `GET store/{app}/{name}` | The file. Its version is in `ETag`. |
+| `PUT store/{app}/{name}` | Needs `If-Match: "<tag>"`, or `If-None-Match: *` for a new one. Answers `{"tag"}`. |
+| `DELETE store/{app}/{name}` | Needs `If-Match`. |
+
+A version that has moved on gives 412 (`NET_HIVE_CHANGED`): the app reads, joins and tries again. Files can be 32 MB, and a person's total 2 GB (507, `NET_HIVE_FULL`). Tags are random, so a restored backup can't pass for something newer. `index.json` in each folder is the truth; the files beside it are named `<name>.<tag>`. Changes aren't in the activity log. Deactivating an account keeps its files.
+
 ## AI access (MCP)
 
 `internal/ai` serves an MCP endpoint (Streamable HTTP, stateless, the official Go SDK) at `<AI address>/mcp`.

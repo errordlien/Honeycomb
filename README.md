@@ -190,6 +190,12 @@ Nectar finds Honeycomb by itself and adds **Settings > Bridges** (on Windows, **
 
 This needs one extra line in your reverse proxy: `/_honeycomb/` on the Matrix address goes to Honeycomb's port 8080. The configs on the **Proxy** page include it. Only Honeycomb's app API answers there, never the admin pages, and every call needs the person's own Matrix access token. `/.well-known/matrix/client` says where it is (`net.hive.honeycomb`).
 
+## Swarm
+
+[Swarm](https://github.com/errordlien/swarm) can keep a person's chats, projects and memory here, so they survive a reinstall and stay the same on all their devices. Swarm encrypts them first with a key only the person's devices have, so neither Honeycomb nor its admin can read them, and losing both the devices and the recovery key loses the chats. Each person can keep 2 GB, in `store/` in the data folder. Backups include it, so it adds to each backup's size.
+
+It uses the same `/_honeycomb/` line in your reverse proxy as Nectar. On nginx, copy that block again from the **Proxy** page: it now allows bigger uploads.
+
 ## AI access
 
 The **AI access** page lets people connect ChatGPT, Claude, Lumo or any other assistant that speaks [MCP](https://modelcontextprotocol.io/) to their own chats, to list and search them, read messages and answer. It's off until the admin turns it on.
