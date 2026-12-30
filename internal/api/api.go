@@ -57,6 +57,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/me/login", s.portalLogin)
 	mux.Handle("GET /api/me", s.userAuthed(s.myAccount))
 	mux.Handle("POST /api/me/devices/{device}/remove", s.userAuthed(s.removeMyDevice))
+	mux.Handle("GET /api/me/settings", s.userAuthed(s.mySettings))
+	mux.Handle("POST /api/me/settings/theme", s.userAuthed(s.setMyTheme))
 	mux.Handle("GET /api/me/ai", s.userAuthed(s.myAI))
 	mux.Handle("POST /api/me/ai/keys", s.userAuthed(s.createMyKey))
 	mux.Handle("POST /api/me/ai/keys/{key}/delete", s.userAuthed(s.deleteMyKey))

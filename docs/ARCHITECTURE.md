@@ -35,6 +35,7 @@ Honeycomb is a single Go binary with the web UI built in. It runs in its own con
 | `internal/checks` | DNS, client API, `.well-known`, federation and post-quantum key exchange checks from outside. |
 | `internal/ai` | AI access: API keys, the OAuth sign-in page, the MCP tools, and the Matrix sessions (with encryption) they use. |
 | `internal/alerts` | Notices when a bridge signs someone out or stops, and tells them in a chat. |
+| `internal/hive` | The settings a person's Hive apps share: the format, and joining two copies. |
 | `internal/auth` | Setup token, admin password (bcrypt), sessions, login throttling. |
 | `internal/api` | JSON API and the embedded UI. Also serves `/.well-known/matrix/*` publicly. |
 | `web/` | Svelte 5 + Vite single-page app, embedded at build time. |
@@ -129,6 +130,10 @@ Sygnal is the service `sygnal` (container `honeycomb-sygnal`, `matrixdotorg/sygn
 - Before MAS, `POST /api/me/login` logs in to Synapse with the password (throttled like the admin password, but counted separately, so nobody using the portal can lock the admin out), takes the `user_id`, and logs that access token out again. With MAS, the existing OAuth flow is open to everyone: the callback gives the linked admin account (see Security) the admin session and anyone else the portal one.
 - `/api/me/bridges/{id}/provision/*` is the same allow-listed login proxy as the admin's, with `user_id` set to the signed-in person, so bridges keep each person's logins apart. In the browser, `BridgeLogin` with bridge `me/<id>` uses it.
 - `GET /api/me` combines Synapse's admin API (profile, devices, media statistics) with the bridges' `user_login` tables. Devices can be signed out from the portal only before MAS; with MAS that's on MAS's own account page.
+
+## Settings that follow a person
+
+[SETTINGS-SYNC.md](SETTINGS-SYNC.md) is the format every Hive app uses to keep a person's settings in their Matrix account data. Honeycomb reads and writes the theme (`GET /api/me/settings`, `POST /api/me/settings/theme`). It gets into the account data as the person through the `doublepuppet` appservice (`?user_id=`), so there's no extra device, but it needs that appservice: without a bridge or AI access the theme stays in the browser. The browser also remembers the theme in `localStorage`, to have it at once and on the sign-in page. Nothing of the admin's settings goes into account data.
 
 ## Calls (MatrixRTC)
 

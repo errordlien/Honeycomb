@@ -153,6 +153,7 @@ Anyone with an account can sign in to Honeycomb with it and get **My account**, 
 
 - Before MAS they sign in with their Matrix username and password. Honeycomb checks it with Synapse and signs that check straight out, so it leaves no device behind.
 - With MAS (and Honeycomb's address set on the Sign-in page) everyone uses **Sign in with your Matrix account**. The admin's Matrix account gets the admin side; everyone else gets their own page. Password changes and signing devices out happen on MAS's account page, which their page links to.
+- **Appearance** picks a light or dark theme. It's kept in the person's Matrix account, so Nectar uses it too, and the other way round ([how](docs/SETTINGS-SYNC.md)). This works once the server has a bridge.
 - The admin finds their own page under **My account** too.
 
 Put Honeycomb's address somewhere your users can reach if you want them to use this; it's the same UI, so keep the admin password strong.

@@ -147,6 +147,6 @@
   .setup { max-width: 820px; margin: 0 auto; }
   .modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 20px; }
   .modes button { text-align: left; display: grid; gap: 4px; padding: 14px; }
-  .modes button.selected { border-color: var(--honey); background: #2c2338; }
+  .modes button.selected { border-color: var(--honey); background: var(--ink-3); }
   .small { font-size: 13px; margin-top: 10px; }
 </style>
