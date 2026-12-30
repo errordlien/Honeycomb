@@ -436,6 +436,7 @@ server {
         proxy_set_header Host $host;
         proxy_http_version 1.1;
         proxy_read_timeout 10m;
+        client_max_body_size 40M;
     }
 %[4]s}
 `, s.PublicHost(), up, maxBody, extra, masLocation+pushLocation, ClientPath, HoneycombUpstream(s))

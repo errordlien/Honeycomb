@@ -25,6 +25,7 @@ import (
 	"github.com/errordlien/honeycomb/internal/proxy"
 	"github.com/errordlien/honeycomb/internal/settings"
 	"github.com/errordlien/honeycomb/internal/stack"
+	"github.com/errordlien/honeycomb/internal/vault"
 )
 
 // Version is set at build time.
@@ -38,6 +39,7 @@ type Server struct {
 	AI       *ai.Service
 	Alerts   *alerts.Monitor
 	Audit    *audit.Log
+	Vault    *vault.Store
 	UI       fs.FS
 }
 

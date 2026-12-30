@@ -26,6 +26,7 @@ import (
 //	data.tar.gz                the data folder: settings and secrets, the
 //	                           signing key, every config, overrides and history
 //	media.tar                  uploaded files, when chosen
+//	store.tar                  what apps such as Swarm keep for people
 //	manifest.json              what's inside
 //
 // With a backup password, everything but the manifest is encrypted and ends
@@ -74,8 +75,8 @@ func databases(s settings.Settings) [][2]string {
 	return dbs
 }
 
-// Backup makes a backup now. Uploads are included when the settings say so
-// and media isn't false.
+// Backup makes a backup now. Uploads are included when the settings say so,
+// and what apps keep always, unless media is false.
 func (m *Manager) Backup(ctx context.Context, reason string, media bool, log func(string, ...any)) (BackupInfo, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -98,6 +99,7 @@ func (m *Manager) backup(ctx context.Context, reason string, media bool, log fun
 	if !s.SetupComplete {
 		return info, errors.New("there's nothing to back up until Honeycomb is installed")
 	}
+	store := media && m.AppFiles != nil
 	media = media && s.Backup.Media
 	now := time.Now()
 	info = BackupInfo{
@@ -121,13 +123,22 @@ func (m *Manager) backup(ctx context.Context, reason string, media bool, log fun
 			return info, err
 		}
 	}
+	if store {
+		// People's apps go on writing meanwhile, so it's copied from links to
+		// how the files are now.
+		copied := m.paths.local("store-copy")
+		defer os.RemoveAll(copied)
+		if err := m.AppFiles.Snapshot(copied); err != nil {
+			return info, fmt.Errorf("couldn't copy what apps keep here: %w", err)
+		}
+	}
 	folder := m.BackupFolder(s)
 	log("Backing up to %s/%s", folder, info.Name)
 	if media {
 		log("Including uploaded files; this can take a while")
 	}
 	// Everything that can be rebuilt (or is the backups themselves) stays out.
-	excludes := []string{"./postgres", "./synapse/media_store", "./import", "./bridges/.examples", "./backups", "./sessions.json", "./setup-token", "./tools", "./synapse/homeserver.pid",
+	excludes := []string{"./postgres", "./synapse/media_store", "./import", "./bridges/.examples", "./backups", "./store", "./store-copy", "./sessions.json", "./setup-token", "./tools", "./synapse/homeserver.pid",
 		// Live sessions and message keys. An old copy would clash with the
 		// real one, so people make a new API key after a restore.
 		"./ai",
@@ -160,6 +171,10 @@ if [ "$MEDIA" = 1 ] && [ -d /data/synapse/media_store ]; then
   echo "packing uploads"
   put "$d/media.tar" tar -C /data/synapse -cf - media_store
 fi
+if [ "$STORE" = 1 ]; then
+  echo "packing app storage"
+  put "$d/store.tar" tar -C /data/store-copy -cf - .
+fi
 printf '%s' "$MANIFEST" > "$d/manifest.json"
 chown -R "$OWNER" "$d"
 mv "$d" /backup/"$NAME"
@@ -168,13 +183,17 @@ du -sk /backup/"$NAME" | cut -f1`
 	if media {
 		mediaFlag = "1"
 	}
+	storeFlag := "0"
+	if store {
+		storeFlag = "1"
+	}
 	code, out, err := m.runOnce(ctx, docker.ContainerSpec{
 		Image:      s.Postgres.Image,
 		Network:    Network,
 		Entrypoint: []string{"sh", "-c", script},
 		Env: []string{
 			"PGPASSWORD=" + s.Postgres.Password, "NAME=" + info.Name, "DBS=" + strings.Join(dbs, " "),
-			"MEDIA=" + mediaFlag, "MANIFEST=" + string(manifest),
+			"MEDIA=" + mediaFlag, "STORE=" + storeFlag, "MANIFEST=" + string(manifest),
 			seal.PasswordEnv + "=" + s.Backup.Password,
 			fmt.Sprintf("OWNER=%d:%d", s.Host.UID, s.Host.GID),
 		},
@@ -431,6 +450,9 @@ get() {
 get data.tar.gz tar -C /data -xzf -
 if [ -f media.tar ] || [ -f media.tar.age ]; then
   echo "unpacking uploads"; mkdir -p /data/synapse; get media.tar tar -C /data/synapse -xf -
+fi
+if [ -f store.tar ] || [ -f store.tar.age ]; then
+  echo "unpacking app storage"; mkdir -p /data/store; get store.tar tar -C /data/store -xf -
 fi`},
 		Env:    []string{"NAME=" + name, seal.PasswordEnv + "=" + password},
 		Binds:  []string{m.paths.host() + ":/data", folder + ":/backup:ro"},
