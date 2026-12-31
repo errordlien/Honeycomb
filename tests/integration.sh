@@ -433,6 +433,8 @@ assert m["state"]=="running" and m["health"]=="healthy", m
     api "$B/api/bridges" | grep -q '"health":"healthy"' || fail "bridge unhealthy under MAS"
   fi
 
+  api "$B/api/state" | grep -q '"portalClosed":true' || fail "the sign-in page still offers Matrix passwords under MAS"
+
   step "Adding and removing a sign-in provider"
   WITH=$(echo "$AUTH" | sed 's#"providers":\[\]#"providers":[{"enabled":true,"name":"Authentik","issuer":"https://sso.honeycomb.test/application/o/matrix/","clientId":"matrix","clientSecret":"s3cret"}]#')
   result=$(api -X PUT "$B/api/auth" -d "$WITH" | job_wait); okj "$result" || fail "adding a provider failed"
@@ -464,6 +466,13 @@ policy:
   aitool "$KEY" read_messages "{\"chat_id\":\"$ROOM\"}" | grep -q "Laksa on Friday" || fail "message not read under MAS"
   dapi -X POST "$B/api/me/ai/keys/$(dapi "$B/api/me/ai" | jq_py 'd["keys"][0]["id"]')/delete" -d '{}' | grep -q '"ok":true' || fail "deleting the key failed"
   aitool "$KEY" list_chats '{}' | grep -q "Dinner plans" && fail "a deleted key still works"
+  # That was the last key, so its session ended. The next key needs a new one
+  # from MAS; Reconnect above left the old one alone, since it still worked.
+  made=$(dapi -X POST "$B/api/me/ai/keys" -d '{"name":"After MAS","canSend":true}'); KEY=$(echo "$made" | jq_py 'd.get("key", "")')
+  [ -n "$KEY" ] || fail "no key under MAS: $made"
+  got=$(aitool "$KEY" list_chats '{}'); echo "$got" | grep -q "Dinner plans" || fail "a key made under MAS doesn't work: $got"
+  aitool "$KEY" send_message "{\"chat_id\":\"$ROOM\",\"text\":\"Sent under MAS\"}" | grep -q '"isError":true' && fail "sending under MAS failed"
+  mine=$(dapi "$B/api/me/ai"); echo "$mine" | grep -q '"connected":true' || fail "AI access isn't connected with a session from MAS: $mine"
 
   if [ "${SKIP_BRIDGES:-0}" != 1 ]; then
     step "Bridge alerts still arrive under MAS"

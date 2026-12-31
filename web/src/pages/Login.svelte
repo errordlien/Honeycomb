@@ -4,8 +4,9 @@
     onchange,
     masLogin = false,
     portalMas = false,
+    portalClosed = false,
     installed = true,
-  }: { onchange: () => void; masLogin?: boolean; portalMas?: boolean; installed?: boolean } = $props();
+  }: { onchange: () => void; masLogin?: boolean; portalMas?: boolean; portalClosed?: boolean; installed?: boolean } = $props();
   let password = $state('');
   let error = $state('');
   let busy = $state(false);
@@ -54,6 +55,15 @@
       <p class="muted small">
         {masLogin ? 'The admin gets the admin side; everyone else gets their own page to connect bridges.' : 'Connect your bridges and see your devices.'}
       </p>
+    </div>
+  {:else if portalClosed}
+    <div class="card">
+      <h1>Sign in</h1>
+      <p>
+        Signing in here with a Matrix account isn't set up yet. The admin turns it on by setting Honeycomb's address on
+        the Sign-in page.
+      </p>
+      <p class="muted small">Until then, the admin can sign in below. Their own bridges and AI keys are under My account.</p>
     </div>
   {:else}
     <form class="card" onsubmit={submitUser}>
