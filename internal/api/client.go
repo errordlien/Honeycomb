@@ -72,8 +72,11 @@ func (s *Server) clientInfo(w http.ResponseWriter, r *http.Request) {
 		"ready":      st.SetupComplete,
 		// Storage for apps' own encrypted files, by version of its API. 0 is off.
 		"store": on(s.Vault.On()),
-		// Tools for the models people chat with, the same way.
-		"sandbox": on(st.Tools.Sandbox),
+		// Tools for the models people chat with, the same way. "office" is the
+		// sandbox having what's needed to work on documents, and folders that last
+		// from one run to the next.
+		"sandbox": on(stack.SandboxReady(st)),
+		"office":  on(stack.SandboxReady(st)),
 		"search":  on(st.Tools.Search),
 	})
 }

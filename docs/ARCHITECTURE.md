@@ -199,24 +199,26 @@ A version that has moved on gives 412 (`NET_HIVE_CHANGED`): the app reads, joins
 
 ### Tools for AI models
 
-For apps where people chat with AI models, now Swarm. Both are off until the admin turns them on (**AI tools**), and `info` answers `"sandbox": 1` and `"search": 1` when they're on.
+For apps where people chat with AI models, now Swarm. Both are off until the admin turns them on (**AI tools**), and `info` answers `"sandbox": 1` and `"search": 1` when they're on. `"office": 1` says the sandbox can work on documents and has `session` and `look` below. After an update, `sandbox` and `office` are 0 until the new image is here, so apps use what they have themselves.
 
 | Call | What it does |
 | --- | --- |
-| `POST sandbox/run` | `{"language": "python"\|"javascript"\|"bash", "code", "seconds", "files": [{"name", "data"}]}`, files as base64. Answers `{"exitCode", "timedOut", "seconds", "output", "files", "leftOut"}`, where `files` are the ones the code made or changed. |
+| `POST sandbox/run` | `{"language": "python"\|"javascript"\|"bash", "code", "seconds", "files": [{"name", "data"}], "session", "look": []}`, files as base64. Answers `{"exitCode", "timedOut", "seconds", "output", "files", "leftOut", "looks", "notShown", "fresh", "kept"}`, where `files` are the ones the code made or changed. `session` is 16 to 64 letters and digits that the app makes up: runs with the same one go on in the same folder, `files` are then only those in `outputs/`, and `fresh` says the folder was empty. `look` names pictures (or patterns like `page-*.jpg`) that come back in `looks`, for the model to see. |
 | `GET search?q=&page=&since=day\|month\|year&news=true` | `{"results": [{"title", "url", "text", "date"}], "answers", "silent"}`. `silent` names the search engines that didn't answer. 30 a minute for each person. |
 
 A run can take longer than a proxy waits, so once it starts the answer begins: 200, then a space every ten seconds, then the JSON. A run that fails after that point says so with `errcode` and `error` in the body.
 
-**The sandbox** (`internal/sandbox`). Every run is a new container that is removed afterwards, and nothing is kept between runs: the app sends the files again. Code gets in through a read-only folder and results come out through the container's log, because the socket proxy doesn't allow running commands in a container, and shouldn't. It has:
+**The sandbox** (`internal/sandbox`). Every run is a new container that is removed afterwards. Without a `session` nothing is kept between runs, and the app sends the files again. With one, the container packs its folder into the answer (24 MB at most) and Honeycomb keeps it below `sandbox/kept` for the next run, until two hours after the last. That goes by person and session, eight for each person, and it's gone when Honeycomb restarts or the sandbox is turned off. Honeycomb never unpacks it: the next container does. Code gets in through a read-only folder and results come out through the container's log, because the socket proxy doesn't allow running commands in a container, and shouldn't. It has:
 
 - no network at all, not even a private one
 - uid 10001, no capabilities, `no-new-privileges`, no setuid programs, Docker's own seccomp filter
 - a read-only root, and one `tmpfs` of 512 MB for its files, so it can't fill the disk
-- 1 GB of memory, two CPUs, 128 processes, 60 seconds unless asked for more, five minutes at most
+- 2 GB of memory, two CPUs, 128 processes, 60 seconds unless asked for more, five minutes at most
 - gVisor (`runsc`) when Docker has it. Without it the code shares the host's kernel, which is Docker's usual isolation and not a virtual machine's; the page says so.
 
 Three run at once, two for one person, and others wait up to a minute. The code can write whatever it likes as its answer, so nothing in an answer is trusted beyond its size: names are only names. The activity log notes who ran what language, never the code. The image is built from `internal/sandbox/image`. Its tag is a hash of those files, compiled into Honeycomb, so CI publishes it only when it changes and each Honeycomb finds the one that belongs to it.
+
+**Documents.** The image has what Claude uses for Word, Excel, PowerPoint and PDF files: LibreOffice, pandoc, Poppler, qpdf, Tesseract, docx and pptxgenjs for Node, fonts as wide as Office's, and in `/skills` [Anthropic's own instructions and scripts](https://github.com/anthropics/skills) for the four. Those are under the Apache License 2.0, unchanged, with the licence in each folder. The Dockerfile names the commit; nothing updates it by itself, so move it on by hand now and then. `TestReal/documents` goes through the whole way of working on the real image.
 
 **Search** (`internal/stack/tools.go`) is SearXNG on Honeycomb's Docker network with no port on the host, a read-only root and no capabilities. Honeycomb asks it and passes on titles, addresses and excerpts. With `tools.search_url` set, Honeycomb asks the admin's own SearXNG instead and runs none. Any address goes, as only the admin sets it, but redirects aren't followed. What people's apps hear when it fails doesn't say where it is.
 

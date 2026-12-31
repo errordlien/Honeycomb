@@ -3,10 +3,16 @@
 /in holds job.json, the code and the files to work on, read-only. The code runs
 in /work, which is memory and disappears with the container. As this is process
 1, code can't stop it, and it can stop everything the code started.
+
+A job with "keep" goes on in the folder an earlier one left, which is in
+/in/folder.tgz if there was one. Only what's in /work/outputs is for the person
+then, and the folder goes back with the answer.
 """
 
 import base64
+import glob
 import hashlib
+import io
 import json
 import os
 import resource
@@ -15,6 +21,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 
@@ -22,9 +29,12 @@ OUTPUT = 100_000  # characters kept of what it printed
 FILES = 20
 ONE_FILE = 20 * 1024 * 1024
 ALL_FILES = 30 * 1024 * 1024
+LOOKS = 20
+ALL_LOOKS = 12 * 1024 * 1024
+FOLDER = 24 * 1024 * 1024  # packed
 COMMANDS = {
     "python": ["python", "/opt/cell.py", "/in/code"],
-    "javascript": ["node", "/work/.code.mjs"],
+    "javascript": ["node", "--import", "/opt/require.mjs", "/work/.code.mjs"],
     "bash": ["bash", "/in/code"],
 }
 
@@ -54,19 +64,101 @@ def stop_everything():
         pass
 
 
+def files_in(top):
+    """Real files below a folder, without the ones nobody means to keep."""
+    for folder, folders, names in os.walk(top):
+        folders[:] = sorted(d for d in folders if not d.startswith(".") and d not in ("node_modules", "__pycache__"))
+        for name in sorted(names):
+            path = os.path.join(folder, name)
+            if not name.startswith(".") and stat.S_ISREG(os.lstat(path).st_mode):
+                yield path
+
+
+def unpack():
+    """Puts back what the last run left. False if there's nothing."""
+    try:
+        with tarfile.open("/in/folder.tgz") as old:
+            old.extractall("/work", filter="data")
+        return True
+    except (OSError, tarfile.TarError, EOFError):
+        return False
+
+
+class TooBig(Exception):
+    pass
+
+
+class Limited(io.BytesIO):
+    def write(self, part):
+        if self.tell() + len(part) > FOLDER:
+            raise TooBig
+        return super().write(part)
+
+
+def pack():
+    """The folder for the next run, or None if it's too big. Files inside an unpacked document can have names like .rels."""
+    out = Limited()
+
+    def wanted(item):
+        parts = item.name.split("/")
+        return item if (item.isfile() or item.isdir()) and "node_modules" not in parts and "__pycache__" not in parts and item.name not in (".tmp", ".code.mjs") else None
+
+    try:
+        with tarfile.open(fileobj=out, mode="w:gz", compresslevel=3) as new:
+            for name in sorted(os.listdir("/work")):
+                new.add(f"/work/{name}", name, filter=wanted)
+    except (TooBig, OSError, tarfile.TarError):
+        return None
+    return out.getvalue()
+
+
+def pictures(wanted):
+    """The pictures to show the model, and the names of those that couldn't be."""
+    shown, not_shown, total, seen = [], [], 0, set()
+    for pattern in wanted:
+        found = sorted(glob.glob(os.path.join("/work", pattern))) or [os.path.join("/work", pattern)]
+        for path in found:
+            name = os.path.relpath(path, "/work")
+            if name in seen:
+                continue
+            seen.add(name)
+            try:
+                size = os.stat(path).st_size
+                if not os.path.isfile(path) or len(shown) >= LOOKS or total + size > ALL_LOOKS:
+                    raise OSError
+                with open(path, "rb") as f:
+                    data = f.read(ALL_LOOKS)
+            except OSError:
+                if len(not_shown) < LOOKS:
+                    not_shown.append(name)
+                continue
+            total += len(data)
+            shown.append({"name": name, "data": base64.b64encode(data).decode()})
+    return shown, not_shown
+
+
 def main():
     with open("/in/job.json") as f:
         job = json.load(f)
+    keep = job.get("keep", False)
     had = {}
+    again = keep and unpack()
+    if keep:
+        # Code can leave anything by that name.
+        if os.path.islink("/work/outputs") or os.path.isfile("/work/outputs"):
+            os.unlink("/work/outputs")
+        os.makedirs("/work/outputs", exist_ok=True)
+        had = {os.path.relpath(path, "/work"): digest(path) for path in files_in("/work/outputs")}
     for name in os.listdir("/in/files"):
         shutil.copyfile(f"/in/files/{name}", f"/work/{name}")
         had[name] = digest(f"/work/{name}")
     if job["language"] == "javascript":
         shutil.copyfile("/in/code", "/work/.code.mjs")
+    shutil.rmtree("/work/.tmp", ignore_errors=True)
     os.mkdir("/work/.tmp")
     # With the list of fonts from when the image was built.
     shutil.copytree("/opt/matplotlib", "/work/.tmp/matplotlib")
-    env = {**os.environ, "HOME": "/work/.tmp", "TMPDIR": "/work/.tmp", "MPLCONFIGDIR": "/work/.tmp/matplotlib"}
+    env = {**os.environ, "HOME": "/work/.tmp", "TMPDIR": "/work/.tmp", "MPLCONFIGDIR": "/work/.tmp/matplotlib", "CHARTS": "/work/outputs" if keep else "/work"}
 
     started = time.monotonic()
     code = subprocess.Popen(
@@ -106,30 +198,36 @@ def main():
         said += "\n[Stopped: it used more memory than there is. Files in /work count towards that.]\n"
 
     files, left_out, total = [], [], 0
-    for folder, folders, names in os.walk("/work"):
-        folders[:] = sorted(d for d in folders if not d.startswith(".") and d not in ("node_modules", "__pycache__"))
-        for name in sorted(names):
-            path = os.path.join(folder, name)
-            shown = os.path.relpath(path, "/work")
-            try:
-                about = os.lstat(path)
-                if name.startswith(".") or not stat.S_ISREG(about.st_mode) or (shown in had and digest(path) == had[shown]):
-                    continue
-                if len(files) >= FILES or about.st_size > ONE_FILE or total + about.st_size > ALL_FILES:
-                    if len(left_out) < FILES:
-                        left_out.append(shown)
-                    continue
-                with open(path, "rb") as f:
-                    data = f.read()
-            except OSError:
+    for path in files_in("/work/outputs" if keep else "/work"):
+        shown = os.path.relpath(path, "/work")
+        try:
+            if shown in had and digest(path) == had[shown]:
                 continue
-            total += len(data)
-            files.append({"name": shown.encode(errors="replace").decode(), "data": base64.b64encode(data).decode()})
+            size = os.lstat(path).st_size
+            if len(files) >= FILES or size > ONE_FILE or total + size > ALL_FILES:
+                if len(left_out) < FILES:
+                    left_out.append(shown)
+                continue
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            continue
+        total += len(data)
+        files.append({"name": shown.encode(errors="replace").decode(), "data": base64.b64encode(data).decode()})
 
-    json.dump({
+    answer = {
         "exitCode": exit_code, "timedOut": late, "seconds": round(took, 1), "output": said,
         "files": files, "leftOut": [n.encode(errors="replace").decode() for n in left_out],
-    }, sys.stdout)
+    }
+    looks, not_shown = pictures(job.get("look", []))
+    answer["looks"] = [{**look, "name": look["name"].encode(errors="replace").decode()} for look in looks]
+    answer["notShown"] = [n.encode(errors="replace").decode() for n in not_shown]
+    if keep:
+        folder = pack()
+        answer |= {"fresh": not again, "kept": folder is not None}
+        if folder is not None:
+            answer["folder"] = base64.b64encode(folder).decode()
+    json.dump(answer, sys.stdout)
     sys.stdout.write("\n")
     sys.stdout.flush()
 
