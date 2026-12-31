@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -505,7 +506,8 @@ func (a *Auth) Provider(id string) (*Provider, bool) {
 type Synapse struct {
 	Image string `yaml:"image" json:"image"`
 	// HostPort publishes Synapse's HTTP listener on the host for the reverse
-	// proxy. 0 leaves it unpublished (proxy on the Docker network).
+	// proxy. 0 leaves it unpublished, which is enough for a proxy on the
+	// Docker network.
 	HostPort      int  `yaml:"host_port" json:"hostPort"`
 	MaxUploadMB   int  `yaml:"max_upload_mb" json:"maxUploadMb"`
 	Federation    bool `yaml:"federation" json:"federation"`
@@ -524,12 +526,45 @@ type Postgres struct {
 type Proxy struct {
 	// Kind is caddy, nginx, traefik or none.
 	Kind string `yaml:"kind" json:"kind"`
-	// Upstream is how the proxy reaches Synapse, e.g. 192.168.1.10:8008.
+	// Upstream is the server's address when the proxy goes through the
+	// ports the services publish, e.g. 192.168.1.10. A port after it only
+	// counts when Synapse publishes none. Empty means the proxy is on Honeycomb's Docker network and
+	// reaches the containers by name.
 	Upstream string `yaml:"upstream" json:"upstream"`
 	// Trusted is the proxy's address as Honeycomb sees it (several are
 	// separated by commas; ranges like 172.18.0.0/16 work). Only requests
 	// from there are believed about whose behalf they come on.
 	Trusted string `yaml:"trusted,omitempty" json:"trusted"`
+}
+
+var hostRe = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9._-]*[a-zA-Z0-9])?$`)
+
+// HostAddress splits Upstream into the server's address and Synapse's port
+// there (0 when it isn't given). The address is empty when the proxy reaches
+// the containers by name, which is also what naming Synapse's own container
+// means.
+func (p Proxy) HostAddress() (host string, port int, err error) {
+	up := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(p.Upstream), "http://"), "/")
+	if up == "" {
+		return "", 0, nil
+	}
+	host = strings.Trim(up, "[]")
+	if _, err := netip.ParseAddr(host); err != nil {
+		if h, ps, err := net.SplitHostPort(up); err == nil {
+			n, err := strconv.Atoi(ps)
+			if err != nil || n < 1 || n > 65535 {
+				return "", 0, fmt.Errorf("%q isn't a port", ps)
+			}
+			host, port = h, n
+		}
+		if _, err := netip.ParseAddr(host); err != nil && !hostRe.MatchString(host) {
+			return "", 0, fmt.Errorf("%q should look like 192.168.1.10", p.Upstream)
+		}
+	}
+	if host == "honeycomb-synapse" {
+		return "", 0, nil
+	}
+	return host, port, nil
 }
 
 // TrustedPrefixes parses Trusted.
@@ -714,6 +749,9 @@ func (s *Settings) Validate() error {
 	case "caddy", "nginx", "traefik", "none":
 	default:
 		errs = append(errs, fmt.Errorf("unknown proxy %q", s.Proxy.Kind))
+	}
+	if _, _, err := s.Proxy.HostAddress(); err != nil {
+		errs = append(errs, fmt.Errorf("the server's address for the proxy: %w", err))
 	}
 	if _, err := s.Proxy.TrustedPrefixes(); err != nil {
 		errs = append(errs, fmt.Errorf("the proxy's address: %w", err))

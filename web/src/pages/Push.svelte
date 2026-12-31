@@ -132,7 +132,7 @@
     <label>
       <span>Host port</span>
       <input type="number" min="0" max="65535" bind:value={hostPort} />
-      <small>Where your reverse proxy reaches Sygnal on this machine. 0 keeps it on the Docker network only.</small>
+      <small>Only used by a proxy that goes through the server's address. 0 keeps Sygnal on the Docker network only.</small>
     </label>
     <button onclick={() => runJob(put('/api/push', { appId, hostPort: Number(hostPort) }))} disabled={job?.state === 'running'}>
       {info.enabled ? 'Save and restart Sygnal' : 'Save'}

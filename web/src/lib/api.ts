@@ -100,6 +100,10 @@ export interface ProxyConfig {
   filename: string;
   text: string;
   notes: string;
+  /** The text names containers, so the proxy must be on Honeycomb's Docker network. */
+  byName: boolean;
+  /** Other containers on that network; null when Docker couldn't say. */
+  neighbours: string[] | null;
 }
 
 export interface Check {

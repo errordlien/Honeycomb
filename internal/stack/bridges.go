@@ -12,6 +12,7 @@ import (
 
 	"github.com/errordlien/honeycomb/internal/bridges"
 	"github.com/errordlien/honeycomb/internal/docker"
+	"github.com/errordlien/honeycomb/internal/proxy"
 	"github.com/errordlien/honeycomb/internal/render"
 	"github.com/errordlien/honeycomb/internal/settings"
 	"github.com/errordlien/honeycomb/internal/yamlx"
@@ -635,14 +636,14 @@ func (m *Manager) refreshBridges(ctx context.Context, s settings.Settings, log f
 
 // ConnectSelf attaches Honeycomb's own container (m.Self) to the Honeycomb
 // network, so it can reach the bridges' provisioning APIs by container
-// name. It's a no-op when already attached or not running in Docker.
+// name, and a reverse proxy there can reach it as "honeycomb". It's a no-op when already attached or not running in Docker.
 func (m *Manager) ConnectSelf(ctx context.Context) error {
 	container := m.Self
 	if container == "" {
 		return nil
 	}
 	c, ok := m.docker.(interface {
-		ConnectNetwork(ctx context.Context, network, container string) error
+		ConnectNetwork(ctx context.Context, network, container string, aliases ...string) error
 	})
 	if !ok {
 		return nil
@@ -650,5 +651,29 @@ func (m *Manager) ConnectSelf(ctx context.Context) error {
 	if err := m.docker.EnsureNetwork(ctx, Network); err != nil {
 		return err
 	}
-	return c.ConnectNetwork(ctx, Network, container)
+	return c.ConnectNetwork(ctx, Network, container, proxy.HoneycombContainer)
+}
+
+// Neighbours names the containers on Honeycomb's network that aren't its
+// own, which is where a reverse proxy that uses container names shows up.
+func (m *Manager) Neighbours(ctx context.Context) ([]string, error) {
+	c, ok := m.docker.(interface {
+		NetworkContainers(ctx context.Context, network string) (map[string]string, error)
+	})
+	if !ok {
+		return nil, nil
+	}
+	all, err := c.NetworkContainers(ctx, Network)
+	if err != nil {
+		return nil, err
+	}
+	out := []string{}
+	for id, name := range all {
+		self := m.Self != "" && (name == m.Self || strings.HasPrefix(id, m.Self))
+		if !self && !strings.HasPrefix(name, "honeycomb-") {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }

@@ -46,7 +46,7 @@
 <h1>Proxy &amp; checks</h1>
 <p class="muted">
   Honeycomb doesn't touch your reverse proxy. Paste this config into it, reload, then run the checks.
-  Change the upstream address and proxy type under <a href="#settings">Settings</a>.
+  It sends straight to the containers, unless you enter a server address for the proxy under <a href="#settings">Settings</a>.
 </p>
 
 <div class="card">
@@ -64,8 +64,27 @@
   {#if config}
     <p class="muted">Goes in <code>{config.filename}</code>. {config.notes}</p>
     <pre>{config.text}</pre>
-    {#if config.text.includes('YOUR-SERVER-IP')}
-      <div class="notice">Replace <code>YOUR-SERVER-IP</code> with the LAN address of the machine running Honeycomb.</div>
+    {#if config.byName}
+      <div class="notice net">
+        <strong>Your proxy has to be on the <code>honeycomb</code> Docker network.</strong>
+        {#if config.neighbours?.length}
+          On it now, besides Honeycomb's own: {config.neighbours.join(', ')}.
+        {:else if config.neighbours}
+          No other container is on it yet, so this config won't work until yours is.
+        {/if}
+        <ul>
+          <li>
+            Unraid 7.4 and newer: edit the proxy's container and add <code>honeycomb</code> to its networks. Before 7.4, choose
+            <code>Custom: honeycomb</code> as its network type. Also turn on Preserve user defined networks in Unraid's Docker settings.
+          </li>
+          <li>Docker Compose: add <code>honeycomb</code> to the proxy's networks, marked <code>external: true</code>.</li>
+          <li>To try it first: <code>docker network connect honeycomb &lt;your proxy's container&gt;</code>. That's lost when the container is recreated.</li>
+          <li>
+            A proxy on the host network, on another machine or not in Docker can't use container names. Enter this server's
+            address under <a href="#settings">Settings</a> instead.
+          </li>
+        </ul>
+      </div>
     {/if}
   {/if}
   {#if error}<p class="error">{error}</p>{/if}
@@ -99,6 +118,8 @@
   .inline span { margin: 0; }
   .inline select { width: auto; }
   pre { margin-top: 8px; }
+  .net { margin-top: 12px; }
+  ul { margin: 8px 0 0; padding-left: 20px; }
   .check { display: flex; gap: 12px; align-items: flex-start; padding: 10px 0; border-bottom: 1px solid var(--line); }
   .small { font-size: 13px; }
 </style>

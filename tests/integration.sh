@@ -83,6 +83,14 @@ curl -fsS "http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/versions" | grep -q '"v
 curl -fsS "$B/.well-known/matrix/server" | grep -q "matrix.honeycomb.test:443" || fail "server well-known wrong"
 curl -fsS "$B/.well-known/matrix/client" | grep -q "https://matrix.honeycomb.test" || fail "client well-known wrong"
 
+step "The proxy config sends straight to the containers"
+out=$(api "$B/api/proxy/caddy")
+echo "$out" | grep -q "reverse_proxy /_matrix/\* honeycomb-synapse:8008" || fail "Synapse isn't named in the Caddyfile: $out"
+echo "$out" | jq_py 'd["byName"] and d["neighbours"] == []' | grep -q True || fail "containers listed that aren't there: $out"
+# Another container on the network, like the proxy, reaches both by name.
+docker run --rm --network honeycomb --entrypoint python "$(image synapse)" -c 'import urllib.request as u
+for a in ("honeycomb-synapse:8008/_matrix/client/versions", "honeycomb:8080/.well-known/matrix/server"): u.urlopen("http://" + a, timeout=10).read()' || fail "container names don't resolve"
+
 CFG=$(api "$B/api/config/synapse" | python3 -c 'import json,sys; print(json.load(sys.stdin)["yaml"])')
 payload() { python3 -c 'import json,sys; print(json.dumps({"yaml": sys.argv[1], "reason": sys.argv[2]}))' "$1" "$2"; }
 

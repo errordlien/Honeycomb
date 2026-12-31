@@ -5,6 +5,7 @@ package checks
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/errordlien/honeycomb/internal/proxy"
 	"github.com/errordlien/honeycomb/internal/settings"
 )
 
@@ -25,8 +27,10 @@ type Result struct {
 
 // Run performs every check. They run from Honeycomb's container, so on some
 // home networks (no NAT loopback) a check can fail even though the outside
-// world reaches the server fine; the UI says so.
-func Run(ctx context.Context, s settings.Settings) []Result {
+// world reaches the server fine; the UI says so. synapseURL is where
+// Honeycomb itself reaches Synapse, to tell a broken Synapse from a broken
+// proxy.
+func Run(ctx context.Context, s settings.Settings, synapseURL string) []Result {
 	client := &http.Client{Timeout: 10 * time.Second}
 	host := strings.Split(s.ServerName, ":")[0]
 	pub := s.PublicHost()
@@ -45,6 +49,9 @@ func Run(ctx context.Context, s settings.Settings) []Result {
 	if err := getJSON(ctx, client, base+"/_matrix/client/versions", &versions); err != nil {
 		r.Detail = err.Error()
 		r.Fix = "Check that your reverse proxy sends /_matrix to " + pub + "'s Synapse and that its TLS certificate is valid."
+		if badGateway(err) {
+			r.Fix = gatewayFix(ctx, client, s, synapseURL)
+		}
 	} else {
 		r.OK = true
 		r.Detail = fmt.Sprintf("Synapse answered with %d spec versions (latest %s).", len(versions.Versions), last(versions.Versions))
@@ -101,6 +108,9 @@ func Run(ctx context.Context, s settings.Settings) []Result {
 		if err := getJSON(ctx, client, "https://"+target+"/_matrix/federation/v1/version", &ver); err != nil {
 			r.Detail = fmt.Sprintf("Couldn't reach %s: %v", target, err)
 			r.Fix = "Other servers find yours through /.well-known/matrix/server. Add the block from the Proxy page."
+			if badGateway(err) {
+				r.Fix = gatewayFix(ctx, client, s, synapseURL)
+			}
 		} else {
 			r.OK = true
 			r.Detail = fmt.Sprintf("Other servers reach %s %s at %s.", ver.Server.Name, ver.Server.Version, target)
@@ -124,6 +134,34 @@ func dnsCheck(ctx context.Context, host string) Result {
 	return r
 }
 
+type statusError struct {
+	code int
+	url  string
+}
+
+func (e *statusError) Error() string { return fmt.Sprintf("HTTP %d from %s", e.code, e.url) }
+
+// badGateway reports whether the proxy answered but couldn't reach what's
+// behind it.
+func badGateway(err error) bool {
+	var se *statusError
+	return errors.As(err, &se) && se.code >= 502 && se.code <= 504
+}
+
+// gatewayFix says which side of a bad gateway is broken, by asking Synapse
+// directly.
+func gatewayFix(ctx context.Context, c *http.Client, s settings.Settings, synapseURL string) string {
+	var v struct{}
+	if err := getJSON(ctx, c, synapseURL+"/_matrix/client/versions", &v); err != nil {
+		return "Your proxy answers, but Synapse doesn't answer Honeycomb either. See whether Synapse is running on the Dashboard, and look at its log there."
+	}
+	fix := "Synapse is running, but your proxy can't reach it. Its /_matrix lines should send to " + proxy.Upstream(s) + "."
+	if proxy.ByName(s) {
+		fix += " That only works when the proxy's container is on Honeycomb's Docker network; the Proxy page shows how."
+	}
+	return fix
+}
+
 func getJSON(ctx context.Context, c *http.Client, url string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -136,7 +174,7 @@ func getJSON(ctx context.Context, c *http.Client, url string, out any) error {
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d from %s", resp.StatusCode, url)
+		return &statusError{resp.StatusCode, url}
 	}
 	if err := json.Unmarshal(body, out); err != nil {
 		return fmt.Errorf("%s didn't return JSON", url)

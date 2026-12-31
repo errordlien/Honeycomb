@@ -159,3 +159,18 @@ func TestNeedsDoublePuppet(t *testing.T) {
 		t.Error("MAS issues AI sessions itself")
 	}
 }
+
+func TestHostAddress(t *testing.T) {
+	for up, want := range map[string]string{
+		"": "", "192.168.1.10": "192.168.1.10", "tower.local:8008": "tower.local", "[fd00::1]:8008": "fd00::1", "honeycomb-synapse:8008": "",
+	} {
+		if got, _, err := (Proxy{Upstream: up}).HostAddress(); err != nil || got != want {
+			t.Errorf("%q = %q, %v", up, got, err)
+		}
+	}
+	for _, up := range []string{"192.168.1.10:0", "a b", "10.0.0.1:x", "10.0.0.1;}", "https://matrix.example.com/x"} {
+		if _, _, err := (Proxy{Upstream: up}).HostAddress(); err == nil {
+			t.Errorf("%q accepted", up)
+		}
+	}
+}

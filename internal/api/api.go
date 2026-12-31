@@ -551,13 +551,24 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, cfg)
+	out := struct {
+		proxy.Config
+		// Neighbours are the other containers on Honeycomb's network; null
+		// when Docker couldn't say.
+		Neighbours []string `json:"neighbours"`
+	}{Config: cfg}
+	if cfg.ByName {
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		out.Neighbours, _ = s.Stack.Neighbours(ctx)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) checks(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
-	writeJSON(w, http.StatusOK, map[string]any{"results": checks.Run(ctx, s.Settings.Get())})
+	writeJSON(w, http.StatusOK, map[string]any{"results": checks.Run(ctx, s.Settings.Get(), s.Stack.SynapseURL())})
 }
 
 func (s *Server) wellKnown(body func(settings.Settings) string) http.HandlerFunc {

@@ -192,3 +192,77 @@ func TestClientAPIRoutes(t *testing.T) {
 		}
 	}
 }
+
+// everything has every service on, with the default host ports.
+func everything(upstream string) settings.Settings {
+	s := cfg()
+	s.Proxy.Upstream = upstream
+	s.Auth.PublicURL = "https://auth.tuparker.com/"
+	s.Push.Enabled = true
+	s.Calls.Enabled, s.Calls.PublicURL = true, "https://rtc.tuparker.com/"
+	s.Calls.Secrets = settings.NewCallsSecrets()
+	s.AI = settings.AI{Enabled: true, PublicURL: "https://matrix.tuparker.com/ai/"}
+	return s
+}
+
+var containers = []string{"honeycomb-synapse:8008", "honeycomb:8080", "honeycomb-mas:8080", "honeycomb-sygnal:5000", "honeycomb-livekit:7880", "honeycomb-lk-jwt:8080"}
+
+func TestContainersByDefault(t *testing.T) {
+	// Naming Synapse's own container is the same as leaving it empty.
+	for _, up := range []string{"", "honeycomb-synapse:8008"} {
+		for _, kind := range []string{"caddy", "nginx", "traefik"} {
+			c, err := Generate(kind, everything(up))
+			if err != nil || !c.ByName {
+				t.Fatalf("%s: byName = %v, %v", kind, c.ByName, err)
+			}
+			for _, want := range containers {
+				if !strings.Contains(c.Text, want) {
+					t.Errorf("%s: no %s in\n%s", kind, want, c.Text)
+				}
+			}
+			for _, port := range []string{"YOUR-SERVER-IP", ":8090", ":5005", ":8092"} {
+				if strings.Contains(c.Text, port) {
+					t.Errorf("%s: %s in a config for containers", kind, port)
+				}
+			}
+			// nginx only follows a replaced container through a variable.
+			if kind == "nginx" && strings.Contains(c.Text, "proxy_pass http://honeycomb") {
+				t.Errorf("nginx looks the name up only once:\n%s", c.Text)
+			}
+		}
+	}
+}
+
+func TestServerAddress(t *testing.T) {
+	// The port Synapse publishes wins over one left behind in the address.
+	for _, up := range []string{"192.168.1.10", "192.168.1.10:8008", "http://192.168.1.10:8008/"} {
+		s := everything(up)
+		s.Synapse.HostPort = 8118
+		for _, kind := range []string{"caddy", "nginx", "traefik"} {
+			c, _ := Generate(kind, s)
+			for _, port := range []string{"8118", "8080", "8090", "5005", "7880", "8092"} {
+				if !strings.Contains(c.Text, "192.168.1.10:"+port) {
+					t.Errorf("%s with %q: port %s missing", kind, up, port)
+				}
+			}
+			if c.ByName || strings.Contains(c.Text, "192.168.1.10:8008") {
+				t.Errorf("%s with %q:\n%s", kind, up, c.Text)
+			}
+		}
+	}
+	s := everything("192.168.1.10:9000")
+	s.Synapse.HostPort = 0
+	if got := Upstream(s); got != "192.168.1.10:9000" {
+		t.Errorf("own port = %s", got)
+	}
+	// A service without a port can only be reached by name.
+	s = everything("192.168.1.10")
+	s.Push.HostPort = 0
+	if c, _ := Generate("caddy", s); !c.ByName || !strings.Contains(c.Text, "honeycomb-sygnal:5000") {
+		t.Errorf("unpublished Sygnal:\n%s", c.Text)
+	}
+	s = everything("fd00::10")
+	if got := Upstream(s); got != "[fd00::10]:8008" {
+		t.Errorf("IPv6 = %s", got)
+	}
+}

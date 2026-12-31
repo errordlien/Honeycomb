@@ -289,7 +289,7 @@
       <label>
         <span>Synapse port on this machine</span>
         <input type="number" bind:value={options.synapseHostPort} />
-        <small>Where your reverse proxy sends Matrix traffic. The old server's port is free once it's stopped.</small>
+        <small>For a reverse proxy that goes through the server's address. The old server's port is free once it's stopped.</small>
       </label>
       <label>
         <span>Files owned by user ID</span>
