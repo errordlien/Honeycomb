@@ -30,6 +30,10 @@ const HoneycombRedirectPath = "api/auth/callback"
 // MASBase is the MAS config Honeycomb generates before Advanced overrides.
 func MASBase(s settings.Settings) map[string]any {
 	a := s.Auth
+	oldPasswords := map[string]any{"version": 1, "algorithm": "bcrypt", "unicode_normalization": true}
+	if a.Secrets.PasswordPepper != "" {
+		oldPasswords["secret"] = a.Secrets.PasswordPepper
+	}
 	keys := []any{}
 	for i, k := range a.Secrets.Keys {
 		keys = append(keys, map[string]any{"kid": fmt.Sprintf("honeycomb-%d", i+1), "key": k})
@@ -75,7 +79,7 @@ func MASBase(s settings.Settings) map[string]any {
 			// Version 1 checks passwords moved over from Synapse (bcrypt,
 			// NFKC-normalised like Synapse did); new ones use argon2id.
 			"schemes": []any{
-				map[string]any{"version": 1, "algorithm": "bcrypt", "unicode_normalization": true},
+				oldPasswords,
 				map[string]any{"version": 2, "algorithm": "argon2id"},
 			},
 			"minimum_complexity": 3,

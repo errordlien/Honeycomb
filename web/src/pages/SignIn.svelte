@@ -171,10 +171,19 @@
           <label class="check inline"><input type="checkbox" bind:checked={p.enabled} /><span>On</span></label>
           <button class="danger" onclick={() => providers.splice(i, 1)}>Remove</button>
         </div>
-        <div class="notice">
-          In the provider, create an OAuth2/OpenID application with this redirect address:
-          <code class="copy">{redirect(p.id)}</code>
-        </div>
+        {#if info.imported[p.id]}
+          <div class="notice">
+            Filled in from the settings Synapse signs people in with now, so accounts already linked stay linked. In the
+            application you already have at the provider, add this redirect address next to the old one:
+            <code class="copy">{redirect(p.id)}</code>
+            {#each info.imported[p.id] as note}<p class="small">{note}</p>{/each}
+          </div>
+        {:else}
+          <div class="notice">
+            In the provider, create an OAuth2/OpenID application with this redirect address:
+            <code class="copy">{redirect(p.id)}</code>
+          </div>
+        {/if}
         <div class="grid">
           <label><span>Button name</span><input type="text" bind:value={p.name} /></label>
           <label>

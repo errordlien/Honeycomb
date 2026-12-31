@@ -337,10 +337,37 @@ if [ "${SKIP_MAS:-0}" != 1 ]; then
   OLD=$(login "http://127.0.0.1:$SYNAPSE_PORT" alice-password-1 | token)
   whoami "$OLD" | grep -q '@alice:honeycomb.test' || fail "no Synapse session before MAS"
 
-  step "Moving sign-in to MAS (accounts are copied with syn2mas)"
+  step "What an imported server can bring: its own provider, a phone number, links to an earlier MAS"
+  synsql() { docker exec honeycomb-postgres psql -U synapse -d synapse -At -v ON_ERROR_STOP=1 -c "$1"; }
+  OIDC=$(api "$B/api/config/synapse" | python3 -c '
+import json,sys
+print(json.load(sys.stdin)["yaml"])
+print("""enable_3pid_changes: true
+password_config: {enabled: true}
+oidc_providers:
+  - {idp_id: authentik, idp_name: Old Authentik, issuer: "https://sso.honeycomb.test/application/o/old/", client_id: old, client_secret: old-secret, scopes: [openid, profile, email], discover: false, authorization_endpoint: "https://sso.honeycomb.test/a", token_endpoint: "https://sso.honeycomb.test/t", userinfo_endpoint: "https://sso.honeycomb.test/u", user_profile_method: userinfo_endpoint, user_mapping_provider: {config: {localpart_template: "{{ user.preferred_username }}"}}}""")')
+  result=$(api -X POST "$B/api/config/synapse/apply" -d "$(payload "$OIDC" 'old provider')" | job_wait)
+  okj "$result" || { echo "$result"; fail "Synapse didn't take its own provider"; }
+  synsql "INSERT INTO user_threepids (user_id, medium, address, validated_at, added_at) VALUES ('@alice:honeycomb.test', 'msisdn', '61400000000', 1, 1)" >/dev/null
+  synsql "INSERT INTO user_external_ids (auth_provider, external_id, user_id) VALUES ('oidc-authentik', 'alice-sub', '@alice:honeycomb.test'), ('oauth-delegated', '01JAAAAAAAAAAAAAAAAAAAAAAA', '@alice:honeycomb.test')" >/dev/null
   AUTH="{\"publicUrl\":\"https://auth.honeycomb.test/\",\"passwords\":true,\"hostPort\":$MAS_PORT,\"providers\":[]}"
-  result=$(api -X POST "$B/api/auth/enable" -d "$AUTH" | job_wait)
+
+  step "Moving without that provider is refused, and says why"
+  result=$(api -X POST "$B/api/auth/enable" -d "$AUTH" | job_wait); echo "$result"
+  okj "$result" && fail "linked accounts would have been lost"
+  echo "$result" | grep -q "error:.*oidc-authentik" || fail "the reason is hidden"
+  whoami "$OLD" | grep -q '@alice:honeycomb.test' || fail "Synapse down after a refused move"
+
+  step "Moving sign-in to MAS (accounts are copied with syn2mas)"
+  IMPORTED=$(api "$B/api/auth" | python3 -c '
+import json,sys
+a=json.load(sys.stdin); p=a["providers"]
+assert len(p)==1 and p[0]["synapseIdpId"]=="oidc-authentik" and a["hasSecret"][p[0]["id"]] and p[0]["id"] in a["imported"], a
+print(json.dumps(p))') || fail "Synapse's provider isn't on the Sign-in page"
+  result=$(api -X POST "$B/api/auth/enable" -d "${AUTH/\"providers\":\[\]/\"providers\":$IMPORTED}" | job_wait)
   echo "$result"; okj "$result" || fail "moving to MAS failed"
+  [ "$(docker exec honeycomb-postgres psql -U synapse -d mas -At -c "SELECT count(*) FROM upstream_oauth_links WHERE subject = 'alice-sub' AND user_id IS NOT NULL")" = 1 ] || fail "alice's link to the provider was lost"
+  sudo -n test -e "$DATA/mas/.syn2mas.yaml" 2>/dev/null && fail "syn2mas's config was left behind"
   api "$B/api/services" | python3 -c '
 import json,sys
 m={x["name"]:x for x in json.load(sys.stdin)["services"]}["mas"]

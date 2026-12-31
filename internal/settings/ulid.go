@@ -2,6 +2,7 @@ package settings
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"strings"
 	"time"
 )
@@ -20,6 +21,22 @@ func NewULID() string {
 	if _, err := rand.Read(b[6:]); err != nil {
 		panic(err)
 	}
+	return encodeULID(b)
+}
+
+// StableULID returns the same ULID for the same name every time.
+func StableULID(name string) string {
+	b := sha256.Sum256([]byte(name))
+	// A fixed date (1 January 2026), so it reads as an ordinary ULID.
+	ms := uint64(1767225600000)
+	for i := 5; i >= 0; i-- {
+		b[i] = byte(ms)
+		ms >>= 8
+	}
+	return encodeULID([16]byte(b[:16]))
+}
+
+func encodeULID(b [16]byte) string {
 	// 128 bits -> 26 characters, 5 bits each, the first carrying 3.
 	var out [26]byte
 	var acc uint64

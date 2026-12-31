@@ -84,6 +84,18 @@ matrix_authentication_service: {enabled: true}
 	}
 }
 
+func TestParseSynapseOldMASLeftovers(t *testing.T) {
+	s := ParseSynapse(parse(t, `
+server_name: example.com
+matrix_authentication_service: {enabled: false, secret: x}
+experimental_features: {msc3861: {enabled: false}, msc3266_enabled: true}
+`), "/data/homeserver.yaml")
+	exp, _ := s.Carried["experimental_features"].(map[string]any)
+	if s.Carried["matrix_authentication_service"] != nil || exp["msc3861"] != nil || exp["msc3266_enabled"] != true || len(s.Blockers) != 0 {
+		t.Fatalf("%v %v", s.Carried, s.Blockers)
+	}
+}
+
 func TestParseRegistration(t *testing.T) {
 	r, err := ParseRegistration(parse(t, `
 id: whatsapp

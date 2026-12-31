@@ -78,7 +78,8 @@ func (s *Server) enableAuth(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	next := req.merge(s.Settings.Get().Auth)
+	form, _ := s.Stack.SignInForm()
+	next := req.merge(form)
 	s.startJob(w, "Move sign-in to MAS", func(ctx context.Context, log func(string, ...any)) error {
 		return s.Stack.EnableAuth(ctx, next, log)
 	})
@@ -93,7 +94,8 @@ func (s *Server) putAuth(w http.ResponseWriter, r *http.Request) {
 	cur := s.Settings.Get().Auth
 	if !cur.Enabled {
 		// Before MAS is on, the form is only saved.
-		next := req.merge(cur)
+		form, _ := s.Stack.SignInForm()
+		next := req.merge(form)
 		next.Enabled = false
 		probe := s.Settings.Get()
 		probe.Auth = next

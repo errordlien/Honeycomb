@@ -219,6 +219,7 @@ export interface AuthInfo {
   health: string;
   redirectUrl: string;
   hasSecret: Record<string, boolean>;
+  imported: Record<string, string[]>;
 }
 
 export interface PushInfo {

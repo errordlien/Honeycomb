@@ -121,6 +121,7 @@ The **Sign-in** page moves sign-in from Synapse to [Matrix Authentication Servic
 
 - Pick the **sign-in address**, its own hostname such as `https://auth.example.com/`. Point it at your server and add the lines from the **Proxy** page first: the sign-in host, plus the old-style login routes (`/_matrix/client/*/login`, `logout`, `refresh`) on your Matrix host.
 - **Providers**: add one, copy the redirect address it shows into the provider (in Authentik, an OAuth2/OpenID provider and application), then paste the issuer, client ID and secret. **Test the issuer** checks the provider from your server and catches the usual mistakes, like a missing trailing slash or a provider that only signs with HS256.
+- If Synapse already signs people in through a provider (after an import, for example), that provider is filled in for you. Add the redirect address it shows to the application you already have at the provider, then move.
 - **Move sign-in to MAS** copies every account, password and signed-in device from Synapse, so nobody has to sign in again. Synapse stops for about a minute. If anything fails, Synapse starts again as it was. It's one-way: once accounts live in MAS, Synapse can't take them back.
 - After that, provider and password changes restart MAS with the usual checks and rollback, and MAS has its own page in **Advanced**.
 - Open sign-up and invite tokens on the **Settings** page apply to password accounts in MAS. People who sign in through a provider get an account the first time.
