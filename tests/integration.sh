@@ -295,6 +295,10 @@ print(len(found), len({r for r,_ in found}))'; }
   [ "$(echo "$OUT" | jq_py '" ".join([d["output"].strip()] + [f["name"] for f in d["files"]])')" = "3 a.xlsx" ] || fail "the sandbox answered something else"
   [ -z "$(docker ps -aq --filter label=net.hive.honeycomb.sandbox)" ] || fail "a sandbox is left over"
   [ -z "$(sudo ls "$DATA/sandbox")" ] || fail "files from a run are left on disk"
+  curl -sS "$B/_honeycomb/client/v1/info" | grep -q '"office":1' || fail "info doesn't offer work on documents"
+  STEP='{"language":"bash","session":"integration-0123456789","code":"cat note 2>/dev/null; echo kept > note; echo x > outputs/x.txt"}'
+  capi -X POST "$B/_honeycomb/client/v1/sandbox/run" -d "$STEP" | grep -q '"fresh":true' || fail "a new folder isn't new"
+  capi -X POST "$B/_honeycomb/client/v1/sandbox/run" -d "$STEP" | grep -q '"output":"kept' || fail "the folder didn't last"
   # What the search engines answer to a test machine varies, so only that it asked them.
   capi "$B/_honeycomb/client/v1/search?q=brisbane" | tee /dev/stderr | head -c 2000 | grep -q '"results":' || fail "search didn't answer"
   # A SearXNG the admin has already, as it comes and then set up for programs.

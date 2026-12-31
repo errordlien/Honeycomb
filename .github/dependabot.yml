@@ -138,6 +138,21 @@ updates:
       sandbox:
         patterns: ['*']
 
+  - package-ecosystem: npm
+    directory: /internal/sandbox/image
+    schedule:
+      interval: weekly
+      time: '05:00'
+      timezone: Australia/Brisbane
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: Update
+    assignees: [errordlien]
+    groups:
+      sandbox:
+        patterns: ['*']
+
   - package-ecosystem: github-actions
     directory: /
     schedule:

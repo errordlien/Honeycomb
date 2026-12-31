@@ -237,9 +237,18 @@ func (m *Manager) EnableSandbox(ctx context.Context, enabled bool, log func(stri
 	}
 	_, err := m.settings.Update(func(cur *settings.Settings) error { cur.Tools.Sandbox = enabled; return nil })
 	if err == nil {
+		if !enabled {
+			m.Sandbox.Forget()
+		}
 		log("The code sandbox is %s", onOff(enabled))
 	}
 	return err
+}
+
+// SandboxReady says whether code can run now. After an update it can't until the
+// new image is here, and people's apps should use what they have themselves.
+func SandboxReady(s settings.Settings) bool {
+	return s.Tools.Sandbox && s.Tools.SandboxImage == sandbox.Image()
 }
 
 // ensureSandbox gets the image this Honeycomb uses, and drops the one before it.
@@ -299,16 +308,22 @@ except OSError:
     pass
 if os.getuid() == 0:
     out.append("root")
-import pandas
+import pandas, subprocess, sys
+# What documents need: LibreOffice, and Anthropic's scripts.
+with open("a.html", "w") as f:
+    f.write("<p>Hello</p>")
+made = subprocess.run([sys.executable, "/skills/docx/scripts/office/soffice.py", "--headless", "--convert-to", "pdf", "a.html"], capture_output=True, text=True)
+if not os.path.exists("a.pdf"):
+    out.append("no LibreOffice: " + made.stderr[-300:])
 print("reached", out)`
 	res, err := m.Sandbox.Run(ctx, "", sandbox.Job{Language: "python", Code: code}, nil)
 	if err != nil {
 		return ToolTest{Detail: "It didn't work: " + err.Error()}
 	}
 	if strings.TrimSpace(res.Output) != "reached []" {
-		return ToolTest{Detail: "It ran, but isn't closed off the way it should be: " + res.Output}
+		return ToolTest{Detail: "It ran, but something isn't the way it should be: " + res.Output}
 	}
-	detail := "Code runs, and couldn't reach the network or change anything outside its own folder. It's isolated by "
+	detail := "Code and LibreOffice run, and code couldn't reach the network or change anything outside its own folder. It's isolated by "
 	if m.Sandbox.Strong() {
 		return ToolTest{OK: true, Detail: detail + "gVisor."}
 	}

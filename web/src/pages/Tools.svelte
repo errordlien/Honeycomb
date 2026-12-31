@@ -82,14 +82,15 @@
       <span class={['pill', info.sandbox ? 'good' : 'warn']}>{info.sandbox ? 'On' : 'Off'}</span>
     </div>
     <p>
-      Lets a model run Python, JavaScript and shell commands to work on data, draw charts and check its own code. Each run
-      gets a container of its own, which is removed when it ends.
+      Lets a model run Python, JavaScript and shell commands to work on data, draw charts and check its own code, and to
+      change Word, Excel, PowerPoint and PDF files with LibreOffice and Anthropic's own tools. Each run gets a container of
+      its own, which is removed when it ends.
     </p>
     <ul>
       <li>It has no network, so it can't reach the internet, your home network or your other services.</li>
-      <li>It sees only the files sent with that run, never Honeycomb's or anyone else's.</li>
-      <li>It can use 1 GB of memory and two processor cores, for five minutes at most.</li>
-      <li>Code and files are sent here to run and deleted afterwards. The activity log notes who ran code, not what it was.</li>
+      <li>It sees only the files sent from that chat, never Honeycomb's or anyone else's.</li>
+      <li>It can use 2 GB of memory and two processor cores, for five minutes at most.</li>
+      <li>Code and files are sent here to run. A chat's folder is deleted two hours after its last use, the rest at once. The activity log notes who ran code, not what it was.</li>
     </ul>
     <p class="muted small">
       Containers share this server's Linux kernel, so a hole in the kernel could let code out. If you give accounts to
@@ -97,7 +98,7 @@
       for Docker first. Honeycomb uses it when it's there, and Test says which one you have.
     </p>
     {@render controls('sandbox', info.sandbox, 'the sandbox')}
-    {#if !info.sandbox}<p class="muted small">This downloads a few hundred MB the first time.</p>{/if}
+    {#if !info.sandbox}<p class="muted small">This downloads about 1 GB the first time.</p>{/if}
   </div>
 
   <div class="card">

@@ -2,8 +2,11 @@ package sandbox
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +22,7 @@ type fake struct {
 	mu      sync.Mutex
 	specs   []docker.ContainerSpec
 	seen    string // the job a container found
+	folder  string // and what was kept for it
 	reply   string
 	code    int
 	removed []string
@@ -36,6 +40,8 @@ func (f *fake) Create(_ context.Context, s docker.ContainerSpec) (string, error)
 	job, _ := os.ReadFile(filepath.Join(dir, "job.json"))
 	code, _ := os.ReadFile(filepath.Join(dir, "code"))
 	file, _ := os.ReadFile(filepath.Join(dir, "files", "a.csv"))
+	folder, _ := os.ReadFile(filepath.Join(dir, "folder.tgz"))
+	f.folder = string(folder)
 	f.seen = string(job) + string(code) + string(file)
 	return s.Name, nil
 }
@@ -66,7 +72,7 @@ func TestRun(t *testing.T) {
 	if err != nil || res.Output != "hi" || string(res.Files[0].Data) != "b" {
 		t.Fatal(res, err)
 	}
-	if f.seen != `{"language":"python","seconds":60}print()1,2` {
+	if f.seen != `{"keep":false,"language":"python","look":[],"seconds":60}print()1,2` {
 		t.Error("the container found", f.seen)
 	}
 	s := f.specs[0]
@@ -176,6 +182,71 @@ func TestReal(t *testing.T) {
 			t.Errorf("%+v", res)
 		}
 	})
+	t.Run("documents", func(t *testing.T) {
+		t.Parallel()
+		// The way Claude's own instructions say: unpack, change the parts, pack,
+		// check, and look at the pages, a step at a time in one folder.
+		step := func(language, code string, look ...string) *Result {
+			t.Helper()
+			res, err := r.Run(t.Context(), "@d:x", Job{Language: language, Code: code, Seconds: 120, Session: "documents-0123456789", Look: look}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.ExitCode != 0 || !res.Kept {
+				t.Fatalf("%+v", res)
+			}
+			return res
+		}
+		res := step("python", `from docx import Document
+from PIL import Image
+Image.new("RGB", (60, 30), "red").save("old.png"); Image.new("RGB", (60, 30), "green").save("new.png")
+d = Document(); d.add_paragraph("Brisbane"); d.add_picture("old.png"); d.save("in.docx")
+import matplotlib.pyplot as plt
+plt.plot([1, 2]); plt.show()`, "outputs/chart-1.png")
+		if !res.Fresh || names(res) != "outputs/chart-1.png" || len(res.Looks) != 1 {
+			t.Errorf("%+v", res)
+		}
+		res = step("bash", `set -e
+test -s /skills/docx/LICENSE.txt; cat /skills/{docx,pptx,xlsx,pdf}/SKILL.md > /dev/null
+pandoc -t markdown in.docx
+python -c "import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall('unpacked')" in.docx
+python /skills/docx/scripts/merge_runs.py unpacked/`)
+		if res.Fresh || !strings.Contains(res.Output, "Brisbane") || len(res.Files) != 0 {
+			t.Errorf("%+v", res)
+		}
+		res = step("bash", `set -e
+cp new.png unpacked/word/media/image1.png
+sed -i s/Brisbane/Queensland/ unpacked/word/document.xml
+(cd unpacked && zip -qXrDy ../outputs/out.docx .)
+python /skills/docx/scripts/office/validate.py outputs/out.docx --original in.docx
+python /skills/docx/scripts/office/soffice.py --headless --convert-to pdf outputs/out.docx
+pdftoppm -jpeg -r 100 out.pdf page
+pdftotext out.pdf -; touch /tmp/fine`, "/work/page-*.jpg", "nothing.png")
+		if names(res) != "outputs/out.docx" || len(res.Looks) != 1 || !strings.Contains(res.Output, "PASSED") || !strings.Contains(res.Output, "Queensland") || strings.Join(res.NotShown, " ") != "nothing.png" {
+			t.Errorf("%+v", res)
+		}
+		res = step("javascript", `import sharp from 'sharp';
+const pptxgen = require('pptxgenjs'), docx = require('docx');
+const p = new pptxgen(), s = p.addSlide();
+s.addText('Hello', { x: 1, y: 1, w: 5, h: 1, isTextBox: true });
+await p.writeFile({ fileName: 'outputs/deck.pptx' });
+await sharp({ create: { width: 9, height: 9, channels: 3, background: 'red' } }).png().toFile('dot.png');`)
+		if names(res) != "outputs/deck.pptx" {
+			t.Errorf("%+v", res)
+		}
+		res = step("bash", `set -e
+python /skills/pptx/scripts/slide_text.py outputs/deck.pptx
+python /skills/pptx/scripts/office/validate.py outputs/deck.pptx
+python /skills/pptx/scripts/thumbnail.py outputs/deck.pptx thumbs
+python -c "import openpyxl; w = openpyxl.Workbook(); w.active['A1'] = 2; w.active['B1'] = '=A1*21'; w.save('outputs/sum.xlsx')"
+python /skills/xlsx/scripts/recalc.py outputs/sum.xlsx 60
+python -c "import openpyxl; print('is', openpyxl.load_workbook('outputs/sum.xlsx', data_only=True).active['B1'].value)"
+markitdown outputs/sum.xlsx; qpdf --check out.pdf; fc-match Calibri; fc-match "Bookman Old Style"; tesseract --version | head -1
+python -c "import pdfplumber, pypdfium2, pdf2image, pytesseract"`, "thumbs.jpg")
+		if names(res) != "outputs/sum.xlsx" || !strings.Contains(res.Output, "is 42") || !strings.Contains(res.Output, "Carlito") || len(res.Looks) != 1 {
+			t.Errorf("%+v", res)
+		}
+	})
 	t.Run("late", func(t *testing.T) {
 		t.Parallel()
 		if res := run("bash", "echo hi; (while true; do date > left; sleep 0.1; done) & sleep 100", 2); !res.TimedOut || res.Output != "hi\n" || names(res) != "left" {
@@ -221,4 +292,80 @@ echo still here`, 20)
 		b, _ := json.Marshal(res)
 		t.Log(string(b), err)
 	})
+}
+
+func TestFolders(t *testing.T) {
+	dir := t.TempDir()
+	f := &fake{reply: `{"output":"hi","fresh":true,"kept":true,"folder":"Yg==","looks":[{"name":"p.png","data":"Yg=="}]}`}
+	r := New(f, dir, dir)
+	const session = "0123456789abcdef"
+	run := func(user, session string) *Result {
+		t.Helper()
+		res, err := r.Run(t.Context(), user, Job{Language: "bash", Code: "x", Session: session, Look: []string{"p.png"}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if res := run("@a:x", session); !res.Kept || string(res.Looks[0].Data) != "b" {
+		t.Errorf("%+v", res)
+	}
+	if !strings.Contains(f.seen, `"keep":true`) || !strings.Contains(f.seen, `"look":["p.png"]`) || f.folder != "" {
+		t.Error("the first found", f.seen, f.folder)
+	}
+	if run("@a:x", session); f.folder != "b" {
+		t.Error("the second didn't find the folder")
+	}
+	if run("@b:x", session); f.folder != "" {
+		t.Error("someone else found it")
+	}
+	// A run that failed leaves it as it was.
+	f.reply, f.code = "", 137
+	if _, err := r.Run(t.Context(), "@a:x", Job{Language: "bash", Code: "x", Session: session}, nil); err == nil {
+		t.Error("no error")
+	}
+	f.reply, f.code = `{"kept":false}`, 0
+	if run("@a:x", session); f.folder != "b" {
+		t.Error("gone after a run that failed")
+	}
+	if run("@a:x", session); f.folder != "" {
+		t.Error("kept, though the container couldn't")
+	}
+
+	f.reply = `{"kept":true,"folder":"Yg=="}`
+	for i := range foldersEach + 3 {
+		run("@a:x", fmt.Sprintf("0123456789abcdef-%d", i))
+	}
+	count := func() int { left, _ := os.ReadDir(filepath.Join(dir, "kept")); return len(left) }
+	if n := count(); n != foldersEach+1 { // and the other person's
+		t.Error("folders kept:", n)
+	}
+	r.Forget()
+	if n := count(); n != 0 {
+		t.Error("left after forgetting:", n)
+	}
+	// Turned off halfway through a run.
+	f.hold = make(chan struct{})
+	began, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		r.Run(context.Background(), "@a:x", Job{Language: "bash", Code: "x", Session: session}, func() { close(began) })
+	}()
+	<-began
+	r.Forget()
+	close(f.hold)
+	<-ended
+	if n := count(); n != 0 {
+		t.Error("kept by a run that was going:", n)
+	}
+	f.hold = nil
+	// A full disk loses the folder and not the result.
+	sum := sha256.Sum256([]byte("@a:x\x00" + session))
+	os.MkdirAll(filepath.Join(dir, "kept", hex.EncodeToString(sum[:16])+".tgz.next"), 0o700)
+	if res := run("@a:x", session); res.Kept {
+		t.Error("kept in a folder that can't be written to")
+	}
+	if _, err := r.Run(t.Context(), "", Job{Language: "bash", Code: "x", Session: "../../etc/passwd"}, nil); !errors.As(err, new(BadRequest)) {
+		t.Error(err)
+	}
 }

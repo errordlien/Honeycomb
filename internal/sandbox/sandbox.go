@@ -1,6 +1,8 @@
 // Package sandbox runs code that a model wrote, for people's AI apps. Each run
 // gets a container of its own with no network, no rights and nothing of the
-// server's in it, and the container is gone afterwards.
+// server's in it, and the container is gone afterwards. Work that takes several
+// runs, like changing a document and looking at the result, can keep its folder
+// for a while.
 package sandbox
 
 import (
@@ -61,11 +63,12 @@ const (
 	MaxSeconds     = 300
 	defaultSeconds = 60
 
-	memory   = 1 << 30
+	// LibreOffice needs a few hundred MB, beside the files.
+	memory   = 2 << 30
 	workMB   = 512
 	cpus     = 2
 	pids     = 128
-	maxReply = 48 << 20 // 30 MB of files as base64, and room for the rest
+	maxReply = 96 << 20 // files, pictures and a folder as base64, and room for the rest
 
 	// atOnce runs for everyone, perPerson for each. Others wait.
 	atOnce    = 3
@@ -95,6 +98,12 @@ type Job struct {
 	Code     string `json:"code"`
 	Files    []File `json:"files"`
 	Seconds  int    `json:"seconds"` // 60 if left out
+	// Session is a name the app makes up. Runs with the same one, for the same
+	// person, go on in the folder the last one left, and give back only what's
+	// in outputs.
+	Session string `json:"session"`
+	// Look names pictures in the folder that the model wants to see afterwards.
+	Look []string `json:"look"`
 }
 
 // Result is what came of it.
@@ -109,6 +118,23 @@ type Result struct {
 	// many or too big.
 	Files   []File   `json:"files"`
 	LeftOut []string `json:"leftOut"`
+	// Looks are the pictures the job asked for, and NotShown the names of those
+	// that weren't there or were too much.
+	Looks    []File   `json:"looks,omitempty"`
+	NotShown []string `json:"notShown,omitempty"`
+	// Fresh says a session's folder was empty at the start, and Kept that it's
+	// there for the next run.
+	Fresh bool `json:"fresh,omitempty"`
+	Kept  bool `json:"kept,omitempty"`
+	// Already names files sent again that were left as they are in the folder,
+	// where they've been worked on. Taking one out there first gets it afresh.
+	Already []string `json:"already,omitempty"`
+}
+
+// answer is a Result with what only this server needs.
+type answer struct {
+	Result
+	Folder []byte `json:"folder"`
 }
 
 // Docker is what it needs of the Docker client.
@@ -133,15 +159,18 @@ type Runner struct {
 	mine  map[string]chan struct{}
 	// plain is set once Docker turned out not to have gVisor.
 	plain bool
+
+	folders folders
 }
 
 // New keeps files on their way in below local, which Docker knows as host.
 func New(d Docker, local, host string) *Runner {
-	return &Runner{docker: d, local: local, host: host, slots: make(chan struct{}, atOnce), mine: map[string]chan struct{}{}}
+	return &Runner{docker: d, local: local, host: host, slots: make(chan struct{}, atOnce), mine: map[string]chan struct{}{}, folders: folders{dir: filepath.Join(local, "kept")}}
 }
 
 // Clean removes what's left from before Honeycomb last stopped.
 func (r *Runner) Clean(ctx context.Context) {
+	r.folders.clear()
 	os.RemoveAll(r.local)
 	all, err := r.docker.List(ctx)
 	if err != nil {
@@ -154,7 +183,13 @@ func (r *Runner) Clean(ctx context.Context) {
 	}
 }
 
-var nameRe = regexp.MustCompile(`^[^/\\\x00-\x1f]{1,150}$`)
+// Forget deletes the folders that were kept for more runs.
+func (r *Runner) Forget() { r.folders.clear() }
+
+var (
+	nameRe    = regexp.MustCompile(`^[^/\\\x00-\x1f]{1,150}$`)
+	sessionRe = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
+)
 
 func (j *Job) check() error {
 	switch j.Language {
@@ -174,6 +209,12 @@ func (j *Job) check() error {
 	j.Seconds = min(j.Seconds, MaxSeconds)
 	if len(j.Files) > MaxFiles {
 		return BadRequest(fmt.Sprintf("that's more than %d files", MaxFiles))
+	}
+	if j.Session != "" && !sessionRe.MatchString(j.Session) {
+		return BadRequest("a session is 16 to 64 letters and digits")
+	}
+	if len(j.Look) > MaxFiles {
+		return BadRequest(fmt.Sprintf("that's more than %d pictures to look at", MaxFiles))
 	}
 	total, seen := 0, map[string]bool{}
 	for _, f := range j.Files {
@@ -217,6 +258,16 @@ func (r *Runner) Run(ctx context.Context, user string, job Job, started func()) 
 	r.mu.Unlock()
 	waiting, stop := context.WithTimeout(ctx, patience)
 	defer stop()
+	// Two runs in one folder would undo each other's work.
+	var kept *folder
+	if job.Session != "" {
+		kept = r.folders.of(user, job.Session)
+		defer r.folders.done(kept)
+		if err := take(waiting, kept.turn); err != nil {
+			return nil, err
+		}
+		defer func() { <-kept.turn }()
+	}
 	if err := take(waiting, mine); err != nil {
 		return nil, err
 	}
@@ -234,6 +285,11 @@ func (r *Runner) Run(ctx context.Context, user string, job Job, started func()) 
 	defer os.RemoveAll(dir)
 	if err := write(dir, job); err != nil {
 		return nil, fmt.Errorf("couldn't write the code to disk: %w", err)
+	}
+	if kept != nil {
+		if err := kept.lend(filepath.Join(dir, "folder.tgz")); err != nil {
+			return nil, fmt.Errorf("couldn't get the folder from last time: %w", err)
+		}
 	}
 	// The container stops the code by itself. This is for when it can't.
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(job.Seconds)*time.Second+time.Minute)
@@ -262,14 +318,22 @@ func (r *Runner) Run(ctx context.Context, user string, job Job, started func()) 
 	if err != nil {
 		return nil, fmt.Errorf("couldn't read what the sandbox made: %w", err)
 	}
-	var res Result
+	var res answer
 	if json.Unmarshal(out, &res) != nil {
 		if code == 137 {
 			return nil, BadRequest(fmt.Sprintf("the code used more than the %d MB of memory there is, which its files count towards", memory>>20))
 		}
 		return nil, fmt.Errorf("the sandbox stopped without a result (exit code %d)", code)
 	}
-	return &res, nil
+	if kept != nil {
+		if err := kept.save(res.Folder); err != nil {
+			// What it made is still worth having.
+			log.Printf("Sandbox: couldn't keep a folder: %v", err)
+			kept.save(nil) // the one from before is out of date
+			res.Kept = false
+		}
+	}
+	return &res.Result, nil
 }
 
 // write puts a job where the container can read it. The code runs as a user
@@ -278,7 +342,7 @@ func write(dir string, job Job) error {
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return err
 	}
-	about, _ := json.Marshal(map[string]any{"language": job.Language, "seconds": job.Seconds})
+	about, _ := json.Marshal(map[string]any{"language": job.Language, "seconds": job.Seconds, "keep": job.Session != "", "look": append([]string{}, job.Look...)})
 	files := map[string][]byte{"job.json": about, "code": []byte(job.Code)}
 	for _, f := range job.Files {
 		files[filepath.Join("files", f.Name)] = f.Data
