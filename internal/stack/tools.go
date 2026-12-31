@@ -245,6 +245,25 @@ func (m *Manager) EnableSandbox(ctx context.Context, enabled bool, log func(stri
 	return err
 }
 
+// EnableSandboxInternet lets code in the sandbox reach sites that the person who
+// runs it allowed, or stops that. It stays off if the sandbox could reach more.
+func (m *Manager) EnableSandboxInternet(ctx context.Context, enabled bool, log func(string, ...any)) error {
+	if enabled {
+		if !SandboxReady(m.settings.Get()) {
+			return errors.New("turn the code sandbox on first, and wait for its download")
+		}
+		log("Trying it out")
+		if t := m.TestSandboxInternet(ctx); !t.OK {
+			return errors.New(t.Detail)
+		}
+	}
+	_, err := m.settings.Update(func(cur *settings.Settings) error { cur.Tools.SandboxInternet = enabled; return nil })
+	if err == nil {
+		log("Internet for the code sandbox is %s", onOff(enabled))
+	}
+	return err
+}
+
 // SandboxReady says whether code can run now. After an update it can't until the
 // new image is here, and people's apps should use what they have themselves.
 func SandboxReady(s settings.Settings) bool {
@@ -328,6 +347,46 @@ print("reached", out)`
 		return ToolTest{OK: true, Detail: detail + "gVisor."}
 	}
 	return ToolTest{OK: true, Detail: detail + "Docker."}
+}
+
+// TestSandboxInternet reaches one site, and tries to reach what it shouldn't:
+// other sites, the internet by itself, and this server.
+func (m *Manager) TestSandboxInternet(ctx context.Context) ToolTest {
+	const code = `import ipaddress, os, socket, urllib.error, urllib.request
+out = []
+try:
+    urllib.request.urlopen("https://pypi.org/simple/pip/", timeout=30).read(100)
+except Exception as e:
+    out.append(f"not pypi.org ({e})")
+try:
+    urllib.request.urlopen("https://example.com/", timeout=10)
+    out.append("a site that wasn't allowed")
+except OSError:
+    pass
+# Some versions of Docker would pass on names, and what's hidden in them.
+try:
+    socket.gethostbyname("example.com")
+    out.append("names of other sites")
+except OSError:
+    pass
+# The first address of a Docker network is usually the server itself.
+own = ipaddress.ip_interface(socket.gethostbyname("internet") + "/16").network
+for host, name in (("1.1.1.1", "the internet, past the gate"), (str(own[1]), "this server"), ("172.17.0.1", "this server")):
+    for port in (22, 53, 80, 443, 2375, 8080):
+        try:
+            socket.create_connection((host, port), 0.5).close()
+            out.append(f"{name} ({host}:{port})")
+        except OSError:
+            pass
+print("reached", out)`
+	res, err := m.Sandbox.Run(ctx, "", sandbox.Job{Language: "python", Code: code, Sites: []string{"pypi.org"}}, nil)
+	if err != nil {
+		return ToolTest{Detail: "It didn't work: " + err.Error()}
+	}
+	if strings.TrimSpace(res.Output) != "reached []" || strings.Join(res.Refused, " ") != "example.com" {
+		return ToolTest{Detail: "It ran, but something isn't the way it should be: " + res.Output}
+	}
+	return ToolTest{OK: true, Detail: "Code reached the one site it was allowed. It couldn't reach another site, or this server."}
 }
 
 // TestSearch looks something up.

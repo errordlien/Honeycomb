@@ -3,7 +3,7 @@
   import { followJob, get, post, type Job, type ToolTest, type ToolsInfo } from '../lib/api';
   import JobLog from '../lib/JobLog.svelte';
 
-  type Tool = 'sandbox' | 'search';
+  type Tool = 'sandbox' | 'internet' | 'search';
 
   let info = $state<ToolsInfo | null>(null);
   let job = $state<Job | null>(null);
@@ -82,12 +82,12 @@
       <span class={['pill', info.sandbox ? 'good' : 'warn']}>{info.sandbox ? 'On' : 'Off'}</span>
     </div>
     <p>
-      Lets a model run Python, JavaScript and shell commands to work on data, draw charts and check its own code, and to
-      change Word, Excel, PowerPoint and PDF files with LibreOffice and Anthropic's own tools. Each run gets a container of
+      Lets a model run Python, JavaScript, PowerShell, Terraform and shell commands to work on data, draw charts and check its
+      own code, and to change Word, Excel, PowerPoint and PDF files with LibreOffice and Anthropic's own tools. Each run gets a container of
       its own, which is removed when it ends.
     </p>
     <ul>
-      <li>It has no network, so it can't reach the internet, your home network or your other services.</li>
+      <li>It has no network, so it can't reach the internet, your home network or your other services. You can let it reach some of the internet below.</li>
       <li>It sees only the files sent from that chat, never Honeycomb's or anyone else's.</li>
       <li>It can use 2 GB of memory and two processor cores, for five minutes at most.</li>
       <li>Code and files are sent here to run. A chat's folder is deleted two hours after its last use, the rest at once. The activity log notes who ran code, not what it was.</li>
@@ -99,6 +99,26 @@
     </p>
     {@render controls('sandbox', info.sandbox, 'the sandbox')}
     {#if !info.sandbox}<p class="muted small">This downloads about 1 GB the first time.</p>{/if}
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <h2 class="grow">Internet for the sandbox</h2>
+      <span class={['pill', info.internet && info.sandbox ? 'good' : 'warn']}>{info.internet && info.sandbox ? 'On' : 'Off'}</span>
+    </div>
+    <p>
+      Lets code download what it needs, such as PowerShell modules, Terraform providers and Python packages, and check
+      commands against the real thing.
+    </p>
+    <ul>
+      <li>Swarm asks the person first, and names the sites. A run can reach those and no others.</li>
+      <li>It can't reach your home network, this server or your other services.</li>
+      <li>Code that has internet can also send out what it was given: the files and text that went with that run. So only sites a person trusts should be allowed.</li>
+      <li>A run with internet can use 4 GB of memory, for fifteen minutes at most. Two can run at once.</li>
+      <li>The sites see this server's address. The activity log notes who ran code and which sites it was allowed.</li>
+    </ul>
+    {#if info.sandbox}{@render controls('internet', info.internet, 'internet')}
+    {:else}<p class="muted small">Turn the code sandbox on first.</p>{/if}
   </div>
 
   <div class="card">

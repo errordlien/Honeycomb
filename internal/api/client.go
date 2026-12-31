@@ -77,7 +77,11 @@ func (s *Server) clientInfo(w http.ResponseWriter, r *http.Request) {
 		// from one run to the next.
 		"sandbox": on(stack.SandboxReady(st)),
 		"office":  on(stack.SandboxReady(st)),
-		"search":  on(st.Tools.Search),
+		// "powershell" is the sandbox having PowerShell and Terraform, and
+		// "internet" that runs there can be allowed to reach some sites.
+		"powershell": on(stack.SandboxReady(st)),
+		"internet":   on(stack.SandboxReady(st) && st.Tools.SandboxInternet),
+		"search":     on(st.Tools.Search),
 	})
 }
 

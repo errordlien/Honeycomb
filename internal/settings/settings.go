@@ -152,6 +152,8 @@ type Tools struct {
 	Sandbox bool `yaml:"sandbox"`
 	// SandboxImage is the one that was downloaded last, to clean up after.
 	SandboxImage string `yaml:"sandbox_image,omitempty"`
+	// SandboxInternet lets runs reach the sites the person allowed them.
+	SandboxInternet bool `yaml:"sandbox_internet,omitempty"`
 	// Search is web search through SearXNG.
 	Search       bool   `yaml:"search"`
 	SearchImage  string `yaml:"search_image"`

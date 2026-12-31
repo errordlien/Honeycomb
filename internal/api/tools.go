@@ -49,6 +49,10 @@ func (s *Server) runCode(w http.ResponseWriter, r *http.Request, user string) {
 		return
 	}
 	conn.SetReadDeadline(time.Time{})
+	if len(job.Sites) > 0 && !s.Settings.Get().Tools.SandboxInternet {
+		clientErr(w, http.StatusForbidden, "M_FORBIDDEN", "this server doesn't let code use the internet. Its admin can turn that on under AI tools")
+		return
+	}
 
 	// Once it starts, the answer is on its way: spaces, which JSON allows in
 	// front, and then the result. So a run that fails after that says so in an
@@ -57,7 +61,21 @@ func (s *Server) runCode(w http.ResponseWriter, r *http.Request, user string) {
 	begun, done, every := false, make(chan struct{}), beat
 	defer close(done)
 	started := func() {
-		s.Audit.AddLimited(audit.Entry{Who: user, From: s.remoteAddr(r), Action: "run code", Detail: job.Language, Result: audit.OK})
+		about := []string{job.Language}
+		for _, site := range job.Sites {
+			// An entry holds 300 letters, and every site has to be in there.
+			switch last := len(about) - 1; {
+			case last == 0 && !strings.Contains(about[0], ":"):
+				about[0] += ", with internet: " + site
+			case len(about[last])+len(site) < 290:
+				about[last] += " " + site
+			default:
+				about = append(about, "and "+site)
+			}
+		}
+		for _, detail := range about {
+			s.Audit.AddLimited(audit.Entry{Who: user, From: s.remoteAddr(r), Action: "run code", Detail: detail, Result: audit.OK})
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		begun = true
@@ -169,7 +187,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, user string) {
 
 func (s *Server) getTools(w http.ResponseWriter, r *http.Request) {
 	t := s.Settings.Get().Tools
-	writeJSON(w, http.StatusOK, map[string]any{"sandbox": t.Sandbox, "search": t.Search, "searchUrl": t.SearchURL})
+	writeJSON(w, http.StatusOK, map[string]any{"sandbox": t.Sandbox, "internet": t.SandboxInternet, "search": t.Search, "searchUrl": t.SearchURL})
 }
 
 func (s *Server) enableTool(on bool) http.HandlerFunc {
@@ -181,6 +199,8 @@ func (s *Server) enableTool(on bool) http.HandlerFunc {
 		title, enable := "Turn the code sandbox "+word, s.Stack.EnableSandbox
 		switch r.PathValue("tool") {
 		case "sandbox":
+		case "internet":
+			title, enable = "Turn internet for the sandbox "+word, s.Stack.EnableSandboxInternet
 		case "search":
 			title, enable = "Turn web search "+word, s.Stack.EnableSearch
 			// With the admin's own SearXNG, if they say so.
@@ -215,6 +235,8 @@ func (s *Server) testTool(w http.ResponseWriter, r *http.Request) {
 	switch r.PathValue("tool") {
 	case "sandbox":
 		writeJSON(w, http.StatusOK, s.Stack.TestSandbox(r.Context()))
+	case "internet":
+		writeJSON(w, http.StatusOK, s.Stack.TestSandboxInternet(r.Context()))
 	case "search":
 		writeJSON(w, http.StatusOK, s.Stack.TestSearch(r.Context()))
 	default:

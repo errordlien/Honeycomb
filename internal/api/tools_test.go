@@ -19,7 +19,10 @@ import (
 )
 
 // slowBox is a Docker whose containers take a moment.
-type slowBox struct{ reply string }
+type slowBox struct {
+	reply          string
+	sandbox.Docker // for what these tests don't get to
+}
 
 func (slowBox) Create(context.Context, docker.ContainerSpec) (string, error) { return "id", nil }
 func (slowBox) Start(context.Context, string) error                          { return nil }
@@ -43,7 +46,7 @@ func TestRunCode(t *testing.T) {
 	s := clientServer(t)
 	trail := t.TempDir() + "/audit.jsonl"
 	s.Audit = audit.New(trail)
-	box := &slowBox{`{"exitCode":0,"output":"42\n"}`}
+	box := &slowBox{reply: `{"exitCode":0,"output":"42\n"}`}
 	s.Stack = &stack.Manager{Sandbox: sandbox.New(box, t.TempDir(), "")}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.runCode(w, r, "@a:x") }))
 	defer srv.Close()
@@ -71,6 +74,9 @@ func TestRunCode(t *testing.T) {
 	}
 	if code, body := post(`{"language":"cobol","code":"x"}`); code != 400 || !strings.Contains(body, "M_INVALID_PARAM") {
 		t.Error(code, body)
+	}
+	if code, body := post(`{"language":"bash","code":"x","sites":["pypi.org"]}`); code != 403 || !strings.Contains(body, "AI tools") {
+		t.Error("used the internet while that's off:", code, body)
 	}
 	if code, _ := post("nonsense"); code != 400 {
 		t.Error(code)

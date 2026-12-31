@@ -58,6 +58,10 @@ type Docker interface {
 	Inspect(ctx context.Context, id string) (*docker.ContainerInfo, error)
 	Logs(ctx context.Context, id string, tail int) (string, error)
 	EnsureNetwork(ctx context.Context, name string) error
+	CreateClosedNetwork(ctx context.Context, name string, labels map[string]string) error
+	ConnectNetwork(ctx context.Context, network, container string, aliases ...string) error
+	RemoveNetwork(ctx context.Context, name string) error
+	Networks(ctx context.Context, label string) ([]string, error)
 	List(ctx context.Context) ([]docker.ContainerSummary, error)
 	Output(ctx context.Context, id string, limit int64) ([]byte, error)
 	RemoveImage(ctx context.Context, ref string) error

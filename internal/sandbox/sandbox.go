@@ -2,7 +2,8 @@
 // gets a container of its own with no network, no rights and nothing of the
 // server's in it, and the container is gone afterwards. Work that takes several
 // runs, like changing a document and looking at the result, can keep its folder
-// for a while.
+// for a while. A run can be allowed to reach some sites on the internet;
+// internet.go has how.
 package sandbox
 
 import (
@@ -81,6 +82,9 @@ const (
 // ErrBusy is for when a run waited too long for its turn.
 var ErrBusy = errors.New("the sandbox is busy with other code. Try again in a minute")
 
+// errDownloading is for before the image is there.
+const errDownloading = BadRequest("this server is still downloading its sandbox. Try again in a few minutes")
+
 // BadRequest is a run that can't be done as asked.
 type BadRequest string
 
@@ -94,10 +98,13 @@ type File struct {
 
 // Job is some code to run.
 type Job struct {
-	Language string `json:"language"` // python, javascript or bash
+	Language string `json:"language"` // python, javascript, bash or powershell
 	Code     string `json:"code"`
 	Files    []File `json:"files"`
-	Seconds  int    `json:"seconds"` // 60 if left out
+	Seconds  int    `json:"seconds"` // 60 if left out, or 300 with sites
+	// Sites are the ones on the internet it may reach, by name. Without any it
+	// has no network.
+	Sites []string `json:"sites"`
 	// Session is a name the app makes up. Runs with the same one, for the same
 	// person, go on in the folder the last one left, and give back only what's
 	// in outputs.
@@ -129,6 +136,8 @@ type Result struct {
 	// Already names files sent again that were left as they are in the folder,
 	// where they've been worked on. Taking one out there first gets it afresh.
 	Already []string `json:"already,omitempty"`
+	// Refused are the sites it tried that it wasn't allowed.
+	Refused []string `json:"refused,omitempty"`
 }
 
 // answer is a Result with what only this server needs.
@@ -145,6 +154,11 @@ type Docker interface {
 	Remove(ctx context.Context, id string) error
 	Output(ctx context.Context, id string, limit int64) ([]byte, error)
 	List(ctx context.Context) ([]docker.ContainerSummary, error)
+	Inspect(ctx context.Context, id string) (*docker.ContainerInfo, error)
+	CreateClosedNetwork(ctx context.Context, name string, labels map[string]string) error
+	ConnectNetwork(ctx context.Context, network, container string, aliases ...string) error
+	RemoveNetwork(ctx context.Context, name string) error
+	Networks(ctx context.Context, label string) ([]string, error)
 }
 
 // Runner runs code.
@@ -154,9 +168,10 @@ type Runner struct {
 	// by Docker.
 	local, host string
 
-	slots chan struct{}
-	mu    sync.Mutex
-	mine  map[string]chan struct{}
+	slots  chan struct{}
+	online chan struct{}
+	mu     sync.Mutex
+	mine   map[string]chan struct{}
 	// plain is set once Docker turned out not to have gVisor.
 	plain bool
 
@@ -165,7 +180,7 @@ type Runner struct {
 
 // New keeps files on their way in below local, which Docker knows as host.
 func New(d Docker, local, host string) *Runner {
-	return &Runner{docker: d, local: local, host: host, slots: make(chan struct{}, atOnce), mine: map[string]chan struct{}{}, folders: folders{dir: filepath.Join(local, "kept")}}
+	return &Runner{docker: d, local: local, host: host, slots: make(chan struct{}, atOnce), online: make(chan struct{}, onlineAtOnce), mine: map[string]chan struct{}{}, folders: folders{dir: filepath.Join(local, "kept")}}
 }
 
 // Clean removes what's left from before Honeycomb last stopped.
@@ -181,6 +196,10 @@ func (r *Runner) Clean(ctx context.Context) {
 			r.docker.Remove(ctx, c.ID)
 		}
 	}
+	networks, _ := r.docker.Networks(ctx, label)
+	for _, n := range networks {
+		r.docker.RemoveNetwork(ctx, n)
+	}
 }
 
 // Forget deletes the folders that were kept for more runs.
@@ -193,9 +212,9 @@ var (
 
 func (j *Job) check() error {
 	switch j.Language {
-	case "python", "javascript", "bash":
+	case "python", "javascript", "bash", "powershell":
 	default:
-		return BadRequest("the language has to be python, javascript or bash")
+		return BadRequest("the language has to be python, javascript, bash or powershell")
 	}
 	if strings.TrimSpace(j.Code) == "" {
 		return BadRequest("there's no code to run")
@@ -203,10 +222,17 @@ func (j *Job) check() error {
 	if len(j.Code) > MaxCode {
 		return BadRequest("the code is over 1 MB")
 	}
-	if j.Seconds <= 0 {
-		j.Seconds = defaultSeconds
+	if err := j.checkSites(); err != nil {
+		return err
 	}
-	j.Seconds = min(j.Seconds, MaxSeconds)
+	usual, most := defaultSeconds, MaxSeconds
+	if len(j.Sites) > 0 {
+		usual, most = defaultSecondsOnline, MaxSecondsOnline
+	}
+	if j.Seconds <= 0 {
+		j.Seconds = usual
+	}
+	j.Seconds = min(j.Seconds, most)
 	if len(j.Files) > MaxFiles {
 		return BadRequest(fmt.Sprintf("that's more than %d files", MaxFiles))
 	}
@@ -243,19 +269,23 @@ func take(ctx context.Context, line chan struct{}) error {
 	}
 }
 
+// lineOf is where a person's own runs wait for each other.
+func (r *Runner) lineOf(who string, most int) chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.mine[who] == nil {
+		r.mine[who] = make(chan struct{}, most)
+	}
+	return r.mine[who]
+}
+
 // Run runs a job for a person and waits for it. started, if there is one, is
 // called when the job is fine and its turn has come.
 func (r *Runner) Run(ctx context.Context, user string, job Job, started func()) (*Result, error) {
 	if err := job.check(); err != nil {
 		return nil, err
 	}
-	r.mu.Lock()
-	mine := r.mine[user]
-	if mine == nil {
-		mine = make(chan struct{}, perPerson)
-		r.mine[user] = mine
-	}
-	r.mu.Unlock()
+	mine := r.lineOf(user, perPerson)
 	waiting, stop := context.WithTimeout(ctx, patience)
 	defer stop()
 	// Two runs in one folder would undo each other's work.
@@ -272,6 +302,18 @@ func (r *Runner) Run(ctx context.Context, user string, job Job, started func()) 
 		return nil, err
 	}
 	defer func() { <-mine }()
+	if len(job.Sites) > 0 {
+		// One each, so nobody takes them all.
+		mine := r.lineOf(user+"\nonline", 1)
+		if err := take(waiting, mine); err != nil {
+			return nil, err
+		}
+		defer func() { <-mine }()
+		if err := take(waiting, r.online); err != nil {
+			return nil, err
+		}
+		defer func() { <-r.online }()
+	}
 	if err := take(waiting, r.slots); err != nil {
 		return nil, err
 	}
@@ -294,7 +336,18 @@ func (r *Runner) Run(ctx context.Context, user string, job Job, started func()) 
 	// The container stops the code by itself. This is for when it can't.
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(job.Seconds)*time.Second+time.Minute)
 	defer cancel()
-	id, err := r.start(ctx, name)
+	var way *gate
+	if len(job.Sites) > 0 {
+		var err error
+		if way, err = r.openGate(ctx, name, job.Sites); err != nil {
+			if errors.Is(err, docker.ErrNotFound) {
+				return nil, errDownloading
+			}
+			return nil, fmt.Errorf("the sandbox couldn't get to the internet: %w", err)
+		}
+		defer r.closeGate(ctx, way)
+	}
+	id, err := r.start(ctx, name, way)
 	if id != "" {
 		defer func() {
 			clean, done := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
@@ -305,12 +358,16 @@ func (r *Runner) Run(ctx context.Context, user string, job Job, started func()) 
 		}()
 	}
 	if errors.Is(err, docker.ErrNotFound) {
-		return nil, BadRequest("this server is still downloading its sandbox. Try again in a few minutes")
+		return nil, errDownloading
 	}
 	if err != nil {
 		return nil, fmt.Errorf("the sandbox didn't start: %w", err)
 	}
 	code, err := r.docker.Wait(ctx, id)
+	// A socket proxy hangs up when nothing was said for a while, often ten minutes.
+	for tries := 0; err != nil && ctx.Err() == nil && tries < 3; tries++ {
+		code, err = r.docker.Wait(ctx, id)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("the sandbox didn't finish: %w", err)
 	}
@@ -321,7 +378,7 @@ func (r *Runner) Run(ctx context.Context, user string, job Job, started func()) 
 	var res answer
 	if json.Unmarshal(out, &res) != nil {
 		if code == 137 {
-			return nil, BadRequest(fmt.Sprintf("the code used more than the %d MB of memory there is, which its files count towards", memory>>20))
+			return nil, BadRequest(fmt.Sprintf("the code used more than the %d MB of memory there is, which its files count towards", room(way)>>20))
 		}
 		return nil, fmt.Errorf("the sandbox stopped without a result (exit code %d)", code)
 	}
@@ -333,7 +390,19 @@ func (r *Runner) Run(ctx context.Context, user string, job Job, started func()) 
 			res.Kept = false
 		}
 	}
+	res.Refused = nil // only the gate knows
+	if way != nil {
+		res.Refused = r.refused(ctx, way)
+	}
 	return &res.Result, nil
+}
+
+// room is how much memory a run has.
+func room(way *gate) int64 {
+	if way != nil {
+		return memoryOnline
+	}
+	return memory
 }
 
 // write puts a job where the container can read it. The code runs as a user
@@ -342,7 +411,7 @@ func write(dir string, job Job) error {
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return err
 	}
-	about, _ := json.Marshal(map[string]any{"language": job.Language, "seconds": job.Seconds, "keep": job.Session != "", "look": append([]string{}, job.Look...)})
+	about, _ := json.Marshal(map[string]any{"language": job.Language, "seconds": job.Seconds, "keep": job.Session != "", "online": len(job.Sites) > 0, "look": append([]string{}, job.Look...)})
 	files := map[string][]byte{"job.json": about, "code": []byte(job.Code)}
 	for _, f := range job.Files {
 		files[filepath.Join("files", f.Name)] = f.Data
@@ -367,18 +436,26 @@ func write(dir string, job Job) error {
 	return nil
 }
 
-func (r *Runner) spec(name, runtime string) docker.ContainerSpec {
+func (r *Runner) spec(name, runtime string, way *gate) docker.ContainerSpec {
+	disk, network, hosts, exec := workMB, docker.NoNetwork, []string(nil), "noexec"
+	if way != nil {
+		disk, network, hosts = workMBOnline, way.network, []string{"internet:" + way.ip}
+		// Terraform's providers are programs, and so is much of what pip gets.
+		exec = "exec"
+	}
 	return docker.ContainerSpec{
 		Name:    "honeycomb-run-" + name,
 		Image:   Image(),
 		Labels:  map[string]string{docker.ManagedLabel: "true", label: "true"},
 		Binds:   []string{filepath.Join(r.host, name) + ":/in:ro"},
-		Network: docker.NoNetwork,
-		Restart: "no",
+		Network: network,
+		// The only name it needs. Docker finds no others on a closed network.
+		ExtraHosts: hosts,
+		Restart:    "no",
 		Limits: &docker.Limits{
 			ReadOnly: true,
-			Tmpfs:    map[string]string{"/work": fmt.Sprintf("rw,nosuid,nodev,size=%dm,mode=1777", workMB)},
-			Memory:   memory, CPUs: cpus, Pids: pids,
+			Tmpfs:    map[string]string{"/work": fmt.Sprintf("rw,nosuid,nodev,%s,size=%dm,mode=1777", exec, disk)},
+			Memory:   room(way), CPUs: cpus, Pids: pids,
 			// Docker writes each piece as JSON, which takes a little more.
 			LogMB:   (maxReply >> 20) * 5 / 4,
 			Runtime: runtime,
@@ -388,12 +465,12 @@ func (r *Runner) spec(name, runtime string) docker.ContainerSpec {
 
 // start prefers gVisor, which keeps the code away from the server's own kernel.
 // Most servers don't have it, and then Docker's own isolation has to do.
-func (r *Runner) start(ctx context.Context, name string) (string, error) {
+func (r *Runner) start(ctx context.Context, name string, way *gate) (string, error) {
 	r.mu.Lock()
 	plain := r.plain
 	r.mu.Unlock()
 	if !plain {
-		id, err := r.docker.Create(ctx, r.spec(name, "runsc"))
+		id, err := r.docker.Create(ctx, r.spec(name, "runsc", way))
 		if err == nil {
 			if err = r.docker.Start(ctx, id); err == nil {
 				return id, nil
@@ -404,7 +481,7 @@ func (r *Runner) start(ctx context.Context, name string) (string, error) {
 			return "", err
 		}
 	}
-	id, err := r.docker.Create(ctx, r.spec(name, ""))
+	id, err := r.docker.Create(ctx, r.spec(name, "", way))
 	if err != nil {
 		return "", err
 	}

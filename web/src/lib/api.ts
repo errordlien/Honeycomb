@@ -278,6 +278,8 @@ export interface CallsTest {
 
 export interface ToolsInfo {
   sandbox: boolean;
+  /** Whether code in the sandbox can reach sites that were allowed. */
+  internet: boolean;
   search: boolean;
   /** The admin's own SearXNG. Empty when Honeycomb runs one. */
   searchUrl: string;

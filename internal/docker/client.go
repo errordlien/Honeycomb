@@ -344,7 +344,7 @@ type ContainerInfo struct {
 		Destination string
 	}
 	NetworkSettings struct {
-		Networks map[string]struct{}
+		Networks map[string]struct{ IPAddress string }
 	}
 	State struct {
 		Status     string
@@ -482,6 +482,44 @@ func (c *Client) EnsureNetwork(ctx context.Context, name string) error {
 		"Driver": "bridge",
 		"Labels": map[string]string{ManagedLabel: "true"},
 	}, nil)
+}
+
+// CreateClosedNetwork creates a network that leads nowhere: not to the
+// internet, and not to the server itself, which has no address on it. An
+// internal network alone would leave the server's own ports open to whatever is
+// on it.
+func (c *Client) CreateClosedNetwork(ctx context.Context, name string, labels map[string]string) error {
+	return c.json(ctx, http.MethodPost, "/networks/create", nil, map[string]any{
+		"Name":       name,
+		"Driver":     "bridge",
+		"Internal":   true,
+		"EnableIPv6": false,
+		"Options":    map[string]string{"com.docker.network.bridge.inhibit_ipv4": "true"},
+		"Labels":     labels,
+	}, nil)
+}
+
+// RemoveNetwork deletes a network that nothing is on.
+func (c *Client) RemoveNetwork(ctx context.Context, name string) error {
+	err := c.json(ctx, http.MethodDelete, "/networks/"+name, nil, nil, nil)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
+// Networks lists the names of the networks with a label.
+func (c *Client) Networks(ctx context.Context, label string) ([]string, error) {
+	filter, _ := json.Marshal(map[string][]string{"label": {label}})
+	var raw []struct{ Name string }
+	if err := c.json(ctx, http.MethodGet, "/networks", url.Values{"filters": {string(filter)}}, nil, &raw); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(raw))
+	for _, n := range raw {
+		names = append(names, n.Name)
+	}
+	return names, nil
 }
 
 // ConnectNetwork attaches a running container to a network, where it also
