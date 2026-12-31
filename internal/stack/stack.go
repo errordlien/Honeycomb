@@ -271,7 +271,17 @@ func (m *Manager) Effective(svc string, s settings.Settings) ([]byte, yamlx.Over
 	if err != nil {
 		return nil, o, err
 	}
-	out, err := yamlx.Marshal(o.Apply(base))
+	tree := o.Apply(base)
+	if svc == "synapse" {
+		// Imported settings can still hold an old server's sign-in setup.
+		if mas, ok := base["matrix_authentication_service"]; ok {
+			render.StripForMAS(tree)
+			tree["matrix_authentication_service"] = mas
+		} else {
+			delete(tree, "matrix_authentication_service")
+		}
+	}
+	out, err := yamlx.Marshal(tree)
 	if err != nil {
 		return nil, o, err
 	}

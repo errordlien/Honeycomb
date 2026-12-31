@@ -268,7 +268,7 @@ func ParseSynapse(cfg map[string]any, configPath string) Synapse {
 			continue
 		}
 		if k == "oidc_providers" || k == "saml2_config" || k == "cas_config" {
-			out.Warnings = append(out.Warnings, "Single sign-on ("+k+") is carried over as it is, so people keep signing in the same way. You can move it to MAS from the Sign-in page later.")
+			out.Warnings = append(out.Warnings, "Single sign-on ("+k+") is carried over as it is, so people keep signing in the same way. OpenID Connect providers are filled in on the Sign-in page, for when you move sign-in to MAS.")
 		}
 		if p := pathLike(v); p != "" {
 			out.Warnings = append(out.Warnings, fmt.Sprintf("%s points at %s on the old server. It's carried over as it is; check that the file exists for Honeycomb's Synapse, or change it in the Advanced view.", k, p))
@@ -277,6 +277,15 @@ func ParseSynapse(cfg map[string]any, configPath string) Synapse {
 	}
 	if workers {
 		out.Warnings = append(out.Warnings, "The old server used workers. Honeycomb runs Synapse as a single process, which is fine for a home server; the worker settings are left out.")
+	}
+	// Leftovers of MAS that's turned off: they'd get in the way of Honeycomb's
+	// own, and current Synapse refuses any msc3861 section.
+	delete(out.Carried, "matrix_authentication_service")
+	if exp, ok := out.Carried["experimental_features"].(map[string]any); ok {
+		delete(exp, "msc3861")
+		if len(exp) == 0 {
+			delete(out.Carried, "experimental_features")
+		}
 	}
 	for k := range out.Carried {
 		out.CarriedKeys = append(out.CarriedKeys, k)

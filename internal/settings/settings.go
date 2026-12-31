@@ -548,6 +548,9 @@ type MASSecrets struct {
 	Keys         []string `yaml:"keys"`
 	MatrixSecret string   `yaml:"matrix_secret"`
 	DBPassword   string   `yaml:"db_password"`
+	// PasswordPepper is password_config.pepper from an imported Synapse.
+	// Its password hashes can't be checked without it.
+	PasswordPepper string `yaml:"password_pepper,omitempty"`
 	// Honeycomb's own OAuth client in MAS, for admin sign-in.
 	ClientID     string `yaml:"client_id"`
 	ClientSecret string `yaml:"client_secret"`

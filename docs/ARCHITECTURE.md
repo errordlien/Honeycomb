@@ -94,10 +94,18 @@ MAS is the service `mas` (container `honeycomb-mas`, image `ghcr.io/element-hq/m
 Turning it on (`Stack.EnableAuth`):
 
 1. Generate the encryption key, an RSA and a P-256 signing key, the secret shared with Synapse, a database password and Honeycomb's own OAuth client.
-2. Check the config with `mas-cli config check`, then recreate the `mas` database empty and run `mas-cli database migrate`.
-3. `mas-cli syn2mas check`, stop Synapse, `mas-cli syn2mas migrate`. This copies users, bcrypt password hashes (MAS keeps them as scheme version 1 and hashes new ones with argon2id), devices and access tokens.
+2. Check the config with `mas-cli config check`, and the config Synapse will have after the move with Synapse's own checker. Then recreate the `mas` database empty and run `mas-cli database migrate`.
+3. `mas-cli syn2mas check` (exit code 10 is errors, 11 only warnings; `readSyn2mas` logs warnings such as a phone number on an account and carries on), stop Synapse, `mas-cli syn2mas migrate`. This copies users, bcrypt password hashes (MAS keeps them as scheme version 1 and hashes new ones with argon2id), devices and access tokens.
 4. Start MAS and wait for `honeycomb-mas:8081/health`. The image is distroless, so Docker can't health-check it; Honeycomb polls the endpoint itself (`probeURL`).
 5. Re-apply Synapse with `matrix_authentication_service: {enabled, endpoint, secret}` and without its own registration settings, through the normal apply with rollback.
+
+An imported Synapse can bring its own sign-in settings along as overrides:
+
+- `render.SynapseProviders` turns its `oidc_providers` into providers on the Sign-in page (`SignInForm`), with an ID that's always the same because it's part of the redirect address, and with `synapse_idp_id` so linked accounts stay linked. They're saved with the rest of the form.
+- syn2mas reads `mas/.syn2mas.yaml`, made by `render.Syn2masConfig` for the move and deleted after it: the live config, without settings that stop syn2mas but go away anyway, plus any provider that only the Sign-in page still knows.
+- Under MAS, `Effective` drops every setting Synapse refuses to start with (`render.StripForMAS`).
+- A password pepper goes into `auth.secrets.password_pepper` and MAS's bcrypt scheme.
+- `user_external_ids` rows with `oauth-delegated`, left by an earlier MAS, are deleted while Synapse is stopped. Synapse no longer reads them.
 
 Any failure before step 5 starts Synapse again unchanged and removes the MAS container; step 5 rolls back like any other apply.
 

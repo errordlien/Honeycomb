@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -181,11 +182,53 @@ type AuthStatus struct {
 	RedirectURL string `json:"redirectUrl"`
 	// HasSecret reports, per provider ID, whether a client secret is stored.
 	HasSecret map[string]bool `json:"hasSecret"`
+	// Imported marks providers filled in from Synapse's own config, by ID,
+	// with what to look at before using them.
+	Imported map[string][]string `json:"imported"`
+}
+
+// SignInForm is the saved sign-in settings plus, before MAS is on, the
+// providers Synapse signs people in with that aren't among them yet. The
+// second value has the added ones' IDs, with notes.
+func (m *Manager) SignInForm() (settings.Auth, map[string][]string) {
+	s := m.settings.Get()
+	a := s.Auth
+	added := map[string][]string{}
+	if a.Enabled {
+		return a, added
+	}
+	tree, err := m.synapseTree(s)
+	if err != nil {
+		return a, added
+	}
+	a.Providers = slices.Clone(a.Providers)
+	saved := len(a.Providers)
+	for _, sp := range render.SynapseProviders(tree, s.ServerName) {
+		if slices.ContainsFunc(a.Providers[:saved], func(p settings.Provider) bool {
+			return p.ID == sp.ID || p.SynapseIdpID == sp.SynapseIdpID || (p.SynapseIdpID == "" && render.SameIssuer(p.Issuer, sp.Issuer))
+		}) {
+			continue
+		}
+		a.Providers = append(a.Providers, sp.Provider)
+		added[sp.ID] = append([]string{}, sp.Notes...)
+	}
+	return a, added
+}
+
+// synapseTree is Synapse's effective config as a tree.
+func (m *Manager) synapseTree(s settings.Settings) (map[string]any, error) {
+	cfg, _, err := m.Effective("synapse", s)
+	if err != nil {
+		return nil, err
+	}
+	return yamlx.Parse(cfg)
 }
 
 func (m *Manager) Auth(ctx context.Context) AuthStatus {
 	s := m.settings.Get()
-	st := AuthStatus{Auth: s.Auth, State: "off", HasSecret: map[string]bool{}}
+	form, imported := m.SignInForm()
+	s.Auth = form
+	st := AuthStatus{Auth: s.Auth, State: "off", HasSecret: map[string]bool{}, Imported: imported}
 	if st.Providers == nil {
 		st.Providers = []settings.Provider{}
 	}
@@ -242,6 +285,19 @@ func (m *Manager) EnableAuth(ctx context.Context, next settings.Auth, log func(s
 	if err := s.Validate(); err != nil {
 		return err
 	}
+	live, err := m.synapseTree(prev)
+	if err != nil {
+		return err
+	}
+	next.Secrets.PasswordPepper = ""
+	if pw, ok := live["password_config"].(map[string]any); ok {
+		next.Secrets.PasswordPepper, _ = pw["pepper"].(string)
+	}
+	next.Providers = slices.Clone(next.Providers)
+	for _, name := range render.MatchSynapseProviders(next.Providers, render.SynapseProviders(live, prev.ServerName)) {
+		log("Accounts linked to %s in Synapse stay linked", name)
+	}
+	s.Auth = next
 	// Keep the secrets even if this attempt fails, so a retry matches.
 	if _, err := m.settings.Update(func(cur *settings.Settings) error {
 		cur.Auth.Secrets = next.Secrets
@@ -266,6 +322,20 @@ func (m *Manager) EnableAuth(ctx context.Context, next settings.Auth, log func(s
 	if err := m.writeMASFiles(s, cfg); err != nil {
 		return err
 	}
+	// Find out now, not after the accounts have moved, whether Synapse takes
+	// its new config.
+	log("Checking Synapse's configuration for after the move")
+	after := yamlx.Clone(live).(map[string]any)
+	if gone := render.StripForMAS(after); len(gone) > 0 {
+		log("MAS takes over from these Synapse settings: %s", strings.Join(gone, ", "))
+	}
+	synCfg, _, err := m.Effective("synapse", s)
+	if err != nil {
+		return err
+	}
+	if _, err := m.runSynapseCheck(ctx, s, synCfg); err != nil {
+		return err
+	}
 	// MAS has never been live, so its database can start from empty;
 	// syn2mas needs that.
 	log("Preparing MAS's database")
@@ -275,9 +345,28 @@ func (m *Manager) EnableAuth(ctx context.Context, next settings.Auth, log func(s
 	if err := m.masStep(ctx, s, log, "Creating MAS's tables", "database", "migrate", "-c", render.MASConfigPath); err != nil {
 		return err
 	}
-	syn := []string{"--synapse-config", "/synapse/homeserver.yaml", "-c", render.MASConfigPath}
-	if err := m.masStep(ctx, s, log, "Checking Synapse's accounts can move to MAS", append([]string{"syn2mas", "check"}, syn...)...); err != nil {
+	forMove, err := yamlx.Marshal(render.Syn2masConfig(live, next.Providers))
+	if err != nil {
 		return err
+	}
+	movePath := filepath.Join(m.masDir(), ".syn2mas.yaml")
+	if err := settings.WriteFileAtomic(movePath, forMove, 0o600); err != nil {
+		return err
+	}
+	defer os.Remove(movePath)
+	_ = chownTree(movePath, s.Host.UID, s.Host.GID)
+	syn := []string{"--synapse-config", "/data/.syn2mas.yaml", "-c", render.MASConfigPath}
+	log("Checking Synapse's accounts can move to MAS")
+	code, out, err := m.masRun(ctx, s, 15*time.Minute, append([]string{"syn2mas", "check"}, syn...)...)
+	if err != nil {
+		return err
+	}
+	verdict, err := readSyn2mas(code, out)
+	for _, w := range verdict.warnings {
+		log("Note: %s", w)
+	}
+	if err != nil {
+		return fmt.Errorf("Synapse's accounts can't move to MAS yet: %w", err)
 	}
 
 	log("Stopping Synapse while accounts move to MAS (about a minute)")
@@ -294,6 +383,14 @@ func (m *Manager) EnableAuth(ctx context.Context, next settings.Auth, log func(s
 		}
 		return cause
 	}
+	if verdict.oldMAS {
+		// Rows an earlier MAS left behind. Synapse can't use them any more,
+		// and syn2mas won't start while they're there.
+		log("Clearing Synapse's links to an earlier MAS. A password somebody changed in that MAS isn't in Synapse; if one doesn't work, reset it on the Users page")
+		if err := m.psql(ctx, s, `DELETE FROM user_external_ids WHERE auth_provider = 'oauth-delegated';`); err != nil {
+			return restartSynapse(err)
+		}
+	}
 	if err := m.masStep(ctx, s, log, "Copying accounts, passwords and sessions to MAS", append([]string{"syn2mas", "migrate"}, syn...)...); err != nil {
 		return restartSynapse(err)
 	}
@@ -307,11 +404,7 @@ func (m *Manager) EnableAuth(ctx context.Context, next settings.Auth, log func(s
 		return restartSynapse(err)
 	}
 	log("Switching Synapse over to MAS")
-	synCfg, _, err := m.Effective("synapse", s)
-	if err == nil {
-		err = m.apply(ctx, "synapse", s, &prev, synCfg, "Sign-in moved to MAS", log)
-	}
-	if err != nil {
+	if err := m.apply(ctx, "synapse", s, &prev, synCfg, "Sign-in moved to MAS", log); err != nil {
 		// apply has put Synapse and the settings back; MAS isn't used.
 		m.removeContainer(ctx, MASService, log)
 		return err
@@ -322,6 +415,63 @@ func (m *Manager) EnableAuth(ctx context.Context, next settings.Auth, log func(s
 	m.refreshSwarm(ctx, s, log)
 	log("Sign-in now goes through MAS at %s", s.Auth.PublicURL)
 	return nil
+}
+
+// Exit codes of `mas-cli syn2mas check`.
+const (
+	syn2masErrors   = 10
+	syn2masWarnings = 11
+)
+
+type syn2masVerdict struct {
+	warnings []string
+	// oldMAS says Synapse's database has links to an earlier MAS.
+	oldMAS bool
+}
+
+// readSyn2mas reads what `syn2mas check` printed: a list of errors, then one
+// of warnings. Warnings alone don't stop the move, apart from sign-in systems
+// that MAS has no replacement for.
+func readSyn2mas(code int, out string) (syn2masVerdict, error) {
+	var v syn2masVerdict
+	var blockers []string
+	section := ""
+	for _, l := range strings.Split(out, "\n") {
+		l = strings.TrimSpace(l)
+		switch {
+		case strings.Contains(l, "===== Errors ====="):
+			section = "errors"
+		case strings.Contains(l, "===== Warnings ====="):
+			section = "warnings"
+		case !strings.HasPrefix(l, "•") || section == "":
+		default:
+			l = strings.TrimSpace(strings.TrimPrefix(l, "•"))
+			switch {
+			case section == "errors" && strings.Contains(l, "previously-configured MAS instance"):
+				v.oldMAS = true
+			case section == "errors" && strings.Contains(l, "the Synapse configuration does not contain this provider"):
+				blockers = append(blockers, l+" Add that provider on the Sign-in page, with this ID as its Synapse provider ID (under More options).")
+			case section == "errors" && strings.Contains(l, "must also be configured in the MAS configuration"):
+				blockers = append(blockers, l+" On the Sign-in page, add it or set its Synapse provider ID (under More options) to this ID.")
+			case section == "errors":
+				blockers = append(blockers, l)
+			case strings.Contains(l, "auth configuration which will need to be manually mapped"):
+				blockers = append(blockers, l+" Honeycomb can't do that yet, so those people couldn't sign in.")
+			default:
+				v.warnings = append(v.warnings, l)
+			}
+		}
+	}
+	if len(blockers) > 0 {
+		return v, errors.New(strings.Join(blockers, "; "))
+	}
+	switch {
+	case code == 0,
+		code == syn2masWarnings && len(v.warnings) > 0,
+		code == syn2masErrors && v.oldMAS:
+		return v, nil
+	}
+	return v, errors.New(lastErrorLine(out))
 }
 
 func (m *Manager) masStep(ctx context.Context, s settings.Settings, log func(string, ...any), title string, args ...string) error {
