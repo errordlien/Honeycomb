@@ -2,10 +2,12 @@ package stack
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -98,7 +100,59 @@ func (m *Manager) startSearch(ctx context.Context, s settings.Settings, log func
 	return err
 }
 
-// EnableSearch starts SearXNG, or stops it.
+// SearchAddress makes what an admin typed into the address of a SearXNG.
+func SearchAddress(typed string) (string, error) {
+	typed = strings.TrimSpace(typed)
+	if typed == "" {
+		return "", errors.New("enter your SearXNG's address, such as http://192.168.1.10:8080")
+	}
+	if !strings.Contains(typed, "://") {
+		typed = "http://" + typed
+	}
+	u, err := url.Parse(typed)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || len(typed) > 500 {
+		return "", errors.New("that isn't a web address. It should look like http://192.168.1.10:8080")
+	}
+	if u.User != nil {
+		return "", errors.New("leave the name and password out of the address. If a proxy asks for them, use an address on your own network that goes past it")
+	}
+	if ip := net.ParseIP(u.Hostname()); u.Hostname() == "localhost" || (ip != nil && (ip.IsLoopback() || ip.IsUnspecified())) {
+		return "", errors.New("in a container, that address means Honeycomb itself. Use the server's address on your network, such as http://192.168.1.10:8080")
+	}
+	u.RawQuery, u.Fragment = "", ""
+	// Copied from the browser, it often ends in the page with the results.
+	path := strings.TrimSuffix(strings.TrimRight(u.Path, "/"), "/search")
+	u.Path, u.RawPath = path, ""
+	return u.String(), nil
+}
+
+// UseSearch turns search on with a SearXNG the admin runs already, once it has
+// answered, and stops Honeycomb's own.
+func (m *Manager) UseSearch(ctx context.Context, address string, log func(string, ...any)) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.settings.Get().SetupComplete {
+		return errors.New("finish installing Honeycomb first")
+	}
+	log("Asking the SearXNG at %s", address)
+	res, err := askSearch(ctx, searchAt(address, SearchQuery{Text: "Brisbane"}))
+	if err != nil {
+		return errors.New(searchAdvice(err))
+	}
+	log("It answered with %d results", len(res.Results))
+	if _, err := m.settings.Update(func(cur *settings.Settings) error {
+		cur.Tools.Search, cur.Tools.SearchURL = true, address
+		return nil
+	}); err != nil {
+		return err
+	}
+	m.removeContainer(ctx, SearchService, log)
+	log("Web search is on, with your own SearXNG")
+	return nil
+}
+
+// EnableSearch starts Honeycomb's own SearXNG, or turns search off, whichever
+// SearXNG it uses.
 func (m *Manager) EnableSearch(ctx context.Context, enabled bool, log func(string, ...any)) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -122,7 +176,13 @@ func (m *Manager) EnableSearch(ctx context.Context, enabled bool, log func(strin
 	} else {
 		m.removeContainer(ctx, SearchService, log)
 	}
-	_, err := m.settings.Update(func(cur *settings.Settings) error { cur.Tools.Search = enabled; return nil })
+	_, err := m.settings.Update(func(cur *settings.Settings) error {
+		cur.Tools.Search = enabled
+		if enabled {
+			cur.Tools.SearchURL = ""
+		}
+		return nil
+	})
 	if err == nil {
 		log("Web search is %s", onOff(enabled))
 	}
@@ -143,7 +203,7 @@ func (m *Manager) updateSearch(ctx context.Context, image string, log func(strin
 	prev := m.settings.Get()
 	next := prev
 	next.Tools.SearchImage = image
-	if prev.Tools.Search {
+	if prev.Tools.RunsSearch() {
 		err := m.startSearch(ctx, next, log)
 		if err == nil {
 			err = m.waitHealthy(ctx, containerName(SearchService), log)
@@ -210,7 +270,7 @@ func (m *Manager) reconcileTools(ctx context.Context, s settings.Settings, log f
 			}
 		}()
 	}
-	if s.Tools.Search {
+	if s.Tools.RunsSearch() {
 		if err := m.startSearch(ctx, s, log); err != nil {
 			log("Web search: %v", err)
 		}
@@ -259,7 +319,10 @@ print("reached", out)`
 func (m *Manager) TestSearch(ctx context.Context) ToolTest {
 	res, err := m.Search(ctx, SearchQuery{Text: "Brisbane"})
 	if err != nil {
-		return ToolTest{Detail: err.Error()}
+		if m.settings.Get().Tools.RunsSearch() {
+			return ToolTest{Detail: "The search service didn't answer properly (" + err.Error() + "). See its log on the Dashboard."}
+		}
+		return ToolTest{Detail: searchAdvice(err)}
 	}
 	if len(res.Results) == 0 {
 		return ToolTest{Detail: "Search runs, but found nothing. Search engines sometimes refuse a server for a while. Not answering: " + strings.Join(res.Silent, ", ")}
@@ -305,9 +368,18 @@ var searchClient = &http.Client{
 
 // Search asks SearXNG.
 func (m *Manager) Search(ctx context.Context, q SearchQuery) (*SearchResults, error) {
-	if !m.settings.Get().Tools.Search {
+	t := m.settings.Get().Tools
+	if !t.Search {
 		return nil, ErrNoSearch
 	}
+	address := t.SearchURL
+	if address == "" {
+		address = fmt.Sprintf("http://%s:%d", containerName(SearchService), searchPort)
+	}
+	return askSearch(ctx, searchAt(address, q))
+}
+
+func searchAt(address string, q SearchQuery) string {
 	v := url.Values{"q": {q.Text}, "format": {"json"}, "pageno": {strconv.Itoa(min(max(q.Page, 1), 10))}}
 	switch q.Since {
 	case "day", "month", "year":
@@ -316,7 +388,61 @@ func (m *Manager) Search(ctx context.Context, q SearchQuery) (*SearchResults, er
 	if q.News {
 		v.Set("categories", "news")
 	}
-	return askSearch(ctx, fmt.Sprintf("http://%s:%d/search?%s", containerName(SearchService), searchPort, v.Encode()))
+	return address + "/search?" + v.Encode()
+}
+
+// searchErr is why SearXNG gave no results. Everyone may read its text, so that
+// says nothing about where it is; searchAdvice is for the admin.
+type searchErr struct {
+	status int    // 0 if nothing answered
+	moved  string // where it sent Honeycomb instead
+	cause  error
+}
+
+func (e *searchErr) Error() string {
+	switch {
+	case e.status == 0:
+		return "the search service didn't answer"
+	case e.status == http.StatusOK:
+		return "the search service gave an answer that can't be read"
+	}
+	return fmt.Sprintf("the search service answered %d %s", e.status, http.StatusText(e.status))
+}
+
+func (e *searchErr) Unwrap() error { return e.cause }
+
+// searchAdvice says what to change so that the admin's own SearXNG works.
+func searchAdvice(err error) string {
+	var e *searchErr
+	if !errors.As(err, &e) {
+		return err.Error()
+	}
+	var name *net.DNSError
+	var cert *tls.CertificateVerificationError
+	switch {
+	case e.status == http.StatusForbidden:
+		return "Your SearXNG is there, but refused. It only answers programs once json is one of its formats, which it isn't at first. In its settings.yml, set search: formats: [html, json], restart it and try again."
+	case e.status == http.StatusTooManyRequests:
+		return "Your SearXNG took Honeycomb for a bot. Add this server's address to pass_ip in its limiter.toml, or set server: limiter: false in its settings.yml if only you can reach it. Then restart it."
+	case e.status == http.StatusUnauthorized:
+		return "Something in front of your SearXNG asks for a sign-in. Use an address on your own network that goes past it."
+	case e.status >= 300 && e.status < 400:
+		if e.moved == "" {
+			return "That address sends visitors somewhere else, so it may ask for a sign-in. Use an address that goes straight to SearXNG."
+		}
+		return "That address sends visitors on to " + e.moved + ". If that's your SearXNG, use that address. If it's a sign-in page, use an address that goes straight to SearXNG."
+	case e.status == http.StatusOK:
+		return "Something answered there, but not like SearXNG. Check the address and the port."
+	case e.status == http.StatusNotFound:
+		return "Something answered there, but has no search page. Check the port, and the path if SearXNG isn't at the top of the address."
+	case e.status != 0:
+		return fmt.Sprintf("Your SearXNG answered with error %d. Its log says why.", e.status)
+	case errors.As(err, &name):
+		return "Honeycomb can't find that name. A container's name only works if it's on Honeycomb's Docker network. The server's address on your network and SearXNG's port always work, such as http://192.168.1.10:8080."
+	case errors.As(err, &cert):
+		return "The certificate at that address isn't one Honeycomb trusts. On your own network, use SearXNG's http address and port instead."
+	}
+	return "Nothing answered at that address. Check that SearXNG is running, and the port. From Honeycomb's container, use the server's address on your network and the port that Docker opens for SearXNG."
 }
 
 func askSearch(ctx context.Context, address string) (*SearchResults, error) {
@@ -326,11 +452,16 @@ func askSearch(ctx context.Context, address string) (*SearchResults, error) {
 	}
 	resp, err := searchClient.Do(req)
 	if err != nil {
-		return nil, errors.New("the search service didn't answer. See its log on the Dashboard")
+		return nil, &searchErr{cause: err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("the search service answered %s", resp.Status)
+		e := &searchErr{status: resp.StatusCode}
+		if to, err := resp.Location(); err == nil {
+			to.RawQuery, to.Fragment, to.User = "", "", nil
+			e.moved = cut(to.String(), 200)
+		}
+		return nil, e
 	}
 	var raw struct {
 		Results []struct {
@@ -341,7 +472,10 @@ func askSearch(ctx context.Context, address string) (*SearchResults, error) {
 		Unresponsive [][]string `json:"unresponsive_engines"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&raw); err != nil {
-		return nil, fmt.Errorf("couldn't read the search service's answer: %w", err)
+		return nil, &searchErr{status: http.StatusOK, cause: err}
+	}
+	if raw.Results == nil {
+		return nil, &searchErr{status: http.StatusOK}
 	}
 	out := &SearchResults{Results: []SearchResult{}, Answers: []string{}, Silent: []string{}}
 	for _, r := range raw.Results {

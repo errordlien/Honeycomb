@@ -70,7 +70,7 @@ var imageSlots = []imageSlot{
 		func(s settings.Settings) string { return s.Swarm.Image },
 		func(s *settings.Settings, v string) { s.Swarm.Image = v }},
 	{SearchService, "SearXNG (web search)", settings.DefaultSearchImage,
-		func(s settings.Settings) bool { return s.Tools.Search },
+		func(s settings.Settings) bool { return s.Tools.RunsSearch() },
 		func(s settings.Settings) string { return s.Tools.SearchImage },
 		func(s *settings.Settings, v string) { s.Tools.SearchImage = v }},
 }

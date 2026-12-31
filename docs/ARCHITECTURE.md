@@ -218,7 +218,7 @@ A run can take longer than a proxy waits, so once it starts the answer begins: 2
 
 Three run at once, two for one person, and others wait up to a minute. The code can write whatever it likes as its answer, so nothing in an answer is trusted beyond its size: names are only names. The activity log notes who ran what language, never the code. The image is built from `internal/sandbox/image`. Its tag is a hash of those files, compiled into Honeycomb, so CI publishes it only when it changes and each Honeycomb finds the one that belongs to it.
 
-**Search** (`internal/stack/tools.go`) is SearXNG on Honeycomb's Docker network with no port on the host, a read-only root and no capabilities. Honeycomb asks it and passes on titles, addresses and excerpts.
+**Search** (`internal/stack/tools.go`) is SearXNG on Honeycomb's Docker network with no port on the host, a read-only root and no capabilities. Honeycomb asks it and passes on titles, addresses and excerpts. With `tools.search_url` set, Honeycomb asks the admin's own SearXNG instead and runs none. Any address goes, as only the admin sets it, but redirects aren't followed. What people's apps hear when it fails doesn't say where it is.
 
 ## AI access (MCP)
 

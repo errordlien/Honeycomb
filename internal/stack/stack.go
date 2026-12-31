@@ -183,7 +183,7 @@ func AllServices(s settings.Settings) []Service {
 	if s.Swarm.Enabled {
 		out = append(out, Service{Name: SwarmService, Title: "Assistant (Swarm)"})
 	}
-	if s.Tools.Search {
+	if s.Tools.RunsSearch() {
 		out = append(out, Service{Name: SearchService, Title: "Web search (SearXNG)"})
 	}
 	for _, b := range s.Bridges {

@@ -276,6 +276,8 @@ export interface CallsTest {
 export interface ToolsInfo {
   sandbox: boolean;
   search: boolean;
+  /** The admin's own SearXNG. Empty when Honeycomb runs one. */
+  searchUrl: string;
 }
 
 export interface ToolTest {

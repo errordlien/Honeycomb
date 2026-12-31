@@ -3,27 +3,34 @@
   import { followJob, get, post, type Job, type ToolTest, type ToolsInfo } from '../lib/api';
   import JobLog from '../lib/JobLog.svelte';
 
-  type Tool = keyof ToolsInfo;
+  type Tool = 'sandbox' | 'search';
 
   let info = $state<ToolsInfo | null>(null);
   let job = $state<Job | null>(null);
   let error = $state('');
   let testing = $state<Tool | null>(null);
   let tests = $state<Partial<Record<Tool, ToolTest>>>({});
+  let own = $state(false);
+  let address = $state('');
 
   async function load() {
     try {
       info = await get<ToolsInfo>('/api/tools');
+      own = info.searchUrl !== '';
+      address = info.searchUrl || address;
     } catch (e) {
       error = (e as Error).message;
     }
   }
 
+  // What's picked isn't what's in use yet.
+  const changed = $derived(info !== null && (own ? address.trim() !== info.searchUrl : info.searchUrl !== ''));
+
   async function turn(tool: Tool, on: boolean) {
     error = '';
     delete tests[tool];
     try {
-      const res = await post<{ job: Job }>(`/api/tools/${tool}/${on ? 'enable' : 'disable'}`);
+      const res = await post<{ job: Job }>(`/api/tools/${tool}/${on ? 'enable' : 'disable'}`, tool === 'search' && on && own ? { url: address } : {});
       await followJob(res.job.id, (j) => (job = j));
       await load();
     } catch (e) {
@@ -99,9 +106,25 @@
       <span class={['pill', info.search ? 'good' : 'warn']}>{info.search ? 'On' : 'Off'}</span>
     </div>
     <p>
-      Lets a model look things up. Honeycomb runs <a href="https://docs.searxng.org/" target="_blank" rel="noreferrer">SearXNG</a>,
+      Lets a model look things up with <a href="https://docs.searxng.org/" target="_blank" rel="noreferrer">SearXNG</a>,
       which asks several search engines and needs no account or key.
     </p>
+    <label class="check"><input type="radio" name="searxng" value={false} bind:group={own} /> <span class="plain">Run one here</span></label>
+    <label class="check"><input type="radio" name="searxng" value={true} bind:group={own} /> <span class="plain">Use a SearXNG I already have</span></label>
+    {#if own}
+      <label>
+        <span>Its address</span>
+        <input type="text" bind:value={address} placeholder="http://192.168.1.10:8080" autocomplete="off" spellcheck="false" />
+      </label>
+      <p class="muted small">
+        Use the server's address on your network and SearXNG's port. SearXNG only answers programs once <code>json</code> is
+        in its settings.yml, under <code>search</code>, <code>formats</code>. Honeycomb checks that before it switches, and
+        then doesn't run one of its own.
+      </p>
+    {/if}
+    {#if info.search && changed}
+      <div class="row"><button class="primary" onclick={() => turn('search', true)} disabled={job?.state === 'running' || (own && !address.trim())}>{own ? 'Use this SearXNG' : 'Run one here instead'}</button></div>
+    {/if}
     <p class="muted small">
       The search engines see your server's address and what was searched for, but not who asked. They sometimes turn a server
       away for a while when it asks a lot, and then fewer results come back.
@@ -115,4 +138,6 @@
 <style>
   .small { font-size: 13px; }
   .row + .notice { margin-top: 14px; }
+  .plain { font-weight: inherit; margin: 0; }
+  label.check { margin-bottom: 8px; }
 </style>
