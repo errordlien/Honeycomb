@@ -83,7 +83,7 @@ TOKEN=$(docker logs honeycomb-it 2>&1 | sed -n 's/.*Setup token: //p' | head -1)
 api -X POST "$B/api/setup/admin" -d "{\"token\":\"$TOKEN\",\"password\":\"$PW\"}" | grep -q '"ok":true' || fail "admin setup failed"
 api -X PUT "$B/api/backups/settings" -d '{"folder":"","schedule":"off","hour":3,"keep":7,"media":false}' >/dev/null
 SYN=$(api "$B/api/settings" | jq_py 'json.dumps({**(d.get("settings") or d)["synapse"], "hostPort": '"$SYNAPSE_PORT"'})')
-api -X PUT "$B/api/settings" -d "{\"serverName\":\"honeycomb.test\",\"publicBaseUrl\":\"https://matrix.honeycomb.test/\",\"synapse\":$SYN,\"proxy\":{\"kind\":\"caddy\"},\"host\":{\"uid\":991,\"gid\":991}}" >/dev/null
+api -X PUT "$B/api/settings" -d "{\"serverName\":\"honeycomb.test\",\"publicBaseUrl\":\"https://matrix.honeycomb.test/\",\"synapse\":$SYN,\"proxy\":{\"kind\":\"caddy\",\"upstream\":\"127.0.0.1\"},\"host\":{\"uid\":991,\"gid\":991}}" >/dev/null
 job "install" -X POST "$B/api/install" -d '{}'
 job "creating admin" -X POST "$B/api/users" -d '{"username":"admin","password":"admin-password-1"}'
 job "admin Matrix ID" -X PUT "$B/api/settings" -d '{"adminUser":"@admin:honeycomb.test"}'

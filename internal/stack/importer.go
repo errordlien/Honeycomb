@@ -64,6 +64,9 @@ type ImportOptions struct {
 	UID             int    `json:"uid"`
 	GID             int    `json:"gid"`
 	Proxy           string `json:"proxy"`
+	// ProxyAddress is the server's address for a proxy that goes through its
+	// ports (settings.Proxy.Upstream).
+	ProxyAddress string `json:"proxyAddress"`
 }
 
 // ImportPlan is the dry run.
@@ -793,6 +796,9 @@ func (m *Manager) Import(ctx context.Context, src ImportSource, opts ImportOptio
 	}
 	if opts.Proxy != "" {
 		next.Proxy.Kind = opts.Proxy
+	}
+	if opts.ProxyAddress != "" {
+		next.Proxy.Upstream = opts.ProxyAddress
 	}
 	if syn.MacaroonKey != "" {
 		next.Secrets.MacaroonKey = syn.MacaroonKey

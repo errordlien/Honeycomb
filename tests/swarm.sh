@@ -88,7 +88,7 @@ fi
 run_honeycomb "$DATA"
 api -X PUT "$B/api/backups/settings" -d '{"folder":"","schedule":"off","hour":3,"keep":7,"media":false}' >/dev/null
 SYN=$(api "$B/api/settings" | jq_py 'json.dumps({**d["synapse"], "hostPort": '"$SYNAPSE_PORT"'})')
-api -X PUT "$B/api/settings" -d "{\"serverName\":\"honeycomb.test\",\"publicBaseUrl\":\"https://matrix.honeycomb.test/\",\"synapse\":$SYN,\"proxy\":{\"kind\":\"caddy\"},\"host\":{\"uid\":991,\"gid\":991}}" >/dev/null
+api -X PUT "$B/api/settings" -d "{\"serverName\":\"honeycomb.test\",\"publicBaseUrl\":\"https://matrix.honeycomb.test/\",\"synapse\":$SYN,\"proxy\":{\"kind\":\"caddy\",\"upstream\":\"127.0.0.1\"},\"host\":{\"uid\":991,\"gid\":991}}" >/dev/null
 job succeeded -X POST "$B/api/install" -d '{}'
 job succeeded -X POST "$B/api/users" -d '{"username":"bob","password":"bob-password-1"}'
 job succeeded -X POST "$B/api/users" -d '{"username":"swarm","password":"beekeeper-1"}'

@@ -48,9 +48,11 @@ Everything on this network can open the services' internal ports, so only add yo
 
 ### Caddy on another machine, on the host network or not in Docker
 
-Enter this server's LAN address (such as `192.168.1.10`) as **Server address for the proxy** in Honeycomb's Settings. The config then uses that address and the ports the services publish: Synapse's port from Settings, and the ones on the Sign-in, Push and Calls pages. A service whose port is 0 has none, and can only be reached by name.
+Enter this server's LAN address (such as `192.168.1.10`) as **Server address for the proxy** in Honeycomb's Settings. Honeycomb then opens the services' ports on this machine (Synapse's port from Settings, and the ones on the Sign-in, Push and Calls pages) and the config uses them. A port of 0 is never opened, so that service can only be reached by name.
 
-A proxy set up with addresses and ports before keeps working as it is. Change **Your proxy's address** in Settings if you had entered one and move the proxy to the new network, because Honeycomb then sees another address.
+Without an address those ports stay closed and free for something else. Two kinds are always open: Honeycomb's own page (8080, which its container sets, not Honeycomb) and the media ports for calls, which don't go through a web proxy.
+
+If you set Honeycomb up before it worked this way, your ports stay open after the update, so a proxy that uses them keeps working. Once it runs on the new config, press **Close the ports** on the **Proxy & checks** page. Also change **Your proxy's address** in Settings if you had entered one, because Honeycomb then sees another address.
 
 ## Honeycomb's own page
 

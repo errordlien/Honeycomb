@@ -43,8 +43,8 @@ func (m *Manager) writeLiveKitFiles(s settings.Settings, config []byte) error {
 func (m *Manager) liveKitSpec(s settings.Settings, configHash string) docker.ContainerSpec {
 	c := s.Calls
 	ports := map[int]int{c.TCPPort: c.TCPPort}
-	if c.HostPort > 0 {
-		ports[c.HostPort] = render.LiveKitPort
+	if p := s.Proxy.Publish(c.HostPort); p > 0 {
+		ports[p] = render.LiveKitPort
 	}
 	return docker.ContainerSpec{
 		Name:    containerName(LiveKitService),
@@ -55,7 +55,8 @@ func (m *Manager) liveKitSpec(s settings.Settings, configHash string) docker.Con
 		Cmd:     []string{"--config", render.LiveKitConfigPath},
 		Env:     []string{"HONEYCOMB_CONFIG_HASH=" + configHash},
 		Binds:   []string{m.paths.host("calls") + ":/data:ro"},
-		// Media ports keep the same number outside and in, because LiveKit
+		// Media doesn't go through the reverse proxy, so its ports are always
+		// open. They keep the same number outside and in, because LiveKit
 		// tells clients which port to send to.
 		Ports:    ports,
 		UDPPorts: map[int]int{c.UDPPort: c.UDPPort},
@@ -71,8 +72,8 @@ func (m *Manager) liveKitSpec(s settings.Settings, configHash string) docker.Con
 
 func (m *Manager) callsAuthSpec(s settings.Settings) docker.ContainerSpec {
 	ports := map[int]int{}
-	if s.Calls.AuthHostPort > 0 {
-		ports[s.Calls.AuthHostPort] = render.CallsAuthPort
+	if p := s.Proxy.Publish(s.Calls.AuthHostPort); p > 0 {
+		ports[p] = render.CallsAuthPort
 	}
 	var hosts []string
 	if ip := s.Calls.LocalProxyIP; ip != "" && s.Calls.Host() != "" {

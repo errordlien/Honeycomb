@@ -173,5 +173,13 @@ done
 api -X POST "$B/api/push/test" -d '{}' | grep -q 'Sygnal answered' || fail "Sygnal doesn't answer"
 api -X POST "$B/api/calls/test" -d '{}' | jq_py '[x["name"] for x in d if not x["ok"]]' | grep -qx '\[\]' || fail "the calls self-test fails"
 
+step "Ports from before stay open until someone closes them"
+if api "$B/api/settings" | jq_py 'd["proxy"]["keepPorts"]' | grep -q True; then
+  job "closing the ports" -X PUT "$B/api/settings" -d '{"proxy":{"keepPorts":false}}'
+fi
+{ docker port honeycomb-synapse; docker port honeycomb-mas; docker port honeycomb-sygnal; } | grep . && fail "ports still open"
+docker port honeycomb-livekit | grep -q "17882/udp" || fail "calls lost their media port"
+healthy || fail "not healthy after closing the ports"
+
 echo
 echo "Upgrade checks passed."

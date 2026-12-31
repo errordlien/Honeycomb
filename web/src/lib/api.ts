@@ -58,7 +58,8 @@ export interface Settings {
     adminContact: string;
   };
   postgres: { image: string };
-  proxy: { kind: string; upstream: string; trusted?: string };
+  /** keepPorts: ports from before stay open until someone closes them. */
+  proxy: { kind: string; upstream: string; keepPorts?: boolean; trusted?: string };
   host: { uid: number; gid: number };
 }
 
@@ -449,6 +450,7 @@ export interface ImportOptions {
   uid: number;
   gid: number;
   proxy: string;
+  proxyAddress: string;
 }
 
 export interface BackupSettings {

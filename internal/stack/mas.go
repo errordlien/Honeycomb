@@ -37,8 +37,8 @@ func (m *Manager) writeMASFiles(s settings.Settings, config []byte) error {
 
 func (m *Manager) masSpec(s settings.Settings, configHash string) docker.ContainerSpec {
 	ports := map[int]int{}
-	if s.Auth.HostPort > 0 {
-		ports[s.Auth.HostPort] = render.MASPort
+	if p := s.Proxy.Publish(s.Auth.HostPort); p > 0 {
+		ports[p] = render.MASPort
 	}
 	return docker.ContainerSpec{
 		Name:    containerName(MASService),

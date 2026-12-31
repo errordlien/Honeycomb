@@ -66,7 +66,7 @@ Choose **Import an existing server** in the setup form instead of filling it in.
 
 ### Then
 
-1. Open **Proxy & checks**, copy the generated config into your reverse proxy ([Caddy](docs/proxy/caddy.md), [nginx](docs/proxy/nginx.md) or [Traefik](docs/proxy/traefik.md)) and reload it. It sends straight to Honeycomb's containers, so put the proxy's container on the `honeycomb` Docker network first; a proxy that can't join it uses the server's address instead, which you enter in Settings.
+1. Open **Proxy & checks**, copy the generated config into your reverse proxy ([Caddy](docs/proxy/caddy.md), [nginx](docs/proxy/nginx.md) or [Traefik](docs/proxy/traefik.md)) and reload it. It sends straight to Honeycomb's containers, so put the proxy's container on the `honeycomb` Docker network first; a proxy that can't join it uses the server's address instead, which you enter in Settings. Only then does Honeycomb open the services' ports on the host.
 2. Press **Run checks** to confirm DNS, `.well-known`, the client API and federation all work.
 3. Sign in from Nectar with just your server name.
 

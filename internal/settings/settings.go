@@ -569,9 +569,8 @@ func (a *Auth) Provider(id string) (*Provider, bool) {
 
 type Synapse struct {
 	Image string `yaml:"image" json:"image"`
-	// HostPort publishes Synapse's HTTP listener on the host for the reverse
-	// proxy. 0 leaves it unpublished, which is enough for a proxy on the
-	// Docker network.
+	// HostPort is the port on the host for Synapse's HTTP listener, when the
+	// proxy settings call for one (see Proxy.Publish). 0 never publishes it.
 	HostPort      int  `yaml:"host_port" json:"hostPort"`
 	MaxUploadMB   int  `yaml:"max_upload_mb" json:"maxUploadMb"`
 	Federation    bool `yaml:"federation" json:"federation"`
@@ -595,6 +594,11 @@ type Proxy struct {
 	// counts when Synapse publishes none. Empty means the proxy is on Honeycomb's Docker network and
 	// reaches the containers by name.
 	Upstream string `yaml:"upstream" json:"upstream"`
+	// KeepPorts leaves the services' web ports open on this machine although
+	// the proxy settings give no server address. Installs from before those
+	// ports depended on the address start with it on, because their proxy may
+	// be using them; nothing turns it on again.
+	KeepPorts bool `yaml:"keep_ports" json:"keepPorts"`
 	// Trusted is the proxy's address as Honeycomb sees it (several are
 	// separated by commas; ranges like 172.18.0.0/16 work). Only requests
 	// from there are believed about whose behalf they come on.
@@ -629,6 +633,15 @@ func (p Proxy) HostAddress() (host string, port int, err error) {
 		return "", 0, nil
 	}
 	return host, port, nil
+}
+
+// Publish is the port a service's web address gets on this machine: hostPort
+// when the proxy goes through the server's address, and otherwise 0, for none.
+func (p Proxy) Publish(hostPort int) int {
+	if host, _, _ := p.HostAddress(); host == "" && !p.KeepPorts {
+		return 0
+	}
+	return hostPort
 }
 
 // TrustedPrefixes parses Trusted.
@@ -934,8 +947,8 @@ func Open(dir string) (*Store, error) {
 	case err != nil:
 		return nil, err
 	}
-	s := Defaults()
-	if err := yaml.Unmarshal(data, s); err != nil {
+	s, err := parse(data)
+	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", st.path, err)
 	}
 	st.cur = s
@@ -944,14 +957,34 @@ func Open(dir string) (*Store, error) {
 	return st, st.save(s)
 }
 
+// parse reads honeycomb.yaml, with defaults for what it leaves out.
+func parse(data []byte) (*Settings, error) {
+	s := Defaults()
+	if err := yaml.Unmarshal(data, s); err != nil {
+		return nil, err
+	}
+	var old struct {
+		Proxy struct {
+			KeepPorts *bool `yaml:"keep_ports"`
+		} `yaml:"proxy"`
+	}
+	if err := yaml.Unmarshal(data, &old); err != nil {
+		return nil, err
+	}
+	if host, _, _ := s.Proxy.HostAddress(); old.Proxy.KeepPorts == nil && s.SetupComplete && host == "" {
+		s.Proxy.KeepPorts = true
+	}
+	return s, nil
+}
+
 // Reload reads honeycomb.yaml again, after a restore replaced it.
 func (st *Store) Reload() error {
 	data, err := os.ReadFile(st.path)
 	if err != nil {
 		return err
 	}
-	s := Defaults()
-	if err := yaml.Unmarshal(data, s); err != nil {
+	s, err := parse(data)
+	if err != nil {
 		return fmt.Errorf("reading %s: %w", st.path, err)
 	}
 	st.mu.Lock()

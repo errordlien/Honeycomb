@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { get, post, type Check, type ProxyConfig, type Settings } from '../lib/api';
+  import { followJob, get, post, put, type Check, type Job, type ProxyConfig, type Settings } from '../lib/api';
+  import JobLog from '../lib/JobLog.svelte';
 
   let kind = $state('caddy');
   let config = $state<ProxyConfig | null>(null);
@@ -8,10 +9,23 @@
   let running = $state(false);
   let copied = $state(false);
   let error = $state('');
+  let keepPorts = $state(false);
+  let job = $state<Job | null>(null);
 
   async function load() {
     try {
       config = await get<ProxyConfig>(`/api/proxy/${kind}`);
+    } catch (e) {
+      error = (e as Error).message;
+    }
+  }
+
+  async function closePorts() {
+    error = '';
+    try {
+      const res = await put<{ job: Job }>('/api/settings', { proxy: { keepPorts: false } });
+      const done = await followJob(res.job.id, (j) => (job = j));
+      if (done.state === 'succeeded') keepPorts = false;
     } catch (e) {
       error = (e as Error).message;
     }
@@ -39,6 +53,7 @@
   onMount(async () => {
     const s = await get<Settings>('/api/settings');
     if (['caddy', 'nginx', 'traefik'].includes(s.proxy.kind)) kind = s.proxy.kind;
+    keepPorts = !!s.proxy.keepPorts;
     load();
   });
 </script>
@@ -86,6 +101,15 @@
         </ul>
       </div>
     {/if}
+    {#if keepPorts}
+      <div class="notice net">
+        <strong>The services' ports are still open on this machine,</strong> because your proxy may be using them from before.
+        Once it runs on this config and the checks below pass, close them. Synapse and the other services restart, which takes
+        a minute or so. A proxy that still sends to this server's address stops working then.
+        <div class="close"><button onclick={closePorts} disabled={job?.state === 'running'}>Close the ports</button></div>
+      </div>
+    {/if}
+    {#if job}<JobLog {job} />{/if}
   {/if}
   {#if error}<p class="error">{error}</p>{/if}
 </div>
@@ -118,6 +142,7 @@
   .inline span { margin: 0; }
   .inline select { width: auto; }
   pre { margin-top: 8px; }
+  .close { margin-top: 10px; }
   .net { margin-top: 12px; }
   ul { margin: 8px 0 0; padding-left: 20px; }
   .check { display: flex; gap: 12px; align-items: flex-start; padding: 10px 0; border-bottom: 1px solid var(--line); }

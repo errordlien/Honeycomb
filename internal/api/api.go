@@ -411,6 +411,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	next.Version, next.SetupComplete, next.Admin, next.Secrets = cur.Version, cur.SetupComplete, cur.Admin, cur.Secrets
 	next.Postgres.Password = cur.Postgres.Password
 	next.Bridges, next.DoublePuppet, next.Auth, next.Push, next.Calls, next.AI, next.Swarm, next.Tools = cur.Bridges, cur.DoublePuppet, cur.Auth, cur.Push, cur.Calls, cur.AI, cur.Swarm, cur.Tools
+	// Ports kept open from before can be closed here, not opened: an address
+	// for the proxy does that.
+	next.Proxy.KeepPorts = cur.Proxy.KeepPorts && next.Proxy.KeepPorts && next.Proxy.Upstream == cur.Proxy.Upstream
 	if err := next.Validate(); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
