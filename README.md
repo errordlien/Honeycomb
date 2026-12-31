@@ -176,7 +176,7 @@ The **Calls** page runs [LiveKit](https://github.com/livekit/livekit) (the media
 1. Pick the calls address, its own subdomain such as `https://rtc.example.com/`, and add a DNS record for it.
 2. **Turn calls on.** Synapse restarts once with the call settings.
 3. Add the calls block from the **Proxy** page: `/livekit/jwt/` goes to lk-jwt-service with the prefix removed, everything else to LiveKit (WebSockets).
-4. Forward the two media ports on your router to this server with the same numbers: **7881/TCP** and **7882/UDP** by default. All calls share these two ports.
+4. Forward the two media ports on your router to this server with the same numbers: **7881/TCP** and **7882/UDP** by default. All calls share these two ports. With Caddy's caddy-l4 plugin they can go [through Caddy](docs/proxy/caddy.md#calls-through-caddy-l4) instead.
 5. **Test calls** checks LiveKit, the token service, what Synapse advertises and that it forwards token requests. **Proxy & checks** tests the addresses from outside.
 
 What apps see:

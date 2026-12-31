@@ -258,6 +258,7 @@ export interface CallsInfo {
   nodeIp: string;
   localProxyIp: string;
   remotePublish: boolean;
+  mediaProxy: boolean;
   livekitUrl: string;
   authServiceUrl: string;
   livekit: string;

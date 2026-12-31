@@ -76,6 +76,12 @@ func LiveKitUpstream(s settings.Settings) string {
 	return at(s, render.LiveKitContainer, render.LiveKitPort, s.Calls.HostPort)
 }
 
+// MediaUpstream is where Caddy sends audio and video on a media port, which
+// has the same number everywhere because LiveKit tells apps which to use.
+func MediaUpstream(s settings.Settings, port int) string {
+	return at(s, render.LiveKitContainer, port, port)
+}
+
 // CallsAuthUpstream is where the proxy reaches lk-jwt-service.
 func CallsAuthUpstream(s settings.Settings) string {
 	return at(s, render.CallsAuthContainer, render.CallsAuthPort, s.Calls.AuthHostPort)
@@ -204,10 +210,46 @@ func serverHost(s settings.Settings) string {
 	return strings.Split(s.ServerName, ":")[0]
 }
 
+// mediaNotes are the comments on what sending calls through caddy-l4 means.
+func mediaNotes(s settings.Settings) string {
+	return fmt.Sprintf(`# - It doesn't free the ports. Caddy's container has to publish %[1]d/TCP and
+#   %[2]d/UDP, and your router forwards them to Caddy.
+# - The port numbers have to stay the same all the way: LiveKit tells apps
+#   which address and port to use.
+# - Calls then depend on Caddy. Reloading or restarting it interrupts a call for
+#   a moment, and caddy-l4 warns that updates can still break its config.
+`, s.Calls.TCPPort, s.Calls.UDPPort)
+}
+
 func caddy(s settings.Settings) Config {
 	up := Upstream(s)
 	var b strings.Builder
 	b.WriteString(header(s))
+	if CallsEnabled(s) && s.Calls.MediaProxy {
+		fmt.Fprintf(&b, `
+# Audio and video for calls, through the caddy-l4 plugin
+# (https://github.com/mholt/caddy-l4). A Caddy without it refuses this whole
+# file, so check that `+"`caddy list-modules`"+` shows layer4 before you reload.
+#
+# This has to be the first block in your Caddyfile, and there can be only one
+# like it. If yours starts with { already, put the layer4 part inside that.
+#
+%[1]s{
+	layer4 {
+		tcp/:%[2]d {
+			route {
+				proxy tcp/%[3]s
+			}
+		}
+		udp/:%[4]d {
+			route {
+				proxy udp/%[5]s
+			}
+		}
+	}
+}
+`, mediaNotes(s), s.Calls.TCPPort, MediaUpstream(s, s.Calls.TCPPort), s.Calls.UDPPort, MediaUpstream(s, s.Calls.UDPPort))
+	}
 	if s.Delegated() {
 		fmt.Fprintf(&b, `
 # Add these lines to your existing %[1]s site block if you already have one.
@@ -229,10 +271,19 @@ func caddy(s settings.Settings) Config {
 `, mas, MASUpstream(s))
 	}
 	if CallsEnabled(s) {
+		media := "# The layer4 block at the top carries the audio and video.\n"
+		if !s.Calls.MediaProxy {
+			media = fmt.Sprintf(`# Audio and video don't go through Caddy: forward %d/TCP and %d/UDP on your
+# router to this server.
+#
+# With the caddy-l4 plugin Caddy can carry them too. Turn on "Send audio and
+# video through Caddy" on Honeycomb's Calls page and this config gets the block
+# for it. Know first:
+%s`, s.Calls.TCPPort, s.Calls.UDPPort, mediaNotes(s))
+		}
 		fmt.Fprintf(&b, `
-# Calls (LiveKit and its token service). Audio and video don't go through
-# Caddy: forward %[4]d/TCP and %[5]d/UDP on your router to this server.
-%[1]s {
+# Calls (LiveKit and its token service).
+%[4]s%[1]s {
 	handle_path /livekit/jwt/* {
 		reverse_proxy %[2]s
 	}
@@ -240,7 +291,7 @@ func caddy(s settings.Settings) Config {
 		reverse_proxy %[3]s
 	}
 }
-`, s.Calls.Host(), CallsAuthUpstream(s), LiveKitUpstream(s), s.Calls.TCPPort, s.Calls.UDPPort)
+`, s.Calls.Host(), CallsAuthUpstream(s), LiveKitUpstream(s), media)
 	}
 	if AIEnabled(s) && !s.AIShared() {
 		// Only the paths AI access uses, so an old block left behind after
