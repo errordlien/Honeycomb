@@ -414,8 +414,8 @@ func (m *Manager) spec(svc string, s settings.Settings, configHash string) docke
 		}
 	case "synapse":
 		ports := map[int]int{}
-		if s.Synapse.HostPort > 0 {
-			ports[s.Synapse.HostPort] = render.SynapsePort
+		if p := s.Proxy.Publish(s.Synapse.HostPort); p > 0 {
+			ports[p] = render.SynapsePort
 		}
 		if sender := render.SwarmSender(s); s.Swarm.Enabled && sender != s.Swarm.Bot {
 			// It's in Swarm's registration, which the config only names, and

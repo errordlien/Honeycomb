@@ -112,7 +112,7 @@
     <label>
       <span>Synapse port on this machine</span>
       <input type="number" min="0" max="65535" bind:value={settings.synapse.hostPort} />
-      <small>Your reverse proxy forwards to this port. Use 0 if the proxy is on Honeycomb's Docker network.</small>
+      <small>Only opened when you enter a server address for the proxy. 0 never opens it.</small>
     </label>
     <label>
       <span>Reverse proxy</span>
@@ -124,9 +124,13 @@
       </select>
     </label>
     <label>
-      <span>How the proxy reaches Synapse (optional)</span>
-      <input type="text" bind:value={settings.proxy.upstream} placeholder="192.168.1.10:8008" />
-      <small>Used in the generated proxy config. Leave empty to fill in the address yourself.</small>
+      <span>Server address for the proxy (optional)</span>
+      <input type="text" bind:value={settings.proxy.upstream} placeholder="192.168.1.10" spellcheck="false" />
+      <small>
+        Leave empty when your proxy runs in Docker on this machine: its config then goes straight to the containers. Enter this
+        server's LAN address if the proxy runs somewhere else or can't join Honeycomb's Docker network. Honeycomb then
+        opens the services' ports on this machine, and the config uses them. Otherwise those ports stay free.
+      </small>
     </label>
     {#if !initial}
       <label>

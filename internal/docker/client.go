@@ -484,14 +484,33 @@ func (c *Client) EnsureNetwork(ctx context.Context, name string) error {
 	}, nil)
 }
 
-// ConnectNetwork attaches a running container to a network. It succeeds
-// when the container is already attached.
-func (c *Client) ConnectNetwork(ctx context.Context, network, container string) error {
-	err := c.json(ctx, http.MethodPost, "/networks/"+network+"/connect", nil, map[string]any{"Container": container}, nil)
+// ConnectNetwork attaches a running container to a network, where it also
+// answers to the aliases. It succeeds when the container is already attached,
+// and then leaves its aliases as they are.
+func (c *Client) ConnectNetwork(ctx context.Context, network, container string, aliases ...string) error {
+	err := c.json(ctx, http.MethodPost, "/networks/"+network+"/connect", nil, map[string]any{
+		"Container":      container,
+		"EndpointConfig": map[string]any{"Aliases": aliases},
+	}, nil)
 	if err != nil && strings.Contains(err.Error(), "already exists") {
 		return nil
 	}
 	return err
+}
+
+// NetworkContainers lists the running containers on a network, by ID.
+func (c *Client) NetworkContainers(ctx context.Context, network string) (map[string]string, error) {
+	var out struct {
+		Containers map[string]struct{ Name string }
+	}
+	if err := c.json(ctx, http.MethodGet, "/networks/"+network, nil, nil, &out); err != nil {
+		return nil, err
+	}
+	names := map[string]string{}
+	for id, ctr := range out.Containers {
+		names[id] = ctr.Name
+	}
+	return names, nil
 }
 
 // Stats is one snapshot of a container's resource use.

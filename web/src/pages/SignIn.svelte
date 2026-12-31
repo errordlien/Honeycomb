@@ -145,7 +145,7 @@
     <label>
       <span>Host port</span>
       <input type="number" min="0" max="65535" bind:value={hostPort} />
-      <small>Where your reverse proxy reaches MAS on this machine. 0 keeps it on the Docker network only.</small>
+      <small>Only opened when the proxy goes through the server's address (see <a href="#settings">Settings</a>). 0 never opens it.</small>
     </label>
     <label class="check">
       <input type="checkbox" bind:checked={passwords} />

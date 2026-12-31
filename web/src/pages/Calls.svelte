@@ -178,12 +178,12 @@
       <label>
         <span>LiveKit host port</span>
         <input type="number" min="0" max="65535" bind:value={hostPort} />
-        <small>Where your proxy reaches LiveKit. 0 keeps it on the Docker network only.</small>
+        <small>Only opened when the proxy goes through the server's address (see <a href="#settings">Settings</a>). 0 never opens it.</small>
       </label>
       <label>
         <span>Token service host port</span>
         <input type="number" min="0" max="65535" bind:value={authHostPort} />
-        <small>Where your proxy reaches lk-jwt-service.</small>
+        <small>For lk-jwt-service, opened in the same cases.</small>
       </label>
     </div>
     <label>

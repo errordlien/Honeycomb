@@ -194,7 +194,7 @@ result=$(api -X POST "$B/api/import/run" -d '{"source":{"container":"old-synapse
 echo "$result" | grep -q "stop the old containers first" || fail "import ran with the old server running"
 
 step "Import"
-result=$(api -X POST "$B/api/import/run" -d "{\"source\":{\"container\":\"old-synapse\"},\"options\":{\"adminUser\":\"@alice:old.test\",\"stopOld\":true,\"synapseHostPort\":$SYNAPSE_PORT,\"uid\":991,\"gid\":991}}" | job_wait)
+result=$(api -X POST "$B/api/import/run" -d "{\"source\":{\"container\":\"old-synapse\"},\"options\":{\"adminUser\":\"@alice:old.test\",\"stopOld\":true,\"synapseHostPort\":$SYNAPSE_PORT,\"proxyAddress\":\"127.0.0.1\",\"uid\":991,\"gid\":991}}" | job_wait)
 echo "$result"
 [ "$(echo "$result" | tail -1)" = succeeded ] || fail "import failed"
 

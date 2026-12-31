@@ -366,6 +366,21 @@ func (m *Manager) ApplySettings(ctx context.Context, next settings.Settings, log
 	if err := m.apply(ctx, "synapse", next, &prev, cfg, "Settings changed", log); err != nil {
 		return err
 	}
+	if err := m.republish(ctx, next, log); err != nil {
+		log("Opening or closing the ports failed: %v", err)
+		log("Putting the previous settings back")
+		cfg, _, rerr := m.Effective("synapse", prev)
+		if rerr == nil {
+			rerr = m.apply(ctx, "synapse", prev, &next, cfg, "Settings put back", log)
+		}
+		if rerr == nil {
+			rerr = m.republish(ctx, prev, log)
+		}
+		if rerr != nil {
+			return fmt.Errorf("%w; putting the settings back also failed: %v", err, rerr)
+		}
+		return fmt.Errorf("rolled back: %w", err)
+	}
 	// MAS follows the sign-up settings.
 	if next.Auth.Enabled {
 		masCfg, _, err := m.Effective(MASService, next)
@@ -381,6 +396,47 @@ func (m *Manager) ApplySettings(ctx context.Context, next settings.Settings, log
 	m.refreshSwarm(ctx, next, log)
 	// Bridges read the server settings too (admin user, permissions).
 	return m.refreshBridges(ctx, next, log)
+}
+
+// republish recreates the running services whose ports on this machine follow
+// the proxy settings, other than Synapse. The ones that already match stay up.
+func (m *Manager) republish(ctx context.Context, s settings.Settings, log func(string, ...any)) error {
+	var svcs []string
+	if s.Auth.Enabled {
+		svcs = append(svcs, MASService)
+	}
+	if s.Push.Enabled {
+		svcs = append(svcs, SygnalService)
+	}
+	if s.Calls.Enabled {
+		svcs = append(svcs, LiveKitService)
+	}
+	for _, svc := range svcs {
+		cfg, err := os.ReadFile(m.configPath(svc))
+		if err != nil {
+			return err
+		}
+		if err := m.settle(ctx, m.spec(svc, s, hashBytes(cfg)), log); err != nil {
+			return m.withLogs(ctx, svc, err)
+		}
+	}
+	if s.Calls.Enabled {
+		return m.settle(ctx, m.callsAuthSpec(s), log)
+	}
+	return nil
+}
+
+// settle makes a container match its spec and waits for it if that took a
+// restart.
+func (m *Manager) settle(ctx context.Context, spec docker.ContainerSpec, log func(string, ...any)) error {
+	changed, err := m.ensureContainer(ctx, spec, log)
+	if err != nil {
+		return fmt.Errorf("%s: %w", spec.Name, err)
+	}
+	if !changed {
+		return nil
+	}
+	return m.waitHealthy(ctx, spec.Name, log)
 }
 
 // apply does the work for Apply and ApplySettings. When prev is set, the

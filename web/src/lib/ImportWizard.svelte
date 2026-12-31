@@ -53,6 +53,7 @@
     uid: 0,
     gid: 0,
     proxy: '',
+    proxyAddress: '',
   });
   $effect(() => {
     if (!options.synapseHostPort) {
@@ -60,6 +61,7 @@
       options.uid = settings.host.uid;
       options.gid = settings.host.gid;
       options.proxy = settings.proxy.kind;
+      options.proxyAddress = settings.proxy.upstream;
     }
   });
   let imported = $state<Job | null>(null);
@@ -287,9 +289,14 @@
         <small>Gets admin rights in every bridge, and Honeycomb's own page for it.</small>
       </label>
       <label>
+        <span>Server address for the proxy (optional)</span>
+        <input type="text" bind:value={options.proxyAddress} placeholder="192.168.1.10" spellcheck="false" />
+        <small>Leave empty when your reverse proxy can join Honeycomb's Docker network. Otherwise enter this server's LAN address.</small>
+      </label>
+      <label>
         <span>Synapse port on this machine</span>
         <input type="number" bind:value={options.synapseHostPort} />
-        <small>Where your reverse proxy sends Matrix traffic. The old server's port is free once it's stopped.</small>
+        <small>Only opened when you enter a server address. The old server's port is free once it's stopped.</small>
       </label>
       <label>
         <span>Files owned by user ID</span>

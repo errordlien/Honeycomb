@@ -159,3 +159,64 @@ func TestNeedsDoublePuppet(t *testing.T) {
 		t.Error("MAS issues AI sessions itself")
 	}
 }
+
+func TestHostAddress(t *testing.T) {
+	for up, want := range map[string]string{
+		"": "", "192.168.1.10": "192.168.1.10", "tower.local:8008": "tower.local", "[fd00::1]:8008": "fd00::1", "honeycomb-synapse:8008": "",
+	} {
+		if got, _, err := (Proxy{Upstream: up}).HostAddress(); err != nil || got != want {
+			t.Errorf("%q = %q, %v", up, got, err)
+		}
+	}
+	for _, up := range []string{"192.168.1.10:0", "a b", "10.0.0.1:x", "10.0.0.1;}", "https://matrix.example.com/x"} {
+		if _, _, err := (Proxy{Upstream: up}).HostAddress(); err == nil {
+			t.Errorf("%q accepted", up)
+		}
+	}
+}
+
+func TestPublish(t *testing.T) {
+	for _, c := range []struct {
+		proxy Proxy
+		want  int
+	}{
+		{Proxy{}, 0}, {Proxy{Upstream: "honeycomb-synapse:8008"}, 0}, {Proxy{Upstream: "192.168.1.10"}, 8008}, {Proxy{KeepPorts: true}, 8008},
+	} {
+		if got := c.proxy.Publish(8008); got != c.want {
+			t.Errorf("%+v = %d", c.proxy, got)
+		}
+	}
+	if (Proxy{Upstream: "192.168.1.10"}).Publish(0) != 0 {
+		t.Error("port 0 published")
+	}
+}
+
+// An update mustn't close ports the proxy may be using.
+func TestOldInstallKeepsPorts(t *testing.T) {
+	for file, want := range map[string]bool{
+		"setup_complete: true\nproxy: {kind: caddy}\n":                              true,
+		"setup_complete: true\nproxy: {kind: caddy, keep_ports: false}\n":           false,
+		"setup_complete: true\nproxy: {kind: caddy, upstream: \"10.0.0.1:8008\"}\n": false,
+		"setup_complete: false\nproxy: {kind: caddy}\n":                             false,
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "honeycomb.yaml"), []byte(file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := st.Get().Proxy.KeepPorts; got != want {
+			t.Errorf("%q: %v", file, got)
+		}
+		// Closed once, they stay closed after a restart.
+		st.Update(func(s *Settings) error { s.Proxy.KeepPorts = false; return nil })
+		if st, _ = Open(dir); st.Get().Proxy.KeepPorts {
+			t.Errorf("%q: open again after a restart", file)
+		}
+	}
+	if st, _ := Open(t.TempDir()); st.Get().Proxy.KeepPorts {
+		t.Error("a new install opens ports")
+	}
+}

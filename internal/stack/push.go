@@ -39,8 +39,8 @@ func (m *Manager) writeSygnalFiles(s settings.Settings, config []byte) error {
 
 func (m *Manager) sygnalSpec(s settings.Settings, configHash string) docker.ContainerSpec {
 	ports := map[int]int{}
-	if s.Push.HostPort > 0 {
-		ports[s.Push.HostPort] = render.SygnalPort
+	if p := s.Proxy.Publish(s.Push.HostPort); p > 0 {
+		ports[p] = render.SygnalPort
 	}
 	// The key file's hash restarts Sygnal when a new key is uploaded.
 	key, _ := os.ReadFile(filepath.Join(m.sygnalDir(), render.SygnalKeyFile))

@@ -6,7 +6,10 @@ package proxy
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/errordlien/honeycomb/internal/ai"
@@ -20,6 +23,9 @@ type Config struct {
 	Filename string `json:"filename"`
 	Text     string `json:"text"`
 	Notes    string `json:"notes"`
+	// ByName means the text names containers, so the proxy must share their
+	// Docker network.
+	ByName bool `json:"byName"`
 }
 
 // WellKnownServer is the body of /.well-known/matrix/server.
@@ -50,53 +56,67 @@ func CallsEnabled(s settings.Settings) bool {
 	return s.Calls.Enabled && s.Calls.HasSecrets() && s.Calls.Host() != ""
 }
 
+// HoneycombContainer is the name Honeycomb's own container answers to on the
+// services' network, whatever it's called in Docker (see stack.ConnectSelf).
+const HoneycombContainer = "honeycomb"
+
+// at picks how the proxy reaches a service: its container by name, or the
+// port it publishes on the address in the proxy settings. A service that
+// publishes no port can only be reached by name.
+func at(s settings.Settings, container string, port, hostPort int) string {
+	host, _, _ := s.Proxy.HostAddress()
+	if host == "" || hostPort == 0 {
+		return fmt.Sprintf("%s:%d", container, port)
+	}
+	return net.JoinHostPort(host, strconv.Itoa(hostPort))
+}
+
 // LiveKitUpstream is where the proxy reaches LiveKit's signalling.
 func LiveKitUpstream(s settings.Settings) string {
-	if s.Calls.HostPort == 0 {
-		return "honeycomb-livekit:7880"
-	}
-	return fmt.Sprintf("%s:%d", upstreamHost(s), s.Calls.HostPort)
+	return at(s, render.LiveKitContainer, render.LiveKitPort, s.Calls.HostPort)
 }
 
 // CallsAuthUpstream is where the proxy reaches lk-jwt-service.
 func CallsAuthUpstream(s settings.Settings) string {
-	if s.Calls.AuthHostPort == 0 {
-		return "honeycomb-lk-jwt:8080"
-	}
-	return fmt.Sprintf("%s:%d", upstreamHost(s), s.Calls.AuthHostPort)
-}
-
-func upstreamHost(s settings.Settings) string {
-	host := "YOUR-SERVER-IP"
-	if s.Proxy.Upstream != "" {
-		if h, _, ok := strings.Cut(s.Proxy.Upstream, ":"); ok {
-			host = h
-		}
-	}
-	return host
+	return at(s, render.CallsAuthContainer, render.CallsAuthPort, s.Calls.AuthHostPort)
 }
 
 // Upstream is where the proxy should send Matrix traffic.
 func Upstream(s settings.Settings) string {
-	if s.Proxy.Upstream != "" {
-		return s.Proxy.Upstream
+	hostPort := s.Synapse.HostPort
+	if hostPort == 0 {
+		// Honeycomb publishes nothing, so a port in the settings is someone's
+		// own. Otherwise the published one counts: the two may have drifted.
+		_, hostPort, _ = s.Proxy.HostAddress()
 	}
-	if s.Synapse.HostPort > 0 {
-		return fmt.Sprintf("YOUR-SERVER-IP:%d", s.Synapse.HostPort)
-	}
-	return "honeycomb-synapse:8008"
+	return at(s, render.SynapseContainer, render.SynapsePort, hostPort)
 }
 
 // HoneycombUpstream is where the proxy reaches Honeycomb's own web server,
 // which serves the .well-known files for proxies that can't.
 func HoneycombUpstream(s settings.Settings) string {
-	host := "YOUR-SERVER-IP"
-	if s.Proxy.Upstream != "" {
-		if h, _, ok := strings.Cut(s.Proxy.Upstream, ":"); ok {
-			host = h
-		}
+	return at(s, HoneycombContainer, 8080, 8080)
+}
+
+// ByName reports whether the config names any container, so the proxy has to
+// be on the services' Docker network.
+func ByName(s settings.Settings) bool {
+	ups := []string{Upstream(s), HoneycombUpstream(s)}
+	if MASHost(s) != "" {
+		ups = append(ups, MASUpstream(s))
 	}
-	return host + ":8080"
+	if CallsEnabled(s) {
+		ups = append(ups, LiveKitUpstream(s), CallsAuthUpstream(s))
+	}
+	if PushEnabled(s) {
+		ups = append(ups, SygnalUpstream(s))
+	}
+	return slices.ContainsFunc(ups, isContainer)
+}
+
+func isContainer(upstream string) bool {
+	host, _, _ := strings.Cut(upstream, ":")
+	return host == HoneycombContainer || strings.HasPrefix(host, HoneycombContainer+"-")
 }
 
 // ClientPath is the part of the Matrix address the proxy sends to
@@ -121,16 +141,7 @@ func MASHost(s settings.Settings) string {
 
 // MASUpstream is where the proxy reaches MAS.
 func MASUpstream(s settings.Settings) string {
-	if s.Auth.HostPort == 0 {
-		return "honeycomb-mas:8080"
-	}
-	host := "YOUR-SERVER-IP"
-	if s.Proxy.Upstream != "" {
-		if h, _, ok := strings.Cut(s.Proxy.Upstream, ":"); ok {
-			host = h
-		}
-	}
-	return fmt.Sprintf("%s:%d", host, s.Auth.HostPort)
+	return at(s, render.MASContainer, render.MASPort, s.Auth.HostPort)
 }
 
 // PushEnabled reports whether the proxy should route push to Sygnal.
@@ -138,16 +149,7 @@ func PushEnabled(s settings.Settings) bool { return s.Push.Enabled }
 
 // SygnalUpstream is where the proxy reaches Sygnal.
 func SygnalUpstream(s settings.Settings) string {
-	if s.Push.HostPort == 0 {
-		return "honeycomb-sygnal:5000"
-	}
-	host := "YOUR-SERVER-IP"
-	if s.Proxy.Upstream != "" {
-		if h, _, ok := strings.Cut(s.Proxy.Upstream, ":"); ok {
-			host = h
-		}
-	}
-	return fmt.Sprintf("%s:%d", host, s.Push.HostPort)
+	return at(s, render.SygnalContainer, render.SygnalPort, s.Push.HostPort)
 }
 
 // AIEnabled reports whether the proxy should route AI access.
@@ -155,15 +157,47 @@ func AIEnabled(s settings.Settings) bool { return s.AI.Enabled && s.AI.Host() !=
 
 // Generate returns config for kind (caddy, nginx or traefik).
 func Generate(kind string, s settings.Settings) (Config, error) {
+	var c Config
 	switch kind {
 	case "caddy":
-		return caddy(s), nil
+		c = caddy(s)
 	case "nginx":
-		return nginx(s), nil
+		c = nginx(s)
 	case "traefik":
-		return traefik(s), nil
+		c = traefik(s)
+	default:
+		return Config{}, fmt.Errorf("unknown proxy %q", kind)
 	}
-	return Config{}, fmt.Errorf("unknown proxy %q", kind)
+	c.ByName = ByName(s)
+	return c, nil
+}
+
+// header starts every config.
+func header(s settings.Settings) string {
+	h := fmt.Sprintf("# Generated by Honeycomb for %s\n", s.ServerName)
+	if ByName(s) {
+		h += "# The proxy's container has to be on Honeycomb's Docker network (\"honeycomb\").\n"
+	}
+	return h
+}
+
+// nginxPass is the proxy_pass line for an upstream, with the lines it needs
+// first. nginx looks a plain name up once, when it starts: it would keep
+// sending to the old address after a container is replaced, and refuse to
+// start while one is missing. A variable makes it ask Docker's DNS as it goes.
+// strip is a path prefix to take off, or "".
+func nginxPass(upstream, strip string) string {
+	if !isContainer(upstream) {
+		if strip != "" {
+			upstream += "/" // the trailing slash strips the location's prefix
+		}
+		return fmt.Sprintf("proxy_pass http://%s;", upstream)
+	}
+	lines := []string{"resolver 127.0.0.11 valid=10s;", fmt.Sprintf("set $honeycomb_upstream %s;", upstream)}
+	if strip != "" {
+		lines = append(lines, fmt.Sprintf("rewrite ^%s(/.*)$ $1 break;", strip))
+	}
+	return strings.Join(append(lines, "proxy_pass http://$honeycomb_upstream;"), "\n        ")
 }
 
 func serverHost(s settings.Settings) string {
@@ -173,7 +207,7 @@ func serverHost(s settings.Settings) string {
 func caddy(s settings.Settings) Config {
 	up := Upstream(s)
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Generated by Honeycomb for %s\n", s.ServerName)
+	b.WriteString(header(s))
 	if s.Delegated() {
 		fmt.Fprintf(&b, `
 # Add these lines to your existing %[1]s site block if you already have one.
@@ -267,10 +301,10 @@ func caddy(s settings.Settings) Config {
 }
 
 func nginx(s settings.Settings) Config {
-	up := Upstream(s)
+	up := nginxPass(Upstream(s), "")
 	maxBody := fmt.Sprintf("%dM", s.Synapse.MaxUploadMB)
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Generated by Honeycomb for %s\n", s.ServerName)
+	b.WriteString(header(s))
 	fmt.Fprintf(&b, "# Replace the certificate paths with your own (for example from certbot).\n")
 	wellKnown := fmt.Sprintf(`
     location = /.well-known/matrix/server {
@@ -306,11 +340,11 @@ server {
 		pushLocation = fmt.Sprintf(`
     # Push notifications for Nectar go to Sygnal.
     location ^~ /_matrix/push/ {
-        proxy_pass http://%s;
+        %s
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header Host $host;
     }
-`, SygnalUpstream(s))
+`, nginxPass(SygnalUpstream(s), ""))
 	}
 	mas := MASHost(s)
 	masLocation := ""
@@ -318,13 +352,13 @@ server {
 		masLocation = fmt.Sprintf(`
     # Logins go to MAS. This must come before the /_matrix location.
     location ~ %s {
-        proxy_pass http://%s;
+        %s
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header Host $host;
         proxy_http_version 1.1;
     }
-`, MASCompatPattern, MASUpstream(s))
+`, MASCompatPattern, nginxPass(MASUpstream(s), ""))
 		fmt.Fprintf(&b, `
 # Sign-in (Matrix Authentication Service)
 server {
@@ -336,14 +370,14 @@ server {
     ssl_certificate_key /etc/ssl/%[1]s/privkey.pem;
 
     location / {
-        proxy_pass http://%[2]s;
+        %[2]s
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header Host $host;
         proxy_http_version 1.1;
     }
 }
-`, mas, MASUpstream(s))
+`, mas, nginxPass(MASUpstream(s), ""))
 	}
 	if CallsEnabled(s) {
 		fmt.Fprintf(&b, `
@@ -357,15 +391,15 @@ server {
     ssl_certificate     /etc/ssl/%[1]s/fullchain.pem;
     ssl_certificate_key /etc/ssl/%[1]s/privkey.pem;
 
-    # The trailing slash strips /livekit/jwt.
+    # This takes /livekit/jwt off the path.
     location /livekit/jwt/ {
-        proxy_pass http://%[2]s/;
+        %[2]s
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header Host $host;
     }
     location / {
-        proxy_pass http://%[3]s;
+        %[3]s
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
@@ -375,20 +409,20 @@ server {
         proxy_send_timeout 1h;
     }
 }
-`, s.Calls.Host(), CallsAuthUpstream(s), LiveKitUpstream(s), s.Calls.TCPPort, s.Calls.UDPPort)
+`, s.Calls.Host(), nginxPass(CallsAuthUpstream(s), "/livekit/jwt"), nginxPass(LiveKitUpstream(s), ""), s.Calls.TCPPort, s.Calls.UDPPort)
 	}
 	aiLocation := ""
 	if AIEnabled(s) {
 		aiLocation = fmt.Sprintf(`
     location ~ %[1]s {
-        proxy_pass http://%[2]s;
+        %[2]s
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header Host %[3]s;
         proxy_http_version 1.1;
         proxy_read_timeout 120s;
     }
-`, ai.PathPattern(s.AI), HoneycombUpstream(s), s.AI.Host())
+`, ai.PathPattern(s.AI), nginxPass(HoneycombUpstream(s), ""), s.AI.Host())
 	}
 	if AIEnabled(s) && !s.AIShared() {
 		fmt.Fprintf(&b, `
@@ -419,7 +453,7 @@ server {
     ssl_certificate_key /etc/ssl/%[1]s/privkey.pem;
 %[5]s
     location ~ ^(/_matrix|/_synapse/client) {
-        proxy_pass http://%[2]s;
+        %[2]s
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header Host $host;
@@ -430,7 +464,7 @@ server {
     # Honeycomb's API for apps (bridge logins from Nectar). Logins wait
     # for a QR scan for up to a few minutes.
     location %[6]s {
-        proxy_pass http://%[7]s;
+        %[7]s
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header Host $host;
@@ -439,7 +473,7 @@ server {
         client_max_body_size 40M;
     }
 %[4]s}
-`, s.PublicHost(), up, maxBody, extra, masLocation+pushLocation, ClientPath, HoneycombUpstream(s))
+`, s.PublicHost(), up, maxBody, extra, masLocation+pushLocation, ClientPath, nginxPass(HoneycombUpstream(s), ""))
 	return Config{
 		Kind:     "nginx",
 		Filename: "honeycomb.conf",
@@ -451,7 +485,7 @@ server {
 func traefik(s settings.Settings) Config {
 	up := Upstream(s)
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Generated by Honeycomb for %s\n", s.ServerName)
+	b.WriteString(header(s))
 	b.WriteString("# Traefik file provider (dynamic configuration). Set certResolver to your own resolver's name.\n")
 	b.WriteString("http:\n  routers:\n")
 	fmt.Fprintf(&b, `    honeycomb-matrix:

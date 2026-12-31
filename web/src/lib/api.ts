@@ -58,7 +58,8 @@ export interface Settings {
     adminContact: string;
   };
   postgres: { image: string };
-  proxy: { kind: string; upstream: string; trusted?: string };
+  /** keepPorts: ports from before stay open until someone closes them. */
+  proxy: { kind: string; upstream: string; keepPorts?: boolean; trusted?: string };
   host: { uid: number; gid: number };
 }
 
@@ -100,6 +101,10 @@ export interface ProxyConfig {
   filename: string;
   text: string;
   notes: string;
+  /** The text names containers, so the proxy must be on Honeycomb's Docker network. */
+  byName: boolean;
+  /** Other containers on that network; null when Docker couldn't say. */
+  neighbours: string[] | null;
 }
 
 export interface Check {
@@ -445,6 +450,7 @@ export interface ImportOptions {
   uid: number;
   gid: number;
   proxy: string;
+  proxyAddress: string;
 }
 
 export interface BackupSettings {

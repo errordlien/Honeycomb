@@ -32,7 +32,7 @@ Honeycomb is a single Go binary with the web UI built in. It runs in its own con
 | `internal/stack` | Owns the services: install, reconcile, validate, apply with health check and rollback, history. Adds, turns on and off, and removes bridges. |
 | `internal/registry` | Reads image versions from a container registry, for the bridges' updates. |
 | `internal/bridges` | The bridge catalogue (images and how each is versioned), each bridge's generated config and Synapse registration, and the guard rails for bridge edits. |
-| `internal/proxy` | Generates Caddy, nginx and Traefik config, and the `.well-known` bodies. |
+| `internal/proxy` | Generates Caddy, nginx and Traefik config, and the `.well-known` bodies. Upstreams are container names on the `honeycomb` network (Honeycomb joins it as `honeycomb`), or published ports when `proxy.upstream` gives the server's address. The same setting decides whether the web ports are published at all (`Proxy.Publish`); `proxy.keep_ports` keeps them open on installs from before that. |
 | `internal/checks` | DNS, client API, `.well-known`, federation and post-quantum key exchange checks from outside. |
 | `internal/sandbox` | Runs code from chats in containers of their own, and the image they use. |
 | `internal/ai` | AI access: API keys, the OAuth sign-in page, the MCP tools, and the Matrix sessions (with encryption) they use. |

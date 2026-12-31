@@ -30,7 +30,7 @@ cleanup() {
     done
   fi
   docker rm -f $(docker ps -aq --filter label=net.hive.honeycomb.managed) >/dev/null 2>&1 || true
-  docker rm -f honeycomb-it honeycomb-it-proxy honeycomb-synapse honeycomb-postgres honeycomb-mas honeycomb-sygnal honeycomb-livekit honeycomb-lk-jwt honeycomb-searxng >/dev/null 2>&1 || true
+  docker rm -f honeycomb-it honeycomb-it-proxy honeycomb-it-squatter honeycomb-synapse honeycomb-postgres honeycomb-mas honeycomb-sygnal honeycomb-livekit honeycomb-lk-jwt honeycomb-searxng >/dev/null 2>&1 || true
   docker network rm "$NET" honeycomb >/dev/null 2>&1 || true
   [ -n "${DATA2:-}" ] && { sudo rm -rf "$DATA2" 2>/dev/null || rm -rf "$DATA2" 2>/dev/null || true; }
   exit $status
@@ -79,9 +79,25 @@ api -X PUT "$B/api/settings" -d "{\"serverName\":\"honeycomb.test\",\"publicBase
 result=$(api -X POST "$B/api/install" -d '{}' | job_wait)
 echo "$result"
 [ "$(echo "$result" | tail -1)" = succeeded ] || fail "install failed"
-curl -fsS "http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/versions" | grep -q '"versions"' || fail "Synapse client API not answering"
 curl -fsS "$B/.well-known/matrix/server" | grep -q "matrix.honeycomb.test:443" || fail "server well-known wrong"
 curl -fsS "$B/.well-known/matrix/client" | grep -q "https://matrix.honeycomb.test" || fail "client well-known wrong"
+
+step "By default the proxy goes straight to the containers, and no port is open"
+docker port honeycomb-synapse | grep . && fail "Synapse has a port on the host"
+out=$(api "$B/api/proxy/caddy")
+echo "$out" | grep -q "reverse_proxy /_matrix/\* honeycomb-synapse:8008" || fail "Synapse isn't named in the Caddyfile: $out"
+echo "$out" | jq_py 'd["byName"] and d["neighbours"] == []' | grep -q True || fail "containers listed that aren't there: $out"
+# Another container on the network, like the proxy, reaches both by name.
+docker run --rm --network honeycomb --entrypoint python "$(image synapse)" -c 'import urllib.request as u
+for a in ("honeycomb-synapse:8008/_matrix/client/versions", "honeycomb:8080/.well-known/matrix/server"): u.urlopen("http://" + a, timeout=10).read()' || fail "container names don't resolve"
+
+step "A server address for the proxy opens the ports and goes into the config"
+# proxy_address <address>: the outcome of the job is the last line.
+proxy_address() { api -X PUT "$B/api/settings" -d "{\"proxy\":{\"upstream\":\"$1\"}}" | job_wait; }
+result=$(proxy_address 127.0.0.1); echo "$result"
+[ "$(echo "$result" | tail -1)" = succeeded ] || fail "setting the address failed"
+curl -fsS "http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/versions" | grep -q '"versions"' || fail "Synapse client API not answering"
+api "$B/api/proxy/caddy" | grep -q "reverse_proxy /_matrix/\* 127.0.0.1:$SYNAPSE_PORT" || fail "the address isn't in the Caddyfile"
 
 CFG=$(api "$B/api/config/synapse" | python3 -c 'import json,sys; print(json.load(sys.stdin)["yaml"])')
 payload() { python3 -c 'import json,sys; print(json.dumps({"yaml": sys.argv[1], "reason": sys.argv[2]}))' "$1" "$2"; }
@@ -488,6 +504,22 @@ api "$B/api/push" | grep -q '"projectId":"honeycomb-it"' || fail "project not re
 api "$B/api/push" | grep -q "PRIVATE KEY" && fail "key sent back to the browser"
 result=$(api -X POST "$B/api/push/enable" -d '{}' | job_wait); echo "$result"
 [ "$(echo "$result" | tail -1)" = succeeded ] || fail "Sygnal didn't start"
+
+step "Ports follow the server address, and a taken one puts everything back"
+docker port honeycomb-sygnal | grep -q 5005 || fail "Sygnal's port isn't open"
+result=$(proxy_address ""); echo "$result"
+[ "$(echo "$result" | tail -1)" = succeeded ] || fail "clearing the address failed"
+{ docker port honeycomb-synapse; docker port honeycomb-sygnal; } | grep . && fail "ports still open without an address"
+docker run -d --name honeycomb-it-squatter -p 5005:5005 --entrypoint sleep "$(image synapse)" 600 >/dev/null
+result=$(proxy_address 127.0.0.1); echo "$result"
+echo "$result" | grep -q "rolled back" || fail "a taken port wasn't noticed"
+docker port honeycomb-synapse | grep . && fail "Synapse's port stayed open after the rollback"
+[ "$(docker inspect -f '{{.State.Running}}' honeycomb-synapse honeycomb-sygnal | sort -u)" = true ] || fail "services down after the rollback"
+api "$B/api/settings" | jq_py 'd["proxy"]["upstream"] == ""' | grep -q True || fail "the address stayed after the rollback"
+docker rm -f honeycomb-it-squatter >/dev/null
+result=$(proxy_address 127.0.0.1); echo "$result"
+[ "$(echo "$result" | tail -1)" = succeeded ] || fail "setting the address again failed"
+docker port honeycomb-sygnal | grep -q 5005 || fail "Sygnal's port didn't open again"
 api "$B/api/push" | grep -q '"health":"healthy"' || fail "Sygnal not healthy"
 # The made-up key can't get a Google token, but the test must reach Sygnal.
 api -X POST "$B/api/push/test" -d '{}' | grep -q 'Sygnal answered' || fail "test push didn't reach Sygnal"

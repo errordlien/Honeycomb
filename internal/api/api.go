@@ -411,6 +411,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	next.Version, next.SetupComplete, next.Admin, next.Secrets = cur.Version, cur.SetupComplete, cur.Admin, cur.Secrets
 	next.Postgres.Password = cur.Postgres.Password
 	next.Bridges, next.DoublePuppet, next.Auth, next.Push, next.Calls, next.AI, next.Swarm, next.Tools = cur.Bridges, cur.DoublePuppet, cur.Auth, cur.Push, cur.Calls, cur.AI, cur.Swarm, cur.Tools
+	// Ports kept open from before can be closed here, not opened: an address
+	// for the proxy does that.
+	next.Proxy.KeepPorts = cur.Proxy.KeepPorts && next.Proxy.KeepPorts && next.Proxy.Upstream == cur.Proxy.Upstream
 	if err := next.Validate(); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -570,13 +573,24 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, cfg)
+	out := struct {
+		proxy.Config
+		// Neighbours are the other containers on Honeycomb's network; null
+		// when Docker couldn't say.
+		Neighbours []string `json:"neighbours"`
+	}{Config: cfg}
+	if cfg.ByName {
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		out.Neighbours, _ = s.Stack.Neighbours(ctx)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) checks(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
-	writeJSON(w, http.StatusOK, map[string]any{"results": checks.Run(ctx, s.Settings.Get())})
+	writeJSON(w, http.StatusOK, map[string]any{"results": checks.Run(ctx, s.Settings.Get(), s.Stack.SynapseURL())})
 }
 
 func (s *Server) wellKnown(body func(settings.Settings) string) http.HandlerFunc {
