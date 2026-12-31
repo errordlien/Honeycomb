@@ -298,13 +298,13 @@ print(len(found), len({r for r,_ in found}))'; }
   # What the search engines answer to a test machine varies, so only that it asked them.
   capi "$B/_honeycomb/client/v1/search?q=brisbane" | tee /dev/stderr | head -c 2000 | grep -q '"results":' || fail "search didn't answer"
   # A SearXNG the admin has already, as it comes and then set up for programs.
-  SEARX=$(docker inspect -f '{{.Config.Image}}' honeycomb-searxng) NET=$(docker inspect -f '{{range $n, $_ := .NetworkSettings.Networks}}{{$n}}{{end}}' honeycomb-searxng)
+  SEARX=$(docker inspect -f '{{.Config.Image}}' honeycomb-searxng)
   OWN=$(mktemp)
   own_searx() {
     docker rm -f honeycomb-it-searx >/dev/null 2>&1 || true
     printf 'use_default_settings: true\nserver:\n  secret_key: only-a-test\n%b' "$1" > "$OWN"
     chmod 644 "$OWN"
-    docker run -d --name honeycomb-it-searx --network "$NET" -e GRANIAN_HOST=0.0.0.0 -v "$OWN:/etc/searxng/settings.yml:ro" "$SEARX" >/dev/null
+    docker run -d --name honeycomb-it-searx --network honeycomb -e GRANIAN_HOST=0.0.0.0 -v "$OWN:/etc/searxng/settings.yml:ro" "$SEARX" >/dev/null
     for _ in $(seq 60); do docker exec honeycomb-it-searx wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1 && return; sleep 1; done
     docker logs honeycomb-it-searx; fail "the other SearXNG didn't start"
   }
