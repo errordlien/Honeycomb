@@ -13,6 +13,7 @@ import json
 import os
 import re
 import socket
+import time
 
 SITES = set(json.loads(os.environ["SITES"]))
 PORTS = {80, 443}
@@ -63,9 +64,19 @@ async def way(host, port):
     raise No("504 Gateway Timeout", f"{host} didn't answer.")
 
 
-async def pour(source, into):
+async def pour(source, into, last):
+    """One direction. last holds when either of the two last moved something."""
     global moved
-    while part := await asyncio.wait_for(source.read(PIECE), IDLE):
+    while True:
+        try:
+            part = await asyncio.wait_for(source.read(PIECE), IDLE)
+        except asyncio.TimeoutError:
+            if time.monotonic() - last[0] < IDLE:
+                continue  # a download, where only the other side talks
+            raise
+        if not part:
+            break
+        last[0] = time.monotonic()
         moved += len(part)
         if moved > MOST:
             os._exit(3)
@@ -75,8 +86,21 @@ async def pour(source, into):
         into.write_eof()
 
 
+def outer():
+    """This container's address on Docker's usual network, which others are on too."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("1.1.1.1", 443))  # sends nothing
+            return s.getsockname()[0]
+        except OSError:
+            return None
+
+
 async def meet(reader, writer):
     global visitors
+    if writer.get_extra_info("sockname")[0] == outer():
+        writer.close()  # not the run
+        return
     visitors += 1
     out = None
     try:
@@ -101,7 +125,8 @@ async def meet(reader, writer):
             path = path if path.startswith("/") else "/" + path
             name = site(host) + (f":{port}" if port != 80 else "")
             out.write("\r\n".join([f"{method} {path} {version}", f"Host: {name}", *kept, "Connection: close", "", ""]).encode("latin-1"))
-        both = [asyncio.ensure_future(pour(reader, out)), asyncio.ensure_future(pour(source, writer))]
+        last = [time.monotonic()]
+        both = [asyncio.ensure_future(pour(reader, out, last)), asyncio.ensure_future(pour(source, writer, last))]
         try:
             await asyncio.gather(*both)
         finally:

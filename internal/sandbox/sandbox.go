@@ -269,19 +269,23 @@ func take(ctx context.Context, line chan struct{}) error {
 	}
 }
 
+// lineOf is where a person's own runs wait for each other.
+func (r *Runner) lineOf(who string, most int) chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.mine[who] == nil {
+		r.mine[who] = make(chan struct{}, most)
+	}
+	return r.mine[who]
+}
+
 // Run runs a job for a person and waits for it. started, if there is one, is
 // called when the job is fine and its turn has come.
 func (r *Runner) Run(ctx context.Context, user string, job Job, started func()) (*Result, error) {
 	if err := job.check(); err != nil {
 		return nil, err
 	}
-	r.mu.Lock()
-	mine := r.mine[user]
-	if mine == nil {
-		mine = make(chan struct{}, perPerson)
-		r.mine[user] = mine
-	}
-	r.mu.Unlock()
+	mine := r.lineOf(user, perPerson)
 	waiting, stop := context.WithTimeout(ctx, patience)
 	defer stop()
 	// Two runs in one folder would undo each other's work.
@@ -299,6 +303,12 @@ func (r *Runner) Run(ctx context.Context, user string, job Job, started func()) 
 	}
 	defer func() { <-mine }()
 	if len(job.Sites) > 0 {
+		// One each, so nobody takes them all.
+		mine := r.lineOf(user+"\nonline", 1)
+		if err := take(waiting, mine); err != nil {
+			return nil, err
+		}
+		defer func() { <-mine }()
 		if err := take(waiting, r.online); err != nil {
 			return nil, err
 		}
@@ -354,6 +364,10 @@ func (r *Runner) Run(ctx context.Context, user string, job Job, started func()) 
 		return nil, fmt.Errorf("the sandbox didn't start: %w", err)
 	}
 	code, err := r.docker.Wait(ctx, id)
+	// A socket proxy hangs up when nothing was said for a while, often ten minutes.
+	for tries := 0; err != nil && ctx.Err() == nil && tries < 3; tries++ {
+		code, err = r.docker.Wait(ctx, id)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("the sandbox didn't finish: %w", err)
 	}

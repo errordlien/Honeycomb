@@ -363,6 +363,12 @@ try:
     out.append("a site that wasn't allowed")
 except OSError:
     pass
+# Some versions of Docker would pass on names, and what's hidden in them.
+try:
+    socket.gethostbyname("example.com")
+    out.append("names of other sites")
+except OSError:
+    pass
 # The first address of a Docker network is usually the server itself.
 own = ipaddress.ip_interface(socket.gethostbyname("internet") + "/16").network
 for host, name in (("1.1.1.1", "the internet, past the gate"), (str(own[1]), "this server"), ("172.17.0.1", "this server")):

@@ -223,6 +223,8 @@ def main():
     # With the list of fonts from when the image was built.
     shutil.copytree("/opt/matplotlib", "/work/.tmp/matplotlib")
     env = {**os.environ, "HOME": "/work/.tmp", "TMPDIR": "/work/.tmp", "MPLCONFIGDIR": "/work/.tmp/matplotlib", "CHARTS": "/work/outputs" if keep else "/work"}
+    # Python only looks there for what pip installs if it exists when it starts.
+    os.makedirs("/work/.tmp/.local/lib/python%d.%d/site-packages" % sys.version_info[:2])
     env["PATH"] = "/work/.tmp/.local/bin:" + env["PATH"]  # where pip puts programs
 
     if job.get("online"):

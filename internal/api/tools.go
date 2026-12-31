@@ -61,11 +61,21 @@ func (s *Server) runCode(w http.ResponseWriter, r *http.Request, user string) {
 	begun, done, every := false, make(chan struct{}), beat
 	defer close(done)
 	started := func() {
-		about := job.Language
-		if len(job.Sites) > 0 {
-			about += ", with internet: " + strings.Join(job.Sites, " ")
+		about := []string{job.Language}
+		for _, site := range job.Sites {
+			// An entry holds 300 letters, and every site has to be in there.
+			switch last := len(about) - 1; {
+			case last == 0 && !strings.Contains(about[0], ":"):
+				about[0] += ", with internet: " + site
+			case len(about[last])+len(site) < 290:
+				about[last] += " " + site
+			default:
+				about = append(about, "and "+site)
+			}
 		}
-		s.Audit.AddLimited(audit.Entry{Who: user, From: s.remoteAddr(r), Action: "run code", Detail: about, Result: audit.OK})
+		for _, detail := range about {
+			s.Audit.AddLimited(audit.Entry{Who: user, From: s.remoteAddr(r), Action: "run code", Detail: detail, Result: audit.OK})
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		begun = true
