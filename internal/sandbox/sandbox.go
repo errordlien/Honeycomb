@@ -126,6 +126,9 @@ type Result struct {
 	// there for the next run.
 	Fresh bool `json:"fresh,omitempty"`
 	Kept  bool `json:"kept,omitempty"`
+	// Already names files sent again that were left as they are in the folder,
+	// where they've been worked on. Taking one out there first gets it afresh.
+	Already []string `json:"already,omitempty"`
 }
 
 // answer is a Result with what only this server needs.
@@ -284,7 +287,7 @@ func (r *Runner) Run(ctx context.Context, user string, job Job, started func()) 
 		return nil, fmt.Errorf("couldn't write the code to disk: %w", err)
 	}
 	if kept != nil {
-		if err := os.Link(kept.path, filepath.Join(dir, "folder.tgz")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := kept.lend(filepath.Join(dir, "folder.tgz")); err != nil {
 			return nil, fmt.Errorf("couldn't get the folder from last time: %w", err)
 		}
 	}
@@ -324,7 +327,10 @@ func (r *Runner) Run(ctx context.Context, user string, job Job, started func()) 
 	}
 	if kept != nil {
 		if err := kept.save(res.Folder); err != nil {
-			return nil, fmt.Errorf("couldn't keep the folder: %w", err)
+			// What it made is still worth having.
+			log.Printf("Sandbox: couldn't keep a folder: %v", err)
+			kept.save(nil) // the one from before is out of date
+			res.Kept = false
 		}
 	}
 	return &res.Result, nil

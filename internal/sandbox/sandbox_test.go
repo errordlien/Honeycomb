@@ -2,6 +2,8 @@ package sandbox
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -341,6 +343,27 @@ func TestFolders(t *testing.T) {
 	r.Forget()
 	if n := count(); n != 0 {
 		t.Error("left after forgetting:", n)
+	}
+	// Turned off halfway through a run.
+	f.hold = make(chan struct{})
+	began, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		r.Run(context.Background(), "@a:x", Job{Language: "bash", Code: "x", Session: session}, func() { close(began) })
+	}()
+	<-began
+	r.Forget()
+	close(f.hold)
+	<-ended
+	if n := count(); n != 0 {
+		t.Error("kept by a run that was going:", n)
+	}
+	f.hold = nil
+	// A full disk loses the folder and not the result.
+	sum := sha256.Sum256([]byte("@a:x\x00" + session))
+	os.MkdirAll(filepath.Join(dir, "kept", hex.EncodeToString(sum[:16])+".tgz.next"), 0o700)
+	if res := run("@a:x", session); res.Kept {
+		t.Error("kept in a folder that can't be written to")
 	}
 	if _, err := r.Run(t.Context(), "", Job{Language: "bash", Code: "x", Session: "../../etc/passwd"}, nil); !errors.As(err, new(BadRequest)) {
 		t.Error(err)

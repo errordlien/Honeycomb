@@ -48,6 +48,13 @@ def digest(path):
     return h.digest()
 
 
+def same(path, mark):
+    try:
+        return digest(path) == mark
+    except OSError:
+        return False
+
+
 def before_code():
     # When memory runs out, the code goes first.
     try:
@@ -118,15 +125,20 @@ def pack():
     """The folder for the next run, or None if it's too big. Files inside an unpacked document can have names like .rels."""
     out = Limited()
 
-    def wanted(item):
-        parts = item.name.split("/")
-        return item if (item.isfile() or item.isdir()) and "node_modules" not in parts and "__pycache__" not in parts and item.name not in (".tmp", ".code.mjs") else None
-
     try:
         with tarfile.open(fileobj=out, mode="w:gz", compresslevel=3) as new:
-            for name in sorted(os.listdir("/work")):
-                new.add(f"/work/{name}", name, filter=wanted)
-    except (TooBig, OSError, tarfile.TarError):
+            for folder, folders, names in os.walk("/work"):
+                top = folder == "/work"
+                folders[:] = sorted(d for d in folders if d not in ("node_modules", "__pycache__") and not (top and d == ".tmp"))
+                for name in folders + sorted(names):
+                    path = os.path.join(folder, name)
+                    try:
+                        kind = os.lstat(path).st_mode
+                        if (stat.S_ISREG(kind) or stat.S_ISDIR(kind)) and not (top and name == ".code.mjs"):
+                            new.add(path, os.path.relpath(path, "/work"), recursive=False)
+                    except (OSError, ValueError):
+                        continue  # one it can't read
+    except (TooBig, tarfile.TarError):
         return None
     return out.getvalue()
 
@@ -169,12 +181,15 @@ def main():
         had = {os.path.relpath(path, "/work"): digest(path) for path in files_in("/work/outputs")}
     # Named again, a file that's being worked on isn't put back to how it was.
     given = remembered() if again else {}
+    already = []
     for name in os.listdir("/in/files"):
         mark = digest(f"/in/files/{name}")
         if given.get(name) != mark.hex() or not os.path.exists(f"/work/{name}"):
             if keep:
                 clear(f"/work/{name}")
             shutil.copyfile(f"/in/files/{name}", f"/work/{name}")
+        elif not same(f"/work/{name}", mark):
+            already.append(name)
         given[name] = mark.hex()
         if not keep:
             had[name] = mark
@@ -254,7 +269,7 @@ def main():
     answer["notShown"] = [n.encode(errors="replace").decode() for n in not_shown]
     if keep:
         folder = pack()
-        answer |= {"fresh": not again, "kept": folder is not None}
+        answer |= {"fresh": not again, "kept": folder is not None, "already": already}
         if folder is not None:
             answer["folder"] = base64.b64encode(folder).decode()
     json.dump(answer, sys.stdout)

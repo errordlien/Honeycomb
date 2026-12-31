@@ -27,8 +27,27 @@ type folder struct {
 	turn     chan struct{}
 	// Below here is guarded by folders.mu.
 	users int
+	// lost is set when it was to be deleted while a run was using it.
+	lost  bool
 	last  time.Time
 	timer *time.Timer
+}
+
+// lend puts it where a run can read it, if there is one.
+func (f *folder) lend(to string) error {
+	err := os.Link(f.path, to)
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	// Not every disk has links.
+	data, err := os.ReadFile(f.path)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(to, data, 0o644); err != nil {
+		return err
+	}
+	return os.Chmod(to, 0o644)
 }
 
 // save replaces what's kept. With nothing to keep, the next run starts afresh.
@@ -87,7 +106,12 @@ func (f *folders) done(one *folder) {
 	defer f.mu.Unlock()
 	one.users--
 	one.last = time.Now()
-	if one.users > 0 || f.all[one.id] != one {
+	if one.users > 0 {
+		return
+	}
+	if one.lost {
+		delete(f.all, one.id)
+		os.Remove(one.path)
 		return
 	}
 	one.timer = time.AfterFunc(keepFor, func() {
@@ -133,6 +157,8 @@ func (f *folders) clear() {
 	for _, one := range f.all {
 		if one.users == 0 {
 			f.drop(one)
+		} else {
+			one.lost = true
 		}
 	}
 }
