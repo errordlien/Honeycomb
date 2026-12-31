@@ -205,7 +205,8 @@ The **Swarm** page gives everyone on the server an assistant that's always on. P
 Good to know:
 
 - The chat is end-to-end encrypted, so Synapse and its database only have scrambled messages. The assistant has to open them to answer, and it runs here, so it has the keys in memory while it runs. What people write also goes to the company behind the model they picked.
-- Each person picks who keeps the key to what the assistant saves for them. **On their devices:** after a restart the assistant is locked, and says so in the chat, until they unlock it with one tap. Their tasks and its answers wait until then. A copy of the disk, a backup or Honeycomb's settings can't open anything of theirs, and losing every device and the recovery code loses it. **On the server:** it starts by itself, and someone with both the settings and the files could open it.
+- Watches set up in the Swarm app's channels can run here instead of on a phone or PC. Link the app to the assistant, then pick it under **Runs on**. Reports go in the channel and in the person's chat with the assistant.
+- Each person picks who keeps the key to what the assistant saves for them. **On their devices:** after a restart the assistant is locked, and says so in the chat, until they unlock it with one tap. Their tasks, watches and its answers wait until then. A copy of the disk, a backup or Honeycomb's settings can't open anything of theirs, and losing every device and the recovery code loses it. **On the server:** it starts by itself, and someone with both the settings and the files could open it.
 - Someone with full control of the server could still get at an assistant that's running and unlocked, so people have to trust whoever runs it that far.
 - Chats from before the assistant could encrypt are encrypted from then on. What was already in them stays as it was.
 - It sees its own chat with each person and no others.
