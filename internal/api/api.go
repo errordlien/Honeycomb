@@ -300,7 +300,9 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		"masLogin":      masLoginReady(st),
 		"user":          s.Auth.User(r),
 		"portalMas":     portalMASReady(st),
-		"linkAdmin":     s.canLinkAdmin(r, st),
+		// Matrix passwords don't work here once MAS has the accounts.
+		"portalClosed": st.Auth.Enabled && !portalMASReady(st),
+		"linkAdmin":    s.canLinkAdmin(r, st),
 	}
 	if s.Auth.Authenticated(r) {
 		// Helps the admin fill in the proxy's address in Settings.

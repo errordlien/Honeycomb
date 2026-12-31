@@ -267,8 +267,8 @@
       <span>Honeycomb's address</span>
       <input type="url" bind:value={honeycombUrl} placeholder={location.origin + '/'} spellcheck="false" />
       <small>
-        The address you open this page at. MAS only sends you back to this exact address. Leave it empty to only use the
-        admin password.
+        The address you open this page at. MAS only sends you back to this exact address. If it's empty, only the admin password works here, and nobody else can reach My
+        account for their bridges and AI keys.
       </small>
     </label>
     {#if !honeycombUrl}
@@ -293,6 +293,12 @@
             Before you start: point <strong>{publicUrl}</strong> at this server and add the sign-in lines from the
             <a href="#proxy">Proxy page</a> to your reverse proxy, or apps won't reach the sign-in page afterwards.
           </p>
+          {#if !honeycombUrl}
+            <p>
+              <strong>Honeycomb's address is empty.</strong> After the move, only the admin can sign in to Honeycomb until
+              it's set.
+            </p>
+          {/if}
           <p>Synapse stops for about a minute. Accounts, passwords and devices are copied to MAS. This can't be undone.</p>
           <div class="row">
             <button class="primary" onclick={() => { confirmMove = false; run('/api/auth/enable', 'POST'); }}>Move sign-in to MAS</button>

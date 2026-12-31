@@ -31,6 +31,8 @@ export interface State {
   /** The Matrix ID signed in to the user portal, if any. */
   user: string;
   portalMas: boolean;
+  /** MAS has the accounts, but Honeycomb's own address isn't set, so people can't sign in here. */
+  portalClosed: boolean;
   /** The portal's user is the admin's Matrix account, not linked to the admin side yet. */
   linkAdmin: boolean;
   /** Where this request reached Honeycomb from, and who it was for (admin only). */
