@@ -32,6 +32,7 @@ ALL_FILES = 30 * 1024 * 1024
 LOOKS = 20
 ALL_LOOKS = 12 * 1024 * 1024
 FOLDER = 24 * 1024 * 1024  # packed
+GIVEN = "/work/.given.json"
 COMMANDS = {
     "python": ["python", "/opt/cell.py", "/in/code"],
     "javascript": ["node", "--import", "/opt/require.mjs", "/work/.code.mjs"],
@@ -72,6 +73,24 @@ def files_in(top):
             path = os.path.join(folder, name)
             if not name.startswith(".") and stat.S_ISREG(os.lstat(path).st_mode):
                 yield path
+
+
+def clear(path):
+    """Code can leave anything by any name."""
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    elif os.path.lexists(path):
+        os.unlink(path)
+
+
+def remembered():
+    """What was given in earlier runs, by name."""
+    try:
+        with open(GIVEN) as f:
+            given = json.load(f)
+        return given if isinstance(given, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def unpack():
@@ -144,14 +163,25 @@ def main():
     had = {}
     again = keep and unpack()
     if keep:
-        # Code can leave anything by that name.
-        if os.path.islink("/work/outputs") or os.path.isfile("/work/outputs"):
-            os.unlink("/work/outputs")
+        if not os.path.isdir("/work/outputs"):
+            clear("/work/outputs")
         os.makedirs("/work/outputs", exist_ok=True)
         had = {os.path.relpath(path, "/work"): digest(path) for path in files_in("/work/outputs")}
+    # Named again, a file that's being worked on isn't put back to how it was.
+    given = remembered() if again else {}
     for name in os.listdir("/in/files"):
-        shutil.copyfile(f"/in/files/{name}", f"/work/{name}")
-        had[name] = digest(f"/work/{name}")
+        mark = digest(f"/in/files/{name}")
+        if given.get(name) != mark.hex() or not os.path.exists(f"/work/{name}"):
+            if keep:
+                clear(f"/work/{name}")
+            shutil.copyfile(f"/in/files/{name}", f"/work/{name}")
+        given[name] = mark.hex()
+        if not keep:
+            had[name] = mark
+    if keep:
+        clear(GIVEN)
+        with open(GIVEN, "w") as f:
+            json.dump(given, f)
     if job["language"] == "javascript":
         shutil.copyfile("/in/code", "/work/.code.mjs")
     shutil.rmtree("/work/.tmp", ignore_errors=True)
