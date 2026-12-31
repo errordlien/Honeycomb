@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,6 +28,8 @@ type fake struct {
 	code    int
 	removed []string
 	hold    chan struct{}
+	// networks are the ones there are now, and joined every one a container was put on later.
+	networks, joined []string
 }
 
 func (f *fake) Create(_ context.Context, s docker.ContainerSpec) (string, error) {
@@ -36,6 +39,9 @@ func (f *fake) Create(_ context.Context, s docker.ContainerSpec) (string, error)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.specs = append(f.specs, s)
+	if len(s.Binds) == 0 { // a gate
+		return s.Name, nil
+	}
 	dir, _, _ := strings.Cut(s.Binds[0], ":")
 	job, _ := os.ReadFile(filepath.Join(dir, "job.json"))
 	code, _ := os.ReadFile(filepath.Join(dir, "code"))
@@ -59,6 +65,31 @@ func (f *fake) Remove(_ context.Context, id string) error {
 	return nil
 }
 func (f *fake) Output(context.Context, string, int64) ([]byte, error) { return []byte(f.reply), nil }
+func (f *fake) Inspect(_ context.Context, id string) (*docker.ContainerInfo, error) {
+	info := &docker.ContainerInfo{ID: id}
+	network := "honeycomb-run-" + strings.TrimPrefix(id, "honeycomb-gate-")
+	info.NetworkSettings.Networks = map[string]struct{ IPAddress string }{"bridge": {"172.17.0.9"}, network: {"172.30.0.2"}}
+	return info, nil
+}
+func (f *fake) CreateClosedNetwork(_ context.Context, name string, _ map[string]string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.networks = append(f.networks, name)
+	return nil
+}
+func (f *fake) ConnectNetwork(_ context.Context, network, id string, _ ...string) error {
+	f.joined = append(f.joined, network+" "+id)
+	return nil
+}
+func (f *fake) RemoveNetwork(_ context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.networks = slices.DeleteFunc(f.networks, func(n string) bool { return n == name })
+	return nil
+}
+func (f *fake) Networks(context.Context, string) ([]string, error) {
+	return slices.Clone(f.networks), nil
+}
 func (f *fake) List(context.Context) ([]docker.ContainerSummary, error) {
 	mine := map[string]string{docker.ManagedLabel: "true", label: "true"}
 	return []docker.ContainerSummary{{ID: "old", Labels: mine}, {ID: "synapse", Labels: map[string]string{docker.ManagedLabel: "true"}}}, nil
@@ -72,7 +103,7 @@ func TestRun(t *testing.T) {
 	if err != nil || res.Output != "hi" || string(res.Files[0].Data) != "b" {
 		t.Fatal(res, err)
 	}
-	if f.seen != `{"keep":false,"language":"python","look":[],"seconds":60}print()1,2` {
+	if f.seen != `{"keep":false,"language":"python","look":[],"online":false,"seconds":60}print()1,2` {
 		t.Error("the container found", f.seen)
 	}
 	s := f.specs[0]
@@ -93,6 +124,53 @@ func TestRun(t *testing.T) {
 	r.Clean(t.Context())
 	if !slices.Contains(f.removed, "old") || slices.Contains(f.removed, "synapse") {
 		t.Error("cleaned up", f.removed)
+	}
+}
+
+func TestSites(t *testing.T) {
+	dir := t.TempDir()
+	f := &fake{reply: `{"output":"hi","refused":["made.up"]}` + "\n\"evil.example\"\n"}
+	r := New(f, dir, dir)
+	job := Job{Language: "powershell", Code: "x", Sites: []string{" WWW.PowerShellGallery.com", "cdn.powershellgallery.com", "www.powershellgallery.com"}}
+	// The fake answers the run and the gate alike, so this can only be about how they're set up.
+	r.Run(t.Context(), "@a:x", job, nil)
+	if len(f.specs) != 2 || len(f.joined) != 1 || !strings.HasPrefix(f.joined[0], "bridge honeycomb-gate-") {
+		t.Fatal(len(f.specs), f.joined)
+	}
+	door, run := f.specs[0], f.specs[1]
+	if door.Env[0] != `SITES=["cdn.powershellgallery.com","www.powershellgallery.com"]` || !door.Limits.ReadOnly || len(door.Binds) != 0 {
+		t.Errorf("%+v", door)
+	}
+	if run.Network != door.Network || !strings.HasPrefix(run.Network, "honeycomb-run-") || run.ExtraHosts[0] != "internet:172.30.0.2" || run.Limits.Memory != memoryOnline {
+		t.Errorf("%+v", run)
+	}
+	if !strings.Contains(f.seen, `"online":true`) || !strings.Contains(f.seen, `"seconds":300`) {
+		t.Error("the container found", f.seen)
+	}
+	if len(f.networks) != 0 || !slices.Equal(f.removed, []string{run.Name, door.Name}) {
+		t.Error("left over:", f.networks, "removed:", f.removed)
+	}
+
+	g := &gate{id: door.Name}
+	f.reply = "\"evil.example\"\nnonsense\n\"10.0.0.1:22\"\n"
+	if got := r.refused(t.Context(), g); !slices.Equal(got, []string{"evil.example", "10.0.0.1:22"}) {
+		t.Error(got)
+	}
+	// Code can't say itself what was refused.
+	f.reply = `{"output":"hi","refused":["made.up"]}`
+	if res, err := r.Run(t.Context(), "@a:x", Job{Language: "bash", Code: "x"}, nil); err != nil || len(res.Refused) != 0 {
+		t.Error(res, err)
+	}
+	for _, bad := range []string{"", "com", "10.0.0.1", "https://a.example", "a.example/x", "a.example:22", "*.example.com", "[::1]", "a..b", "-a.example", "nas", "a.example\n"} {
+		j := Job{Language: "bash", Code: "x", Sites: []string{bad}}
+		if err := j.check(); err == nil && j.Sites[0] != "a.example" {
+			t.Errorf("took %q", bad)
+		}
+	}
+	f.networks = []string{"honeycomb-run-old"}
+	r.Clean(t.Context())
+	if len(f.networks) != 0 {
+		t.Error("old networks stay")
 	}
 }
 
@@ -285,6 +363,90 @@ echo still here`, 20)
 			t.Errorf("%+v", res)
 		}
 	})
+	t.Run("powershell and terraform", func(t *testing.T) {
+		t.Parallel()
+		res := run("powershell", `'{0}' -f $PSVersionTable.PSVersion.Major
+(Invoke-ScriptAnalyzer -ScriptDefinition 'gci').RuleName
+(Get-Command Get-ChildItem).Name
+[bool](Get-Command Get-MadeUp -ErrorAction SilentlyContinue)`, 120)
+		if res.Output != "7\nPSAvoidUsingCmdletAliases\nGet-ChildItem\nFalse\n" {
+			t.Errorf("%+v", res)
+		}
+		if res := run("bash", "printf 'locals {\\n  a=1\\n}\\n' > main.tf; terraform fmt >/dev/null; terraform init >/dev/null && terraform validate; grep 'a = 1' main.tf", 60); !strings.Contains(res.Output, "configuration is valid") || !strings.Contains(res.Output, "a = 1") {
+			t.Errorf("%+v", res)
+		}
+	})
+	t.Run("internet", func(t *testing.T) {
+		t.Parallel()
+		online := func(language, code string, sites ...string) *Result {
+			t.Helper()
+			res, err := r.Run(t.Context(), "@b:x", Job{Language: language, Code: code, Sites: sites}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("%.1f s, refused %v: %s", res.Seconds, res.Refused, res.Output)
+			return res
+		}
+		// Every address of the server itself, which listens on this port on all of them.
+		l, err := net.Listen("tcp4", ":0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		port := l.Addr().(*net.TCPAddr).Port
+		hosts := []string{"1.1.1.1"}
+		addrs, _ := net.InterfaceAddrs()
+		for _, a := range addrs {
+			if ip := a.(*net.IPNet).IP; ip.To4() != nil && !ip.IsLoopback() {
+				hosts = append(hosts, ip.String())
+			}
+		}
+		res := online("python", fmt.Sprintf(`import ipaddress, socket, urllib.request
+urllib.request.urlopen("https://pypi.org/simple/pip/").read(10)
+own = ipaddress.ip_interface(socket.gethostbyname("internet") + "/16").network
+for host in %s + [str(own[1])]:
+    for port in (%d, 443):
+        try:
+            socket.create_connection((host, port), 1); print("reached", host, port)
+        except OSError: pass
+for url in ("https://example.com", "http://example.com", "https://1.1.1.1", "http://%s:%d", "https://localhost"):
+    try: urllib.request.build_opener(urllib.request.ProxyHandler({"http": "http://internet:3128", "https": "http://internet:3128"})).open(url, timeout=10); print("opened", url)
+    except OSError: pass
+try: socket.gethostbyname("example.com"); print("looked up")
+except OSError: pass
+print("done")`, toJSON(hosts), port, hosts[len(hosts)-1], port), "pypi.org")
+		if res.Output != "done\n" || !slices.Contains(res.Refused, "example.com") || slices.Contains(res.Refused, "pypi.org") {
+			t.Errorf("%+v", res)
+		}
+		// localtest.me and its like lead home.
+		if res := online("bash", "curl -sS https://localtest.me 2>&1; python -c 'import urllib.request; urllib.request.urlopen(\"http://localtest.me\")' 2>&1 | tail -1", "localtest.me"); !strings.Contains(res.Output, "Forbidden") && !strings.Contains(res.Output, "Bad Gateway") {
+			t.Errorf("%+v", res)
+		}
+		if res := online("powershell", `Install-PSResource Microsoft.Graph.Authentication -TrustRepository
+(Get-Command Connect-MgGraph).Name`, "www.powershellgallery.com", "cdn.powershellgallery.com"); !strings.Contains(res.Output, "Connect-MgGraph") {
+			t.Errorf("%+v", res)
+		}
+		if res := online("bash", `cat > main.tf <<'E'
+terraform {
+  required_providers {
+    azurerm = { source = "hashicorp/azurerm" }
+  }
+}
+provider "azurerm" {
+  features {}
+}
+resource "azurerm_resource_group" "a" {
+  name     = "a"
+  location = "australiaeast"
+}
+E
+terraform init && terraform validate`, "registry.terraform.io", "releases.hashicorp.com"); !strings.Contains(res.Output, "configuration is valid") {
+			t.Errorf("%+v", res)
+		}
+		if res := online("bash", "pip install -q cowsay 2>&1; python -c 'import cowsay; print(\"ok\")'; npm install --silent is-odd && node -e 'console.log(require(\"is-odd\")(3))'", "pypi.org", "files.pythonhosted.org", "registry.npmjs.org"); !strings.Contains(res.Output, "ok") || !strings.Contains(res.Output, "true") {
+			t.Errorf("%+v", res)
+		}
+	})
 	t.Run("made-up answers", func(t *testing.T) {
 		t.Parallel()
 		// It can write where the answer goes. That only spoils its own.
@@ -292,6 +454,11 @@ echo still here`, 20)
 		b, _ := json.Marshal(res)
 		t.Log(string(b), err)
 	})
+}
+
+func toJSON(v any) string {
+	out, _ := json.Marshal(v)
+	return string(out)
 }
 
 func TestFolders(t *testing.T) {

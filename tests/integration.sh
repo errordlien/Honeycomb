@@ -286,7 +286,7 @@ print(len(found), len({r for r,_ in found}))'; }
   step "AI tools: the code sandbox and web search"
   RUN='{"language":"python","code":"import pandas as pd\nt = pd.read_csv(\"a.csv\")\nt.to_excel(\"a.xlsx\")\nt.x.sum()","files":[{"name":"a.csv","data":"eAoxCjIK"}]}'
   capi -X POST "$B/_honeycomb/client/v1/sandbox/run" -d "$RUN" | grep -q M_UNRECOGNIZED || fail "code runs while the sandbox is off"
-  for tool in sandbox search; do
+  for tool in sandbox internet search; do
     result=$(api -X POST "$B/api/tools/$tool/enable" -d '{}' | job_wait); echo "$result"
     [ "$(echo "$result" | tail -1)" = succeeded ] || { docker logs honeycomb-searxng 2>&1 | tail -30; fail "turning $tool on failed"; }
   done
@@ -299,6 +299,11 @@ print(len(found), len({r for r,_ in found}))'; }
   STEP='{"language":"bash","session":"integration-0123456789","code":"cat note 2>/dev/null; echo kept > note; echo x > outputs/x.txt"}'
   capi -X POST "$B/_honeycomb/client/v1/sandbox/run" -d "$STEP" | grep -q '"fresh":true' || fail "a new folder isn't new"
   capi -X POST "$B/_honeycomb/client/v1/sandbox/run" -d "$STEP" | grep -q '"output":"kept' || fail "the folder didn't last"
+  curl -sS "$B/_honeycomb/client/v1/info" | grep -q '"internet":1' || fail "info doesn't offer internet for the sandbox"
+  ONLINE='{"language":"bash","sites":["pypi.org"],"code":"for h in pypi.org example.com; do python -c \"import urllib.request as u; print(u.urlopen(\\\"https://$h\\\").status)\" 2>&1 | tail -1; done"}'
+  OUT=$(capi -X POST "$B/_honeycomb/client/v1/sandbox/run" -d "$ONLINE"); echo "$OUT" | head -c 400; echo
+  echo "$OUT" | grep -q '"output":"200.*403' && echo "$OUT" | grep -q '"refused":\["example.com"\]' || fail "a run with internet reached something else than it should"
+  [ -z "$(docker network ls -q --filter label=net.hive.honeycomb.sandbox)$(docker ps -aq --filter label=net.hive.honeycomb.sandbox)" ] || fail "a way to the internet is left over"
   # What the search engines answer to a test machine varies, so only that it asked them.
   capi "$B/_honeycomb/client/v1/search?q=brisbane" | tee /dev/stderr | head -c 2000 | grep -q '"results":' || fail "search didn't answer"
   # A SearXNG the admin has already, as it comes and then set up for programs.

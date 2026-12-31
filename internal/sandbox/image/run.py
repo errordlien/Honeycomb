@@ -15,9 +15,11 @@ import hashlib
 import io
 import json
 import os
+import re
 import resource
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -33,10 +35,12 @@ LOOKS = 20
 ALL_LOOKS = 12 * 1024 * 1024
 FOLDER = 24 * 1024 * 1024  # packed
 GIVEN = "/work/.given.json"
+SKIPPED = {"node_modules", "__pycache__", ".terraform"}  # downloaded again when they're needed
 COMMANDS = {
     "python": ["python", "/opt/cell.py", "/in/code"],
     "javascript": ["node", "--import", "/opt/require.mjs", "/work/.code.mjs"],
     "bash": ["bash", "/in/code"],
+    "powershell": ["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-File", "/work/.code.ps1"],
 }
 
 
@@ -63,6 +67,19 @@ def before_code():
     except OSError:
         pass
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
+def find_gate():
+    """Waits for the way to the internet, and tells programs to use it."""
+    for _ in range(100):
+        try:
+            socket.create_connection(("internet", 3128), 5).close()
+            break
+        except OSError:
+            time.sleep(0.1)
+    way = "http://internet:3128"
+    names = {"HTTP_PROXY": way, "HTTPS_PROXY": way, "ALL_PROXY": way, "NO_PROXY": "localhost,127.0.0.1"}
+    return names | {k.lower(): v for k, v in names.items()} | {"NODE_USE_ENV_PROXY": "1"}
 
 
 def stop_everything():
@@ -129,12 +146,12 @@ def pack():
         with tarfile.open(fileobj=out, mode="w:gz", compresslevel=3) as new:
             for folder, folders, names in os.walk("/work"):
                 top = folder == "/work"
-                folders[:] = sorted(d for d in folders if d not in ("node_modules", "__pycache__") and not (top and d == ".tmp"))
+                folders[:] = sorted(d for d in folders if d not in SKIPPED and not (top and d == ".tmp"))
                 for name in folders + sorted(names):
                     path = os.path.join(folder, name)
                     try:
                         kind = os.lstat(path).st_mode
-                        if (stat.S_ISREG(kind) or stat.S_ISDIR(kind)) and not (top and name == ".code.mjs"):
+                        if (stat.S_ISREG(kind) or stat.S_ISDIR(kind)) and not (top and name in (".code.mjs", ".code.ps1")):
                             new.add(path, os.path.relpath(path, "/work"), recursive=False)
                     except (OSError, ValueError):
                         continue  # one it can't read
@@ -199,11 +216,17 @@ def main():
             json.dump(given, f)
     if job["language"] == "javascript":
         shutil.copyfile("/in/code", "/work/.code.mjs")
+    if job["language"] == "powershell":
+        shutil.copyfile("/in/code", "/work/.code.ps1")
     shutil.rmtree("/work/.tmp", ignore_errors=True)
     os.mkdir("/work/.tmp")
     # With the list of fonts from when the image was built.
     shutil.copytree("/opt/matplotlib", "/work/.tmp/matplotlib")
     env = {**os.environ, "HOME": "/work/.tmp", "TMPDIR": "/work/.tmp", "MPLCONFIGDIR": "/work/.tmp/matplotlib", "CHARTS": "/work/outputs" if keep else "/work"}
+    env["PATH"] = "/work/.tmp/.local/bin:" + env["PATH"]  # where pip puts programs
+
+    if job.get("online"):
+        env |= find_gate()
 
     started = time.monotonic()
     code = subprocess.Popen(
@@ -238,6 +261,7 @@ def main():
     skipped = size - len(head) - len(tail)
     said = head.decode(errors="replace")
     said += (f"\n[{skipped} bytes left out]\n" if skipped > 0 else "") + tail.decode(errors="replace")
+    said = re.sub(r"\x1b\[[0-9;]*m", "", said)  # colours
 
     if exit_code == -signal.SIGKILL and not late:
         said += "\n[Stopped: it used more memory than there is. Files in /work count towards that.]\n"

@@ -199,22 +199,31 @@ A version that has moved on gives 412 (`NET_HIVE_CHANGED`): the app reads, joins
 
 ### Tools for AI models
 
-For apps where people chat with AI models, now Swarm. Both are off until the admin turns them on (**AI tools**), and `info` answers `"sandbox": 1` and `"search": 1` when they're on. `"office": 1` says the sandbox can work on documents and has `session` and `look` below. After an update, `sandbox` and `office` are 0 until the new image is here, so apps use what they have themselves.
+For apps where people chat with AI models, now Swarm. Both are off until the admin turns them on (**AI tools**), and `info` answers `"sandbox": 1` and `"search": 1` when they're on. `"office": 1` says the sandbox can work on documents and has `session` and `look` below. After an update, `sandbox` and `office` are 0 until the new image is here, so apps use what they have themselves. `"powershell": 1` says it has PowerShell and Terraform, and `"internet": 1` that the admin lets runs have `sites`.
 
 | Call | What it does |
 | --- | --- |
-| `POST sandbox/run` | `{"language": "python"\|"javascript"\|"bash", "code", "seconds", "files": [{"name", "data"}], "session", "look": []}`, files as base64. Answers `{"exitCode", "timedOut", "seconds", "output", "files", "leftOut", "looks", "notShown", "fresh", "kept", "already"}`, where `files` are the ones the code made or changed. `session` is 16 to 64 letters and digits that the app makes up: runs with the same one go on in the same folder, `files` are then only those in `outputs/`, and `fresh` says the folder was empty. A file sent again isn't put back over one that has been worked on, and `already` names those. `look` names pictures (or patterns like `page-*.jpg`) that come back in `looks`, for the model to see. |
+| `POST sandbox/run` | `{"language": "python"\|"javascript"\|"bash"\|"powershell", "code", "seconds", "files": [{"name", "data"}], "session", "look": [], "sites": []}`, files as base64. Answers `{"exitCode", "timedOut", "seconds", "output", "files", "leftOut", "looks", "notShown", "fresh", "kept", "already", "refused"}`, where `files` are the ones the code made or changed. `session` is 16 to 64 letters and digits that the app makes up: runs with the same one go on in the same folder, `files` are then only those in `outputs/`, and `fresh` says the folder was empty. A file sent again isn't put back over one that has been worked on, and `already` names those. `look` names pictures (or patterns like `page-*.jpg`) that come back in `looks`, for the model to see. `sites` are names on the internet that the person allowed this run to reach, and `refused` the ones it tried besides those. |
 | `GET search?q=&page=&since=day\|month\|year&news=true` | `{"results": [{"title", "url", "text", "date"}], "answers", "silent"}`. `silent` names the search engines that didn't answer. 30 a minute for each person. |
 
 A run can take longer than a proxy waits, so once it starts the answer begins: 200, then a space every ten seconds, then the JSON. A run that fails after that point says so with `errcode` and `error` in the body.
 
 **The sandbox** (`internal/sandbox`). Every run is a new container that is removed afterwards. Without a `session` nothing is kept between runs, and the app sends the files again. With one, the container packs its folder into the answer (24 MB at most) and Honeycomb keeps it below `sandbox/kept` for the next run, until two hours after the last. That goes by person and session, eight for each person, and it's gone when Honeycomb restarts or the sandbox is turned off. Honeycomb never unpacks it: the next container does. Code gets in through a read-only folder and results come out through the container's log, because the socket proxy doesn't allow running commands in a container, and shouldn't. It has:
 
-- no network at all, not even a private one
+- no network at all, not even a private one, unless it was allowed some sites
 - uid 10001, no capabilities, `no-new-privileges`, no setuid programs, Docker's own seccomp filter
 - a read-only root, and one `tmpfs` of 512 MB for its files, so it can't fill the disk
 - 2 GB of memory, two CPUs, 128 processes, 60 seconds unless asked for more, five minutes at most
 - gVisor (`runsc`) when Docker has it. Without it the code shares the host's kernel, which is Docker's usual isolation and not a virtual machine's; the page says so.
+
+**Internet for a run** (`internal/sandbox/internet.go`). A run with `sites` gets a Docker network of its own with one other container on it, the gate, which runs `internet.py` from the same image. The network is internal, and the server has no address on it either (`inhibit_ipv4`): an internal network alone would leave the server's own ports open to the code. So the gate is the only way out, whether or not a program respects the proxy settings it's given. The gate:
+
+- passes on connections to the names in `sites`, exactly those, on ports 80 and 443
+- looks each name up itself, refuses any that leads to a private, shared or reserved address, and connects to the address it checked, so a name can't change in between
+- uses IPv4 only, as devices at home often have public IPv6 addresses
+- stops after 3 GB, and prints what it turned away, which becomes `refused`
+
+It doesn't look inside https, so it can't tell what is sent to an allowed site, or whether a site passes things on. That's why the person is asked, by the app. Turning it on needs a test on that very server: a run that reaches an allowed site, and fails to reach another one, the internet directly and the server. These runs get 4 GB of memory, 3 GB of it for files, and fifteen minutes at most; two run at once.
 
 Three run at once, two for one person, and others wait up to a minute. The code can write whatever it likes as its answer, so nothing in an answer is trusted beyond its size: names are only names. The activity log notes who ran what language, never the code. The image is built from `internal/sandbox/image`. Its tag is a hash of those files, compiled into Honeycomb, so CI publishes it only when it changes and each Honeycomb finds the one that belongs to it.
 
