@@ -1,7 +1,10 @@
 package render
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/errordlien/honeycomb/internal/settings"
@@ -18,6 +21,24 @@ const (
 // SwarmURL is where Synapse and Honeycomb reach Swarm.
 func SwarmURL() string { return fmt.Sprintf("http://%s:%d", SwarmContainer, SwarmPort) }
 
+// firstEncrypted is the first Swarm 0.1.x whose chats are encrypted. Those
+// before it act as the registration's sender, so they need that to be theirs.
+const firstEncrypted = 6
+
+var oldSwarmRe = regexp.MustCompile(`^ghcr\.io/errordlien/swarm:0\.1\.(\d+)$`)
+
+// SwarmSender is the account that stands for the service itself, which nobody
+// uses. Synapse gives that one no encryption keys, so the assistant's has to be
+// another. The name can't be guessed, as the service could act as whoever had it.
+func SwarmSender(s settings.Settings) string {
+	if m := oldSwarmRe.FindStringSubmatch(s.Swarm.Image); m != nil {
+		if n, err := strconv.Atoi(m[1]); err == nil && n < firstEncrypted {
+			return s.Swarm.Bot
+		}
+	}
+	return fmt.Sprintf("swarm-%x", sha256.Sum256([]byte("sender\n"+s.Swarm.Secrets.ASToken)))[:30]
+}
+
 // SwarmRegistration gives Swarm its one account, and the events of the chats
 // that account is in. It can't act as anyone else.
 func SwarmRegistration(s settings.Settings) map[string]any {
@@ -26,8 +47,10 @@ func SwarmRegistration(s settings.Settings) map[string]any {
 		"url":              SwarmURL(),
 		"as_token":         s.Swarm.Secrets.ASToken,
 		"hs_token":         s.Swarm.Secrets.HSToken,
-		"sender_localpart": s.Swarm.Bot,
+		"sender_localpart": SwarmSender(s),
 		"rate_limited":     false,
+		// Lets it have an encryption device without signing in, which MAS needs.
+		"io.element.msc4190": true,
 		"namespaces": map[string]any{
 			"users":   []any{map[string]any{"exclusive": true, "regex": regexpQuote("@" + s.Swarm.Bot + ":" + s.ServerName)}},
 			"aliases": []any{},

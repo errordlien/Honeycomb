@@ -25,6 +25,18 @@ func TestSwarm(t *testing.T) {
 		t.Errorf("namespace = %v", ns)
 	}
 
+	s.Swarm.Image = "ghcr.io/errordlien/swarm:0.1.6"
+	if sender := SwarmRegistration(s)["sender_localpart"].(string); sender == s.Swarm.Bot || len(sender) != 30 || sender != SwarmSender(s) {
+		t.Errorf("sender = %q", sender)
+	}
+	for image, own := range map[string]bool{"ghcr.io/errordlien/swarm:0.1.1": true, "ghcr.io/errordlien/swarm:0.1.6": false, "ghcr.io/errordlien/swarm:0.1.10": false, "honeycomb-swarm:test": false} {
+		s := s
+		s.Swarm.Image = image
+		if (SwarmSender(s) == s.Swarm.Bot) != own {
+			t.Errorf("%s: sender = %q", image, SwarmSender(s))
+		}
+	}
+
 	env := strings.Join(SwarmEnv(s, "Australia/Brisbane"), "\n")
 	if strings.Contains(env, "HOME_NETWORK") || strings.Contains(env, "MAS_URL") || !strings.Contains(env, "TZ=Australia/Brisbane") {
 		t.Errorf("env = %s", env)

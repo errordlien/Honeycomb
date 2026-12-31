@@ -204,11 +204,14 @@ The **Swarm** page gives everyone on the server an assistant that's always on. P
 
 Good to know:
 
-- The chat isn't end-to-end encrypted, and the server has the key to what the assistant saves. People have to trust whoever runs it. What they write also goes to the company behind the model they picked.
+- The chat is end-to-end encrypted, so Synapse and its database only have scrambled messages. The assistant has to open them to answer, and it runs here, so it has the keys in memory while it runs. What people write also goes to the company behind the model they picked.
+- Each person picks who keeps the key to what the assistant saves for them. **On their devices:** after a restart the assistant is locked, and says so in the chat, until they unlock it with one tap. Their tasks and its answers wait until then. A copy of the disk, a backup or Honeycomb's settings can't open anything of theirs, and losing every device and the recovery code loses it. **On the server:** it starts by itself, and someone with both the settings and the files could open it.
+- Someone with full control of the server could still get at an assistant that's running and unlocked, so people have to trust whoever runs it that far.
+- Chats from before the assistant could encrypt are encrypted from then on. What was already in them stays as it was.
 - It sees its own chat with each person and no others.
 - Before it uses a tool, it shows what it wants to send and waits for a yes, unless the person has allowed that tool for good. Tasks stop for the day at 500,000 tokens per person, until they change that.
 - It runs without a port, without Docker access and without most of a container's usual rights, and can't connect to this server's own containers directly. It reaches your home network only if you allow that, which includes whatever this server shows there.
-- Scheduled backups, and ones made by hand, include it. The key is in Honeycomb's settings, so keep the whole backup together.
+- Scheduled backups, and ones made by hand, include it. The key is in Honeycomb's settings, so keep the whole backup together. For people who keep the key on their devices, the backup only opens with one of those or their recovery code. The keys to the encrypted chat are never saved, so a message sent while the assistant restarts has to be sent again. It asks for it.
 
 ### Storage for the app
 

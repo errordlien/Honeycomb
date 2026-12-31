@@ -407,6 +407,11 @@ func (m *Manager) spec(svc string, s settings.Settings, configHash string) docke
 		if s.Synapse.HostPort > 0 {
 			ports[s.Synapse.HostPort] = render.SynapsePort
 		}
+		if sender := render.SwarmSender(s); s.Swarm.Enabled && sender != s.Swarm.Bot {
+			// It's in Swarm's registration, which the config only names, and
+			// Synapse reads that when it starts.
+			configHash += "-" + sender
+		}
 		return docker.ContainerSpec{
 			Name:    containerName(svc),
 			Image:   s.Synapse.Image,
