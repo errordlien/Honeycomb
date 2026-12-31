@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { get, post, type State } from './lib/api';
+  import { theme } from './lib/theme.svelte';
   import Login from './pages/Login.svelte';
   import Setup from './pages/Setup.svelte';
   import Dashboard from './pages/Dashboard.svelte';
@@ -11,12 +12,14 @@
   import SignIn from './pages/SignIn.svelte';
   import Push from './pages/Push.svelte';
   import Calls from './pages/Calls.svelte';
+  import Swarm from './pages/Swarm.svelte';
   import AI from './pages/AI.svelte';
   import Users from './pages/Users.svelte';
   import Usage from './pages/Usage.svelte';
   import Backups from './pages/Backups.svelte';
   import Updates from './pages/Updates.svelte';
   import Portal from './pages/Portal.svelte';
+  import Tools from './pages/Tools.svelte';
 
   let info = $state<State | null>(null);
   let loadError = $state('');
@@ -33,7 +36,9 @@
     { id: 'signin', label: 'Sign-in' },
     { id: 'push', label: 'Push' },
     { id: 'calls', label: 'Calls' },
+    { id: 'swarm', label: 'Swarm' },
     { id: 'ai', label: 'AI access' },
+    { id: 'tools', label: 'AI tools' },
     { id: 'backups', label: 'Backups' },
     { id: 'updates', label: 'Updates' },
     { id: 'settings', label: 'Settings' },
@@ -46,6 +51,7 @@
     try {
       info = await get<State>('/api/state');
       loadError = '';
+      if (info.setupComplete && (info.authenticated || info.user)) theme.follow();
     } catch (e) {
       loadError = (e as Error).message;
     }
@@ -121,10 +127,14 @@
       <Push />
     {:else if page === 'calls'}
       <Calls />
+    {:else if page === 'swarm'}
+      <Swarm />
     {:else if page === 'ai'}
       <AI />
     {:else if page === 'users'}
       <Users />
+    {:else if page === 'tools'}
+      <Tools />
     {:else if page === 'usage'}
       <Usage />
     {:else if page === 'backups'}

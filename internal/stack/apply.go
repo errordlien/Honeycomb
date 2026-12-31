@@ -378,6 +378,7 @@ func (m *Manager) ApplySettings(ctx context.Context, next settings.Settings, log
 			}
 		}
 	}
+	m.refreshSwarm(ctx, next, log)
 	// Bridges read the server settings too (admin user, permissions).
 	return m.refreshBridges(ctx, next, log)
 }
@@ -515,7 +516,7 @@ func (m *Manager) Revert(ctx context.Context, svc, id string, log func(string, .
 				// Calls keep their address and keys; LiveKit's own history
 				// only brings back its config.
 				old.Calls = s.Calls
-				old.AI = s.AI
+				old.AI, old.Swarm, old.Tools = s.AI, s.Swarm, s.Tools
 				cur := s
 				prev, s = &cur, old
 			}

@@ -15,6 +15,7 @@ Honeycomb is a single Go binary with the web UI built in. It runs in its own con
             bridges/<id>/    each bridge's config.yaml
             alerts.json      what people were told about their bridges
             sessions.json    who is signed in to Honeycomb (token hashes)
+            swarm/           what the assistant keeps, encrypted
             ai/              API key hashes and AI sessions
             postgres/        database files
 ```
@@ -33,8 +34,10 @@ Honeycomb is a single Go binary with the web UI built in. It runs in its own con
 | `internal/bridges` | The bridge catalogue (images and how each is versioned), each bridge's generated config and Synapse registration, and the guard rails for bridge edits. |
 | `internal/proxy` | Generates Caddy, nginx and Traefik config, and the `.well-known` bodies. Upstreams are container names on the `honeycomb` network (Honeycomb joins it as `honeycomb`), or published ports when `proxy.upstream` gives the server's address. |
 | `internal/checks` | DNS, client API, `.well-known`, federation and post-quantum key exchange checks from outside. |
+| `internal/sandbox` | Runs code from chats in containers of their own, and the image they use. |
 | `internal/ai` | AI access: API keys, the OAuth sign-in page, the MCP tools, and the Matrix sessions (with encryption) they use. |
 | `internal/alerts` | Notices when a bridge signs someone out or stops, and tells them in a chat. |
+| `internal/hive` | The settings a person's Hive apps share: the format, and joining two copies. |
 | `internal/auth` | Setup token, admin password (bcrypt), sessions, login throttling. |
 | `internal/api` | JSON API and the embedded UI. Also serves `/.well-known/matrix/*` publicly. |
 | `web/` | Svelte 5 + Vite single-page app, embedded at build time. |
@@ -138,6 +141,10 @@ Sygnal is the service `sygnal` (container `honeycomb-sygnal`, `matrixdotorg/sygn
 - `/api/me/bridges/{id}/provision/*` is the same allow-listed login proxy as the admin's, with `user_id` set to the signed-in person, so bridges keep each person's logins apart. In the browser, `BridgeLogin` with bridge `me/<id>` uses it.
 - `GET /api/me` combines Synapse's admin API (profile, devices, media statistics) with the bridges' `user_login` tables. Devices can be signed out from the portal only before MAS; with MAS that's on MAS's own account page.
 
+## Settings that follow a person
+
+[SETTINGS-SYNC.md](SETTINGS-SYNC.md) is the format every Hive app uses to keep a person's settings in their Matrix account data. Honeycomb reads and writes the theme (`GET /api/me/settings`, `POST /api/me/settings/theme`). It gets into the account data as the person through the `doublepuppet` appservice (`?user_id=`), so there's no extra device, but it needs that appservice: without a bridge or AI access the theme stays in the browser. The browser also remembers the theme in `localStorage`, to have it at once and on the sign-in page. Nothing of the admin's settings goes into account data.
+
 ## Calls (MatrixRTC)
 
 Two services: `livekit` (container `honeycomb-livekit`, `livekit/livekit-server`, config `calls/livekit.yaml` from `render.LiveKitBase`, editable in Advanced) and `lk-jwt` (container `honeycomb-lk-jwt`, `ghcr.io/element-hq/lk-jwt-service`, configured through environment variables only).
@@ -151,13 +158,13 @@ Two services: `livekit` (container `honeycomb-livekit`, `livekit/livekit-server`
 
 ## Backups, restore and updates
 
-`internal/stack/backup.go`. A backup runs in a throwaway PostgreSQL-image container on the `honeycomb` network with the data folder mounted read-only and the backup folder read-write: `pg_dump -Fc` per database, then `tar` of the data folder minus `postgres/`, `synapse/media_store`, `import/`, `bridges/.examples`, the WeChat bridge's session (`bridges/<id>/wechat`) and `backups/`, an optional `media.tar`, and `manifest.json`. It writes to `<name>.partial` and renames at the end, so a half-made backup never shows in the list; files are made with `umask 077` and end up owned by the service user, and older backups lose access for others too. Pruning (also in a helper container) deletes the oldest beyond the number to keep and any leftover `.partial`. `cmd/honeycomb` checks `BackupDue` every minute and starts the scheduled backup as a normal job; it only starts within four hours of the chosen hour, so a missed one doesn't land in the middle of the day.
+`internal/stack/backup.go`. A backup runs in a throwaway PostgreSQL-image container on the `honeycomb` network with the data folder mounted read-only and the backup folder read-write: `pg_dump -Fc` per database, then `tar` of the data folder minus `postgres/`, `synapse/media_store`, `import/`, `bridges/.examples`, the WeChat bridge's session (`bridges/<id>/wechat`) and `backups/`, an optional `media.tar`, `swarm.tar` if the assistant has been on, and `manifest.json`. It writes to `<name>.partial` and renames at the end, so a half-made backup never shows in the list; files are made with `umask 077` and end up owned by the service user, and older backups lose access for others too. Pruning (also in a helper container) deletes the oldest beyond the number to keep and any leftover `.partial`. `cmd/honeycomb` checks `BackupDue` every minute and starts the scheduled backup as a normal job; it only starts within four hours of the chosen hour, so a missed one doesn't land in the middle of the day.
 
 With a backup password (`backup.password` in the settings), every file but the manifest is encrypted in the age format, with a key derived from the password by scrypt. The PostgreSQL image has no tool for that, so Honeycomb copies its own static binary to `tools/honeycomb` in the data folder, and the script runs `honeycomb seal <file> <command…>` around `pg_dump` and `tar`; `honeycomb open` does the reverse for a restore. Both fail if either side fails, and opening notices a file that was cut short or changed. The password reaches the container as an environment variable, like the database password.
 
 Restore only runs before setup is complete. For an encrypted backup it first reads the data archive through, so a wrong password or a damaged file changes nothing. It removes the half-made PostgreSQL, unpacks the data folder (the settings file included, which `Store.Reload` reads back), starts PostgreSQL with the backup's password, recreates each database and its role, `pg_restore`s it with `--role`, regenerates the bridges' example configs and reconciles.
 
-`internal/stack/updates.go` compares each service's image in the settings with the one this release pins, or for bridges the newest release known. Only a same-repository, numerically older tag counts as an update; anything else is "custom" and left alone. An update makes a database-only backup, then goes through the usual apply path for that service (ApplySettings, ApplyAuth, ApplyPush, ApplyCalls, or a bridge refresh), so the old image comes back if the new one doesn't start.
+`internal/stack/updates.go` compares each service's image in the settings with the one this release pins, or for bridges the newest release known. Only a same-repository, numerically older tag counts as an update; anything else is "custom" and left alone. An update makes a database-only backup, then goes through the usual apply path for that service (ApplySettings, ApplyAuth, ApplyPush, ApplyCalls, ApplySwarm, or a bridge refresh), so the old image comes back if the new one doesn't start.
 
 ### New versions of what Honeycomb runs
 
@@ -177,6 +184,42 @@ Honeycomb finds its own host data path by inspecting its own container (hostname
 
 `internal/api/client.go`, under `/_honeycomb/client/v1` on the Matrix address. The generated proxy configs forward only `/_honeycomb/` to Honeycomb, so the admin pages stay on the LAN port. `GET info` is open (apps use it to find Honeycomb); the rest needs `Authorization: Bearer <Matrix access token>`. Honeycomb asks Synapse's `whoami` whose token it is (this works for MAS tokens too) and keeps the answer for 15 seconds, keyed by a SHA-256 of the token, so a token that was signed out can work here for that long. Guests, other servers' users and the service account are refused. `GET bridges` lists the enabled bridges; `bridges/{id}/provision/{path}` goes through the same `provisionAs` and route allow-list as the portal, with `user_id` set to the token's owner. Errors use the Matrix shape (`errcode`, `error`). `/.well-known/matrix/client` carries `"net.hive.honeycomb": {"api": ".../_honeycomb/client/v1"}`.
 
+### Storage for apps
+
+`internal/vault`, for apps that `info` answers `"store": 1`. Files are opaque: apps encrypt them and pick names that say nothing (`a-z0-9_-`, up to 100). `{app}` is one of a fixed list, now only `swarm`.
+
+| Call | What it does |
+| --- | --- |
+| `GET store/{app}?after=<at>&wait=<seconds>` | `{"at", "items": {name: {"tag", "size"}}, "used", "limit"}`. With `after` still current, it waits for a change first, up to 50 seconds. |
+| `GET store/{app}/{name}` | The file. Its version is in `ETag`. |
+| `PUT store/{app}/{name}` | Needs `If-Match: "<tag>"`, or `If-None-Match: *` for a new one. Answers `{"tag"}`. |
+| `DELETE store/{app}/{name}` | Needs `If-Match`. |
+
+A version that has moved on gives 412 (`NET_HIVE_CHANGED`): the app reads, joins and tries again. Files can be 32 MB, and a person's total 2 GB unless `HONEYCOMB_APP_STORAGE_MB` says otherwise (507, `NET_HIVE_FULL`). Tags are random, so a restored backup can't pass for something newer. `index.json` in each folder is the truth; the files beside it are named `<name>.<tag>`. Backups pack `store.tar` from hard links made while writing is held up, so it's one moment in time. Changes aren't in the activity log. Deactivating an account keeps its files.
+
+### Tools for AI models
+
+For apps where people chat with AI models, now Swarm. Both are off until the admin turns them on (**AI tools**), and `info` answers `"sandbox": 1` and `"search": 1` when they're on.
+
+| Call | What it does |
+| --- | --- |
+| `POST sandbox/run` | `{"language": "python"\|"javascript"\|"bash", "code", "seconds", "files": [{"name", "data"}]}`, files as base64. Answers `{"exitCode", "timedOut", "seconds", "output", "files", "leftOut"}`, where `files` are the ones the code made or changed. |
+| `GET search?q=&page=&since=day\|month\|year&news=true` | `{"results": [{"title", "url", "text", "date"}], "answers", "silent"}`. `silent` names the search engines that didn't answer. 30 a minute for each person. |
+
+A run can take longer than a proxy waits, so once it starts the answer begins: 200, then a space every ten seconds, then the JSON. A run that fails after that point says so with `errcode` and `error` in the body.
+
+**The sandbox** (`internal/sandbox`). Every run is a new container that is removed afterwards, and nothing is kept between runs: the app sends the files again. Code gets in through a read-only folder and results come out through the container's log, because the socket proxy doesn't allow running commands in a container, and shouldn't. It has:
+
+- no network at all, not even a private one
+- uid 10001, no capabilities, `no-new-privileges`, no setuid programs, Docker's own seccomp filter
+- a read-only root, and one `tmpfs` of 512 MB for its files, so it can't fill the disk
+- 1 GB of memory, two CPUs, 128 processes, 60 seconds unless asked for more, five minutes at most
+- gVisor (`runsc`) when Docker has it. Without it the code shares the host's kernel, which is Docker's usual isolation and not a virtual machine's; the page says so.
+
+Three run at once, two for one person, and others wait up to a minute. The code can write whatever it likes as its answer, so nothing in an answer is trusted beyond its size: names are only names. The activity log notes who ran what language, never the code. The image is built from `internal/sandbox/image`. Its tag is a hash of those files, compiled into Honeycomb, so CI publishes it only when it changes and each Honeycomb finds the one that belongs to it.
+
+**Search** (`internal/stack/tools.go`) is SearXNG on Honeycomb's Docker network with no port on the host, a read-only root and no capabilities. Honeycomb asks it and passes on titles, addresses and excerpts.
+
 ## AI access (MCP)
 
 `internal/ai` serves an MCP endpoint (Streamable HTTP, stateless, the official Go SDK) at `<AI address>/mcp`.
@@ -189,6 +232,19 @@ Honeycomb finds its own host data path by inspecting its own container (hostname
 - **Locks.** What opens the message keys (the pickle key of `crypto-<device>.db` and the key backup's private key) is stored only sealed to each API key (`lock.go`). An API key's seed is HKDF of its secret and gives an HPKE key pair (ML-KEM-768 with X25519, AES-256-GCM); the public half is stored, so chats can be opened for keys that were made earlier. OAuth tokens each carry the seed, encrypted with the token. A request unlocks the chats in memory, and they close 15 minutes after the last one. The Matrix access token isn't locked: it reads nothing encrypted, and Synapse's data is on the same server anyway.
 - **Message keys.** While chats are open, a sync that asks for no rooms receives message keys. While they're locked, Synapse queues them, and the first request waits up to 5 seconds for the queue. A fallback key keeps the device reachable when its one-time keys run out in the meantime. Missing keys come from the backup, and each send uses a fresh megolm session shared with the room's current devices.
 - **Reading.** Chats come from Synapse's sliding sync, messages from `/messages`. Search looks through recent messages itself, since Synapse can't search encrypted text.
+
+## The assistant (Swarm)
+
+Service `swarm`, container `honeycomb-swarm`, image `ghcr.io/errordlien/swarm`, built from `server/` in the swarm repository. It's configured with environment variables only (`render.SwarmEnv`); its README lists them.
+
+- **In Matrix** it's an application service with one account (`swarm.yaml`, `render.SwarmRegistration`). Its namespace is that account alone, so its token can't act as anyone else, and Synapse only sends it events from rooms it's in. The name is chosen once, and refused if somebody has it. It stays reserved, and hidden from the Users page, while Swarm is off.
+- **Encryption.** The assistant's account has one device, made with MSC4190, and signs it with its own cross-signing keys. Synapse has no `/sync` for the account a registration names as its sender, so that's another one nobody uses, as with the bridges. Swarm gets message keys from a `/sync` that asks for no rooms, and events from transactions. New chats are encrypted from the start, and it turns encryption on in older ones, or starts a new one where it isn't allowed to. Message keys are only in memory, and the device is a new one at each start. `swarm/identity`, the cross-signing keys, vouches for it, so people's apps don't warn about it.
+- **Its page** is at `/_honeycomb/swarm/` on the Matrix address. `api.splitSwarm` passes it through to the container before Honeycomb's own routes, and only when the request is for the Matrix host: on any other address the page would share an origin with the admin pages. Honeycomb's cookies and `Authorization` aren't passed on. The page has its own session, which starts with a one-time link.
+- **Between the two**, Honeycomb calls `/internal/ticket` (a link for My account), `/internal/signout` (signing out everywhere, a new password) and `/internal/end` (a deactivated account), with a token only they have. That path is outside the page's, so it can't be reached through the proxy.
+- **Containment.** What it does is up to a model and what the model reads. The container has no published port, `no-new-privileges`, only the four capabilities it needs to hand its folder to the service user, and 1 GB of memory. Swarm itself refuses connections to its own network and the host, and to private addresses unless `swarm.home_network` is on. With that on, ports published on the server's LAN address can be reached, as from any device at home. The Docker socket proxy is on another network.
+- **What it keeps** is in `swarm/`, encrypted with a key per person. Until they pick, or if they pick the server, that's made from or locked with `swarm.secrets.key` in `honeycomb.yaml`, which helps against a copy of the folder alone. If they pick their devices, it's a random key that's only in memory, and `door.json` in their folder has copies of it that only their browsers and recovery code can open. After a restart their assistant then waits for them. Neither helps against someone with full control of the running server. Backups pack `swarm.tar` from a copy, since Swarm goes on writing.
+
+People's settings on that page are kept there, not in the synced settings, unless they sign in to Matrix on it.
 
 ## Labels
 
@@ -203,6 +259,6 @@ Everything Honeycomb creates carries `net.hive.honeycomb.managed=true`. It refus
 - AI access is the one part of Honeycomb meant for the open internet. It's limited to its own paths, and to one person's chats per key. The keys to encrypted chats in `ai/users/` are locked with that person's API keys, so the files alone don't open them. Someone with root on the running server can still read them from memory while an assistant is connected, or catch an API key as it comes in. The folder is left out of backups.
 - Sessions live on the server in `sessions.json` (mode 0600, only hashes of the tokens): 7 days for the admin side, 24 hours for the portal. Signing out, "Sign out everywhere", a new password, deactivating an account and a new admin password all end them at once, copies of the cookie included. An account deactivated or locked elsewhere loses its portal session within a minute. Backups leave the file out.
 - Failed sign-ins are counted per address, and separately for a browser that signed in to that account before: it keeps a signed cookie for 180 days ([OWASP's device cookies](https://owasp.org/www-community/Slow_Down_Online_Guessing_Attacks_with_Device_Cookies)) that lets nobody in but gives it a count of its own. Strangers can't lock you out of a browser you use. Behind a reverse proxy everyone shares the proxy's address, unless `proxy.trusted` names it; only then is `X-Forwarded-For` believed, and only its last hop that isn't trusted itself. Private address ranges aren't trusted by default on purpose: anyone on the LAN, or any container, could then send a made-up address with every try and never be stopped. The Dashboard asks for the proxy's address when it sees one, unless it's a Docker gateway, which other visitors can arrive from too.
-- `audit.jsonl` in the data folder (0600) records who changed what, one JSON object per line: sign-ins and failed ones, every admin change, My account changes and bridge logins that worked (up to 100 an hour per person, so nobody can fill the disk), how each job ended, assistants being connected and every message one sent (`internal/audit`). It names people, services and chats, never message texts, passwords, keys or phone numbers. Entries are only ever added, and backups include the file. Restoring one brings back that server's history and then adds the restore.
+- `audit.jsonl` in the data folder (0600) records who changed what, one JSON object per line: sign-ins and failed ones, every admin change, sign-ins to My account, changes there and bridge logins that worked (up to 100 of each kind an hour per person, so nobody can fill the disk), how each job ended, assistants being connected and every message one sent (`internal/audit`). It names people, services and chats, never message texts, passwords, keys or phone numbers. Entries are only ever added, and backups include the file. Restoring one brings back that server's history and then adds the restore.
 - API writes require `Content-Type: application/json` and a `SameSite=Strict` session cookie, which blocks cross-site requests.
 - Honeycomb never terminates public TLS, so whether a connection uses post-quantum key exchange (`X25519MLKEM768`) is up to the reverse proxy. `internal/checks/pq.go` connects to each public address with Go's defaults and reports what the proxy picked; anything else is a warning, not a failure. This covers connections only: Matrix's end-to-end encryption isn't post-quantum until the spec is ([matrix-spec#2491](https://github.com/matrix-org/matrix-spec/issues/2491)).

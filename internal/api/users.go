@@ -41,9 +41,15 @@ func (s *Server) changeUser(w http.ResponseWriter, r *http.Request) {
 		// even when a later step failed.
 		if req.Action == "password" || req.Action == "deactivate" {
 			s.Auth.EndUser(id)
+			if serr := s.Stack.SwarmSignOut(ctx, id); serr != nil {
+				log("Warning: signing them out of Swarm's page: %v", serr)
+			}
 		}
 		if err != nil || req.Action != "deactivate" {
 			return err
+		}
+		if err := s.Stack.SwarmEnd(ctx, id); err != nil {
+			log("Warning: stopping their assistant: %v", err)
 		}
 		// They can't sign in to delete their AI keys any more.
 		if err := s.AI.Forget(ctx, id); err != nil {

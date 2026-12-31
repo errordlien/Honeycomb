@@ -90,6 +90,10 @@ func Run(ctx context.Context, s settings.Settings, synapseURL string) []Result {
 		out = append(out, aiCheck(ctx, client, s))
 	}
 
+	if s.Swarm.Enabled {
+		out = append(out, swarmCheck(ctx, client, base))
+	}
+
 	if s.Synapse.Federation {
 		r = Result{Name: "Federation"}
 		var wks struct {
@@ -254,6 +258,32 @@ func pushCheck(ctx context.Context, client *http.Client, base string) Result {
 	}
 	r.Detail = fmt.Sprintf("HTTP %d from %s (server %q), not Sygnal.", resp.StatusCode, url, resp.Header.Get("Server"))
 	r.Fix = "Your proxy sends /_matrix/push/ somewhere else, usually Synapse. Add the push route from the Proxy page ahead of the general /_matrix route."
+	return r
+}
+
+// swarmCheck opens Swarm's page through the proxy.
+func swarmCheck(ctx context.Context, client *http.Client, base string) Result {
+	url := base + "/_honeycomb/swarm/"
+	r := Result{Name: "Swarm's page at " + url}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	resp, err := client.Do(req)
+	if err != nil {
+		r.Detail = err.Error()
+		return r
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	switch {
+	case resp.StatusCode == http.StatusOK && strings.Contains(string(body), "<title>Swarm</title>"):
+		r.OK = true
+		r.Detail = "Answers through your proxy."
+	case resp.StatusCode == http.StatusBadGateway:
+		r.Detail = "HTTP 502. Something on the way there isn't answering."
+		r.Fix = "Check Swarm on the Dashboard and its log."
+	default:
+		r.Detail = fmt.Sprintf("HTTP %d, and not Swarm's page.", resp.StatusCode)
+		r.Fix = "Your proxy has to send /_honeycomb/ to Honeycomb and keep the Host header. Copy that line from the Proxy page."
+	}
 	return r
 }
 

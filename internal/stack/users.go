@@ -289,10 +289,14 @@ func (m *Manager) Users(ctx context.Context) (UserList, error) {
 	return list, nil
 }
 
-// hiddenUser leaves out Honeycomb's service account and every bridge's bot
+// hiddenUser leaves out Honeycomb's service account, the assistant and every bridge's bot
 // and ghost users (their namespaces come from the registrations).
 func (m *Manager) hiddenUser(s settings.Settings) func(string) bool {
 	service := m.serviceUserID(s)
+	assistant := ""
+	if s.Swarm.Used() {
+		assistant = s.SwarmBotID() // also while it's off
+	}
 	var res []*regexp.Regexp
 	if regs, err := m.registrations(s); err == nil {
 		for name, data := range regs {
@@ -325,7 +329,7 @@ func (m *Manager) hiddenUser(s settings.Settings) func(string) bool {
 		}
 	}
 	return func(id string) bool {
-		if id == service {
+		if id == service || id == assistant {
 			return true
 		}
 		for _, re := range res {

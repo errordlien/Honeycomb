@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -19,11 +20,20 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 	mux.Handle("GET "+clientPrefix+"/bridges", s.tokenAuthed(s.clientBridges))
 	mux.Handle("GET "+clientPrefix+"/bridges/{id}/provision/{path...}", s.tokenAuthed(s.provisionAs))
 	mux.Handle("POST "+clientPrefix+"/bridges/{id}/provision/{path...}", s.tokenAuthed(s.provisionAs))
+	s.vaultRoutes(mux)
+	s.toolRoutes(mux)
 }
 
 // tokenAuthed lets a request through with a valid Matrix access token in
 // the Authorization header.
 func (s *Server) tokenAuthed(fn func(http.ResponseWriter, *http.Request, string)) http.Handler {
+	return s.tokenOnly(func(w http.ResponseWriter, r *http.Request, user string) {
+		s.audited(user, false, w, r, func(w http.ResponseWriter) { fn(w, r, user) })
+	})
+}
+
+// tokenOnly is tokenAuthed without the activity log.
+func (s *Server) tokenOnly(fn func(http.ResponseWriter, *http.Request, string)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.Settings.Get().SetupComplete {
 			clientErr(w, http.StatusServiceUnavailable, "M_UNKNOWN", "Honeycomb isn't set up yet")
@@ -36,10 +46,15 @@ func (s *Server) tokenAuthed(fn func(http.ResponseWriter, *http.Request, string)
 		}
 		user, err := s.Stack.UserForToken(r.Context(), tok)
 		if err != nil {
-			clientErr(w, http.StatusUnauthorized, "M_UNKNOWN_TOKEN", err.Error())
+			if errors.Is(err, stack.ErrBadToken) {
+				clientErr(w, http.StatusUnauthorized, "M_UNKNOWN_TOKEN", err.Error())
+			} else {
+				// Nothing's wrong with the token, so apps mustn't sign out over it.
+				clientErr(w, http.StatusBadGateway, "M_UNKNOWN", "Synapse didn't answer. Try again soon.")
+			}
 			return
 		}
-		s.audited(user, false, w, r, func(w http.ResponseWriter) { fn(w, r, user) })
+		fn(w, r, user)
 	})
 }
 
@@ -55,7 +70,19 @@ func (s *Server) clientInfo(w http.ResponseWriter, r *http.Request) {
 		"version":    Version,
 		"serverName": st.ServerName,
 		"ready":      st.SetupComplete,
+		// Storage for apps' own encrypted files, by version of its API. 0 is off.
+		"store": on(s.Vault.On()),
+		// Tools for the models people chat with, the same way.
+		"sandbox": on(st.Tools.Sandbox),
+		"search":  on(st.Tools.Search),
 	})
+}
+
+func on(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func (s *Server) clientBridges(w http.ResponseWriter, r *http.Request, user string) {

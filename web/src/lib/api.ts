@@ -272,6 +272,16 @@ export interface CallsTest {
   fix?: string;
 }
 
+export interface ToolsInfo {
+  sandbox: boolean;
+  search: boolean;
+}
+
+export interface ToolTest {
+  ok: boolean;
+  detail: string;
+}
+
 export interface MatrixUser {
   id: string;
   displayName: string;
@@ -489,6 +499,19 @@ export interface UpdatesInfo {
   services: ImageUpdate[];
   bridges: VersionStatus;
   honeycomb: { current: string; latest?: string; url?: string; notes?: string; newer?: boolean; note?: string };
+}
+
+// --- Swarm, the assistant -------------------------------------------------------
+
+export interface SwarmInfo {
+  enabled: boolean;
+  homeNetwork: boolean;
+  bot: string;
+  botId: string;
+  /** It has been on, so its name can't change any more. */
+  used: boolean;
+  state: string;
+  health: string;
 }
 
 // --- AI access ------------------------------------------------------------------

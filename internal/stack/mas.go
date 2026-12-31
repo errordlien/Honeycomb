@@ -412,6 +412,7 @@ func (m *Manager) EnableAuth(ctx context.Context, next settings.Auth, log func(s
 	if err := m.refreshBridges(ctx, s, log); err != nil {
 		log("Warning: %v", err)
 	}
+	m.refreshSwarm(ctx, s, log)
 	log("Sign-in now goes through MAS at %s", s.Auth.PublicURL)
 	return nil
 }

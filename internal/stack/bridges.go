@@ -219,7 +219,7 @@ func (m *Manager) writeBridgeFiles(svc string, s settings.Settings, config []byt
 }
 
 // registrations returns the appservice registration files Synapse loads:
-// one per enabled bridge plus the shared double-puppet appservice, which AI
+// one per enabled bridge, those of calls and Swarm, plus the shared double-puppet appservice, which AI
 // access also uses.
 func (m *Manager) registrations(s settings.Settings) (map[string][]byte, error) {
 	out := map[string][]byte{}
@@ -229,6 +229,13 @@ func (m *Manager) registrations(s settings.Settings) (map[string][]byte, error) 
 			return nil, err
 		}
 		out[render.CallsRegistrationFile] = data
+	}
+	if s.Swarm.Enabled && s.Swarm.Used() {
+		data, err := yamlx.Marshal(render.SwarmRegistration(s))
+		if err != nil {
+			return nil, err
+		}
+		out[render.SwarmRegistrationFile] = data
 	}
 	for _, b := range s.EnabledBridges() {
 		base, err := m.Base(BridgeService(b.ID), s)

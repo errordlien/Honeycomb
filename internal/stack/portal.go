@@ -247,6 +247,9 @@ type tokenEntry struct {
 	expires time.Time
 }
 
+// ErrBadToken means Synapse doesn't take the token, rather than that it couldn't be asked.
+var ErrBadToken = errors.New("that access token isn't valid")
+
 // UserForToken asks Synapse whose access token this is (which also works
 // for tokens from MAS). A page of bridges asks several times in
 // a row, so results are kept for tokenFor.
@@ -270,13 +273,13 @@ func (m *Manager) UserForToken(ctx context.Context, token string) (string, error
 	if err := synapseCall(ctx, http.MethodGet, "/_matrix/client/v3/account/whoami", token, nil, &out); err != nil {
 		var se *synapseError
 		if errors.As(err, &se) && se.Status == http.StatusUnauthorized {
-			return "", errors.New("that access token isn't valid")
+			return "", ErrBadToken
 		}
 		return "", err
 	}
 	s := m.settings.Get()
 	if out.IsGuest || !strings.HasSuffix(out.UserID, ":"+s.ServerName) || strings.HasPrefix(out.UserID, "@"+settings.ServiceLocalpart+":") {
-		return "", errors.New("this account can't use Honeycomb")
+		return "", fmt.Errorf("this account can't use Honeycomb: %w", ErrBadToken)
 	}
 	tokenCache.Lock()
 	defer tokenCache.Unlock()

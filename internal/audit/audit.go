@@ -95,16 +95,18 @@ func (l *Log) AddLimited(e Entry) {
 	}
 	now := time.Now()
 	l.limitMu.Lock()
-	c := l.counts[e.Who]
+	// Each kind of thing by itself, so nobody hides one behind a hundred of another.
+	of := e.Who + "\n" + e.Action
+	c := l.counts[of]
 	if c == nil || now.Sub(c.since) >= time.Hour {
 		c = &count{since: now}
-		l.counts[e.Who] = c
+		l.counts[of] = c
 	}
 	c.n++
 	n := c.n
 	l.limitMu.Unlock()
 	if n == perHour {
-		e.Detail = strings.TrimSpace(e.Detail + " (more from them this hour isn't recorded)")
+		e.Detail = strings.TrimSpace(e.Detail + " (more of this from them this hour isn't recorded)")
 	}
 	if n <= perHour {
 		l.Add(e)

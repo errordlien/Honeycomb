@@ -30,7 +30,7 @@ cleanup() {
     done
   fi
   docker rm -f $(docker ps -aq --filter label=net.hive.honeycomb.managed) >/dev/null 2>&1 || true
-  docker rm -f honeycomb-it honeycomb-it-proxy honeycomb-synapse honeycomb-postgres honeycomb-mas honeycomb-sygnal honeycomb-livekit honeycomb-lk-jwt >/dev/null 2>&1 || true
+  docker rm -f honeycomb-it honeycomb-it-proxy honeycomb-synapse honeycomb-postgres honeycomb-mas honeycomb-sygnal honeycomb-livekit honeycomb-lk-jwt honeycomb-searxng >/dev/null 2>&1 || true
   docker network rm "$NET" honeycomb >/dev/null 2>&1 || true
   [ -n "${DATA2:-}" ] && { sudo rm -rf "$DATA2" 2>/dev/null || rm -rf "$DATA2" 2>/dev/null || true; }
   exit $status
@@ -272,8 +272,42 @@ print(len(found), len({r for r,_ in found}))'; }
   echo "$CB" | grep -q '"userId":"@erin:honeycomb.test"' && echo "$CB" | grep -q '"id":"whatsapp"' || fail "client bridge list wrong"
   capi "$B/_honeycomb/client/v1/bridges/whatsapp/provision/v3/whoami" | grep -q '"login_flows"' || fail "client whoami failed"
   capi "$B/_honeycomb/client/v1/bridges/whatsapp/provision/v3/debug" | grep -q "not a login route" || fail "client reached a non-login route"
+  capi -X PUT -H 'If-None-Match: *' --data-binary sealed-bytes "$B/_honeycomb/client/v1/store/swarm/one" | grep -q '"tag"' || fail "app storage didn't take a file"
+  capi "$B/_honeycomb/client/v1/store/swarm" | grep -q '"one":{"tag"' || fail "app storage doesn't list its file"
+
+  step "AI tools: the code sandbox and web search"
+  RUN='{"language":"python","code":"import pandas as pd\nt = pd.read_csv(\"a.csv\")\nt.to_excel(\"a.xlsx\")\nt.x.sum()","files":[{"name":"a.csv","data":"eAoxCjIK"}]}'
+  capi -X POST "$B/_honeycomb/client/v1/sandbox/run" -d "$RUN" | grep -q M_UNRECOGNIZED || fail "code runs while the sandbox is off"
+  for tool in sandbox search; do
+    result=$(api -X POST "$B/api/tools/$tool/enable" -d '{}' | job_wait); echo "$result"
+    [ "$(echo "$result" | tail -1)" = succeeded ] || { docker logs honeycomb-searxng 2>&1 | tail -30; fail "turning $tool on failed"; }
+  done
+  curl -sS "$B/_honeycomb/client/v1/info" | grep -q '"sandbox":1' || fail "info doesn't offer the sandbox"
+  OUT=$(capi -X POST "$B/_honeycomb/client/v1/sandbox/run" -d "$RUN"); echo "$OUT" | head -c 300; echo
+  [ "$(echo "$OUT" | jq_py '" ".join([d["output"].strip()] + [f["name"] for f in d["files"]])')" = "3 a.xlsx" ] || fail "the sandbox answered something else"
+  [ -z "$(docker ps -aq --filter label=net.hive.honeycomb.sandbox)" ] || fail "a sandbox is left over"
+  [ -z "$(sudo ls "$DATA/sandbox")" ] || fail "files from a run are left on disk"
+  # What the search engines answer to a test machine varies, so only that it asked them.
+  capi "$B/_honeycomb/client/v1/search?q=brisbane" | tee /dev/stderr | head -c 2000 | grep -q '"results":' || fail "search didn't answer"
+  curl -sS "$B/_honeycomb/client/v1/search?q=x" | grep -q M_MISSING_TOKEN || fail "search without a token"
   curl -sS -b "$EJAR" "$B/api/bridges/whatsapp/provision/v3/whoami" | grep -q "sign in first" || fail "portal user reached the admin login proxy"
   api "$B/api/bridges/whatsapp/provision/v1/bridge" | grep -q 'not a login route' || fail "proxy forwarded a non-login route"
+
+  step "Settings that follow a person across Hive apps"
+  ESET="http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/v3/user/%40erin%3Ahoneycomb.test/account_data/net.hive.settings.shared"
+  esess() { curl -sS -b "$EJAR" -H 'Content-Type: application/json' "$@"; }
+  esess "$B/api/me/settings" | grep -q '"synced":true,"theme":""' || fail "settings before any were stored"
+  # As another app would, with a setting Honeycomb doesn't know.
+  capi -X PUT "$ESET" -d '{"version":1,"entries":{"theme":{"value":"light","at":1000,"by":"aaaaaaaa"},"later":{"value":[1],"at":1000,"by":"aaaaaaaa"}}}' | grep -q '^{}$' || fail "storing settings failed"
+  esess "$B/api/me/settings" | grep -q '"theme":"light"' || fail "another app's theme not picked up"
+  esess -X POST "$B/api/me/settings/theme" -d '{"theme":"dark"}' | grep -q '"synced":true' || fail "theme not saved"
+  esess -X POST "$B/api/me/settings/theme" -d '{"theme":"pink"}' | grep -q error || fail "took a theme that doesn't exist"
+  capi "$ESET" | python3 -c '
+import json,sys
+e=json.load(sys.stdin)["entries"]
+assert e["theme"]["value"] == "dark" and e["theme"]["at"] > 1000, e
+assert e["later"] == {"value":[1],"at":1000,"by":"aaaaaaaa"}, e
+' || fail "the stored settings are wrong"
 
   step "The bot avatar is uploaded locally, not fetched from maunium.net"
   api "$B/api/config/bridge-whatsapp" | grep -q 'avatar: mxc://honeycomb.test/' || fail "bot avatar isn't local"
@@ -525,7 +559,7 @@ DBS=$(echo "$BK" | jq_py '" ".join(d["backups"][0]["databases"])')
 USERS_BEFORE=$(api "$B/api/users" | jq_py 'sorted(u["id"] for u in d["users"])')
 echo "$BK" | grep -q backup-password-1 && fail "the backup password is shown"
 [ "$(sudo stat -c %a "$DATA/backups/$NAME" "$DATA/backups/$(echo "$BK" | jq_py 'd["backups"][1]["name"]')" | sort -u)" = 700 ] || fail "others can open the backups"
-sudo ls "$DATA/backups/$NAME/data.tar.gz.age" "$DATA/backups/$NAME/media.tar.age" "$DATA/backups/$NAME/postgres/synapse.dump.age" >/dev/null || fail "the backup isn't encrypted"
+sudo ls "$DATA/backups/$NAME/data.tar.gz.age" "$DATA/backups/$NAME/media.tar.age" "$DATA/backups/$NAME/store.tar.age" "$DATA/backups/$NAME/postgres/synapse.dump.age" >/dev/null || fail "the backup isn't encrypted"
 [ -z "$(sudo find "$DATA/backups/$NAME" -type f ! -name '*.age' ! -name manifest.json)" ] || fail "the encrypted backup has readable files"
 KEY_BEFORE=$(sudo cat "$DATA/synapse/signing.key" 2>/dev/null || cat "$DATA/synapse/signing.key")
 (sudo ls "$DATA/backups/$NAME" 2>/dev/null || ls "$DATA/backups/$NAME") | tr '\n' ' '; echo
@@ -570,6 +604,7 @@ result=$(echo "$RJOB" | job_wait); echo "$result"
 api "$B/api/state" | grep -q '"setupComplete":true' || fail "not installed after the restore"
 [ "$(api "$B/api/users" | jq_py 'sorted(u["id"] for u in d["users"])')" = "$USERS_BEFORE" ] || fail "users differ after the restore"
 [ "$(sudo cat "$DATA2/synapse/signing.key" 2>/dev/null || cat "$DATA2/synapse/signing.key")" = "$KEY_BEFORE" ] || fail "signing key differs"
+[ -z "$(sudo ls "$DATA/store" 2>/dev/null)" ] || sudo grep -rq sealed-bytes "$DATA2/store" || fail "app storage didn't come back"
 curl -fsS "http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/versions" >/dev/null || fail "Synapse isn't answering"
 for db in $DBS; do
   docker exec honeycomb-postgres psql -U synapse -d "$db" -Atc "select count(*) from information_schema.tables where table_schema='public'" | grep -qv '^0$' || fail "$db is empty"

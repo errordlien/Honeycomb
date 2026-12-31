@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 	_ "time/tzdata" // scheduled backups use the TZ variable's local time
@@ -25,6 +26,7 @@ import (
 	"github.com/errordlien/honeycomb/internal/seal"
 	"github.com/errordlien/honeycomb/internal/settings"
 	"github.com/errordlien/honeycomb/internal/stack"
+	"github.com/errordlien/honeycomb/internal/vault"
 	"github.com/errordlien/honeycomb/web"
 )
 
@@ -75,6 +77,12 @@ func run() error {
 			" (for example /mnt/user/appdata/honeycomb), because Honeycomb's services are started by the host's Docker")
 	}
 	mgr := stack.New(dc, store, stack.Paths{Local: dataDir, Host: hostDir})
+	limit, err := strconv.ParseInt(env("HONEYCOMB_APP_STORAGE_MB", "2048"), 10, 64)
+	if err != nil || limit < 0 {
+		return errors.New("HONEYCOMB_APP_STORAGE_MB must be a number of megabytes, or 0 to keep nothing for apps")
+	}
+	files := vault.New(filepath.Join(dataDir, "store"), limit<<20)
+	mgr.AppFiles = files
 	stack.Version = api.Version
 	trail := audit.New(filepath.Join(dataDir, "audit.jsonl"))
 	runner := jobs.NewRunner()
@@ -156,6 +164,7 @@ func run() error {
 			AI:       assistants,
 			Alerts:   monitor,
 			Audit:    trail,
+			Vault:    files,
 			UI:       web.FS(),
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,

@@ -17,6 +17,8 @@ func TestImageState(t *testing.T) {
 		{"dock.mau.dev/mautrix/meta:ig-v26.11", "dock.mau.dev/mautrix/meta:ig-v26.12", "available"},
 		{"dock.mau.dev/mautrix/meta:v26.11", "dock.mau.dev/mautrix/meta:ig-v26.12", "custom"},
 		{"registry:5000/lk-jwt-service:0.10.2", "registry:5000/lk-jwt-service:0.11.0", "available"},
+		{"searxng/searxng:2026.12.20-aaaaaaaaa", "searxng/searxng:2026.12.26-b034a411c", "available"},
+		{"searxng/searxng:2026.12.26-b034a411c", "searxng/searxng:2026.12.26-b034a411c", "current"},
 		{"registry:5000/lk-jwt-service", "registry:5000/lk-jwt-service:0.11.0", "custom"},
 	} {
 		if got := imageState(c.cur, c.latest); got != c.want {

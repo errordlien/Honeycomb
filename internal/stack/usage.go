@@ -120,6 +120,10 @@ func (m *Manager) serviceDir(svc string) string {
 		return m.sygnalDir()
 	case LiveKitService:
 		return m.callsDir()
+	case SwarmService:
+		return m.paths.local("swarm")
+	case SearchService:
+		return m.searchDir()
 	}
 	return ""
 }
