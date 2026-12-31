@@ -41,6 +41,10 @@ func LiveKitBase(s settings.Settings) map[string]any {
 	}
 	if c.NodeIP != "" {
 		rtc["node_ip"] = c.NodeIP
+	} else if c.MediaProxy {
+		// LiveKit tests the address it finds by reaching itself there, and
+		// drops it when Caddy isn't up yet to pass that on.
+		rtc["skip_external_ip_validation"] = true
 	}
 	return map[string]any{
 		"port":           LiveKitPort,

@@ -88,6 +88,11 @@ api -X POST "$B/api/setup/admin" -d "{\"token\":\"$TOKEN\",\"password\":\"$PW\"}
 api -X PUT "$B/api/backups/settings" -d '{"folder":"","schedule":"off","hour":3,"keep":7,"media":false}' >/dev/null
 SYN=$(api "$B/api/settings" | jq_py 'json.dumps({**(d.get("settings") or d)["synapse"], "hostPort": '"$SYNAPSE_PORT"'})')
 api -X PUT "$B/api/settings" -d "{\"serverName\":\"honeycomb.test\",\"publicBaseUrl\":\"https://matrix.honeycomb.test/\",\"synapse\":$SYN,\"proxy\":{\"kind\":\"caddy\"},\"host\":{\"uid\":991,\"gid\":991}}" >/dev/null
+# This test reaches the services through ports on this machine. Honeycombs from
+# before keepPorts always opened them; later ones do when given an address.
+if api "$B/api/settings" | jq_py '"keepPorts" in d["proxy"]' | grep -q True; then
+  api -X PUT "$B/api/settings" -d '{"proxy":{"upstream":"127.0.0.1"}}' >/dev/null
+fi
 job "install" -X POST "$B/api/install" -d '{}'
 job "creating admin" -X POST "$B/api/users" -d '{"username":"admin","password":"admin-password-1"}'
 job "admin Matrix ID" -X PUT "$B/api/settings" -d '{"adminUser":"@admin:honeycomb.test"}'
@@ -174,9 +179,7 @@ api -X POST "$B/api/push/test" -d '{}' | grep -q 'Sygnal answered' || fail "Sygn
 api -X POST "$B/api/calls/test" -d '{}' | jq_py '[x["name"] for x in d if not x["ok"]]' | grep -qx '\[\]' || fail "the calls self-test fails"
 
 step "Ports from before stay open until someone closes them"
-if api "$B/api/settings" | jq_py 'd["proxy"]["keepPorts"]' | grep -q True; then
-  job "closing the ports" -X PUT "$B/api/settings" -d '{"proxy":{"keepPorts":false}}'
-fi
+job "closing the ports" -X PUT "$B/api/settings" -d '{"proxy":{"upstream":"","keepPorts":false}}'
 { docker port honeycomb-synapse; docker port honeycomb-mas; docker port honeycomb-sygnal; } | grep . && fail "ports still open"
 docker port honeycomb-livekit | grep -q "17882/udp" || fail "calls lost their media port"
 healthy || fail "not healthy after closing the ports"

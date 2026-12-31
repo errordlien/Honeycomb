@@ -422,10 +422,14 @@ type Calls struct {
 	// service on the host for the reverse proxy. 0 means Docker network only.
 	HostPort     int `yaml:"host_port" json:"hostPort"`
 	AuthHostPort int `yaml:"auth_host_port" json:"authHostPort"`
-	// TCPPort and UDPPort carry the audio and video. They don't go through
-	// the proxy: the router forwards them straight to this server.
+	// TCPPort and UDPPort carry the audio and video. The router forwards
+	// them straight to LiveKit, unless MediaProxy is on.
 	TCPPort int `yaml:"tcp_port" json:"tcpPort"`
 	UDPPort int `yaml:"udp_port" json:"udpPort"`
+	// MediaProxy sends the audio and video through Caddy too, which needs its
+	// caddy-l4 plugin. Caddy then has the media ports, so LiveKit doesn't
+	// open them unless Caddy reaches it at the server's address.
+	MediaProxy bool `yaml:"media_proxy,omitempty" json:"mediaProxy"`
 	// NodeIP is the public IP LiveKit tells clients to send media to.
 	// Empty means LiveKit finds it itself over STUN.
 	NodeIP string `yaml:"node_ip" json:"nodeIp"`
@@ -829,6 +833,9 @@ func (s *Settings) Validate() error {
 	case "caddy", "nginx", "traefik", "none":
 	default:
 		errs = append(errs, fmt.Errorf("unknown proxy %q", s.Proxy.Kind))
+	}
+	if s.Calls.Enabled && s.Calls.MediaProxy && s.Proxy.Kind != "caddy" {
+		errs = append(errs, errors.New("audio and video go through Caddy, so the reverse proxy has to be Caddy: turn that off on the Calls page first"))
 	}
 	if _, _, err := s.Proxy.HostAddress(); err != nil {
 		errs = append(errs, fmt.Errorf("the server's address for the proxy: %w", err))
