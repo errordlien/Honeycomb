@@ -37,7 +37,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui pandoc qpdf tesseract-ocr poppler-utils \
       fonts-liberation fonts-crosextra-carlito fonts-crosextra-caladea fonts-urw-base35 fonts-opensymbol fonts-noto-cjk fonts-noto-color-emoji \
-      jq file zip unzip git \
+      jq file zip unzip git curl \
  && rm -rf /var/lib/apt/lists/* \
  # Nothing in here may become root.
  && find / -xdev -perm /6000 -type f -exec chmod a-s {} +

@@ -443,7 +443,7 @@ E
 terraform init && terraform validate`, "registry.terraform.io", "releases.hashicorp.com"); !strings.Contains(res.Output, "configuration is valid") {
 			t.Errorf("%+v", res)
 		}
-		if res := online("bash", "pip install -q cowsay 2>&1; python -c 'import cowsay; print(\"ok\")'; npm install --silent is-odd && node -e 'console.log(require(\"is-odd\")(3))'", "pypi.org", "files.pythonhosted.org", "registry.npmjs.org"); !strings.Contains(res.Output, "ok") || !strings.Contains(res.Output, "true") {
+		if res := online("bash", "pip install -q cowsay 2>&1; python -c 'import cowsay; print(\"ok\")'; npm install is-odd && node -e 'console.log(require(\"is-odd\")(3))'", "pypi.org", "files.pythonhosted.org", "registry.npmjs.org"); !strings.Contains(res.Output, "ok") || !strings.Contains(res.Output, "true") {
 			t.Errorf("%+v", res)
 		}
 	})

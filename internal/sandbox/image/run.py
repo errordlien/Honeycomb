@@ -227,6 +227,10 @@ def main():
 
     if job.get("online"):
         env |= find_gate()
+        # Or npm would take the image's own, which can't be written to.
+        if not os.path.isdir("/work/node_modules"):
+            clear("/work/node_modules")
+            os.mkdir("/work/node_modules")
 
     started = time.monotonic()
     code = subprocess.Popen(

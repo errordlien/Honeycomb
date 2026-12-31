@@ -423,9 +423,11 @@ func write(dir string, job Job) error {
 }
 
 func (r *Runner) spec(name, runtime string, way *gate) docker.ContainerSpec {
-	disk, network, hosts := workMB, docker.NoNetwork, []string(nil)
+	disk, network, hosts, exec := workMB, docker.NoNetwork, []string(nil), "noexec"
 	if way != nil {
 		disk, network, hosts = workMBOnline, way.network, []string{"internet:" + way.ip}
+		// Terraform's providers are programs, and so is much of what pip gets.
+		exec = "exec"
 	}
 	return docker.ContainerSpec{
 		Name:    "honeycomb-run-" + name,
@@ -438,7 +440,7 @@ func (r *Runner) spec(name, runtime string, way *gate) docker.ContainerSpec {
 		Restart:    "no",
 		Limits: &docker.Limits{
 			ReadOnly: true,
-			Tmpfs:    map[string]string{"/work": fmt.Sprintf("rw,nosuid,nodev,size=%dm,mode=1777", disk)},
+			Tmpfs:    map[string]string{"/work": fmt.Sprintf("rw,nosuid,nodev,%s,size=%dm,mode=1777", exec, disk)},
 			Memory:   room(way), CPUs: cpus, Pids: pids,
 			// Docker writes each piece as JSON, which takes a little more.
 			LogMB:   (maxReply >> 20) * 5 / 4,
