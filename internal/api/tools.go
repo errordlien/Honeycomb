@@ -169,7 +169,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, user string) {
 
 func (s *Server) getTools(w http.ResponseWriter, r *http.Request) {
 	t := s.Settings.Get().Tools
-	writeJSON(w, http.StatusOK, map[string]bool{"sandbox": t.Sandbox, "search": t.Search})
+	writeJSON(w, http.StatusOK, map[string]any{"sandbox": t.Sandbox, "search": t.Search, "searchUrl": t.SearchURL})
 }
 
 func (s *Server) enableTool(on bool) http.HandlerFunc {
@@ -183,6 +183,26 @@ func (s *Server) enableTool(on bool) http.HandlerFunc {
 		case "sandbox":
 		case "search":
 			title, enable = "Turn web search "+word, s.Stack.EnableSearch
+			// With the admin's own SearXNG, if they say so.
+			var own struct {
+				URL *string `json:"url"`
+			}
+			if on && r.ContentLength != 0 {
+				if err := readJSON(r, &own); err != nil {
+					writeErr(w, http.StatusBadRequest, err)
+					return
+				}
+			}
+			if own.URL != nil {
+				address, err := stack.SearchAddress(*own.URL)
+				if err != nil {
+					writeErr(w, http.StatusBadRequest, err)
+					return
+				}
+				enable = func(ctx context.Context, _ bool, log func(string, ...any)) error {
+					return s.Stack.UseSearch(ctx, address, log)
+				}
+			}
 		default:
 			writeErr(w, http.StatusNotFound, errors.New("no such tool"))
 			return

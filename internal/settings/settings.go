@@ -156,7 +156,13 @@ type Tools struct {
 	Search       bool   `yaml:"search"`
 	SearchImage  string `yaml:"search_image"`
 	SearchSecret string `yaml:"search_secret"`
+	// SearchURL is a SearXNG the admin runs already. Honeycomb runs its own
+	// when it's empty.
+	SearchURL string `yaml:"search_url,omitempty"`
 }
+
+// RunsSearch reports whether Honeycomb runs a SearXNG itself.
+func (t Tools) RunsSearch() bool { return t.Search && t.SearchURL == "" }
 
 // Alerts are on unless they're turned off.
 type Alerts struct {

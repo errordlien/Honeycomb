@@ -30,7 +30,7 @@ cleanup() {
     done
   fi
   docker rm -f $(docker ps -aq --filter label=net.hive.honeycomb.managed) >/dev/null 2>&1 || true
-  docker rm -f honeycomb-it honeycomb-it-proxy honeycomb-it-squatter honeycomb-synapse honeycomb-postgres honeycomb-mas honeycomb-sygnal honeycomb-livekit honeycomb-lk-jwt honeycomb-searxng >/dev/null 2>&1 || true
+  docker rm -f honeycomb-it honeycomb-it-proxy honeycomb-it-squatter honeycomb-synapse honeycomb-postgres honeycomb-mas honeycomb-sygnal honeycomb-livekit honeycomb-lk-jwt honeycomb-searxng honeycomb-it-searx >/dev/null 2>&1 || true
   docker network rm "$NET" honeycomb >/dev/null 2>&1 || true
   [ -n "${DATA2:-}" ] && { sudo rm -rf "$DATA2" 2>/dev/null || rm -rf "$DATA2" 2>/dev/null || true; }
   exit $status
@@ -297,6 +297,30 @@ print(len(found), len({r for r,_ in found}))'; }
   [ -z "$(sudo ls "$DATA/sandbox")" ] || fail "files from a run are left on disk"
   # What the search engines answer to a test machine varies, so only that it asked them.
   capi "$B/_honeycomb/client/v1/search?q=brisbane" | tee /dev/stderr | head -c 2000 | grep -q '"results":' || fail "search didn't answer"
+  # A SearXNG the admin has already, as it comes and then set up for programs.
+  SEARX=$(docker inspect -f '{{.Config.Image}}' honeycomb-searxng)
+  OWN=$(mktemp)
+  own_searx() {
+    docker rm -f honeycomb-it-searx >/dev/null 2>&1 || true
+    printf 'use_default_settings: true\nserver:\n  secret_key: only-a-test\n%b' "$1" > "$OWN"
+    chmod 644 "$OWN"
+    docker run -d --name honeycomb-it-searx --network honeycomb -e GRANIAN_HOST=0.0.0.0 -v "$OWN:/etc/searxng/settings.yml:ro" "$SEARX" >/dev/null
+    for _ in $(seq 60); do docker exec honeycomb-it-searx wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1 && return; sleep 1; done
+    docker logs honeycomb-it-searx; fail "the other SearXNG didn't start"
+  }
+  own_searx ''
+  result=$(api -X POST "$B/api/tools/search/enable" -d '{"url":"honeycomb-it-searx:8080"}' | job_wait); echo "$result"
+  echo "$result" | grep -q 'formats: \[html, json\]' || fail "no advice about a SearXNG that refuses"
+  docker inspect honeycomb-searxng >/dev/null || fail "gave up its own SearXNG for one that doesn't work"
+  own_searx 'search:\n  formats: [html, json]\n'
+  result=$(api -X POST "$B/api/tools/search/enable" -d '{"url":"honeycomb-it-searx:8080"}' | job_wait); echo "$result"
+  [ "$(echo "$result" | tail -1)" = succeeded ] || fail "didn't take the admin's own SearXNG"
+  docker inspect honeycomb-searxng >/dev/null 2>&1 && fail "still runs its own SearXNG"
+  api "$B/api/tools" | grep -q '"searchUrl":"http://honeycomb-it-searx:8080"' || fail "doesn't say which SearXNG it uses"
+  capi "$B/_honeycomb/client/v1/search?q=brisbane" | grep -q '"results":' || fail "the admin's own SearXNG didn't answer"
+  [ "$(api -X POST "$B/api/tools/search/enable" -d '{}' | job_wait | tail -1)" = succeeded ] || fail "couldn't go back to its own SearXNG"
+  docker inspect honeycomb-searxng >/dev/null || fail "says it runs its own SearXNG, but doesn't"
+  docker rm -f honeycomb-it-searx >/dev/null; rm -f "$OWN"
   curl -sS "$B/_honeycomb/client/v1/search?q=x" | grep -q M_MISSING_TOKEN || fail "search without a token"
   curl -sS -b "$EJAR" "$B/api/bridges/whatsapp/provision/v3/whoami" | grep -q "sign in first" || fail "portal user reached the admin login proxy"
   api "$B/api/bridges/whatsapp/provision/v1/bridge" | grep -q 'not a login route' || fail "proxy forwarded a non-login route"
