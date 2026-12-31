@@ -117,14 +117,20 @@ page '' | grep -q '<title>Swarm</title>' || fail "no page"
 open_page
 page 'api/state?since=' | jq_py 'd["user"]' | grep -qx '@bob:honeycomb.test' || fail "not bob's page"
 TOK=$(curl -sS -X POST "$S/_matrix/client/v3/login" -d '{"type":"m.login.password","identifier":{"type":"m.id.user","user":"bob"},"password":"bob-password-1"}' | jq_py 'd["access_token"]')
-invited() { curl -sS -H "Authorization: Bearer $TOK" "$S/_matrix/client/v3/sync" | jq_py '" ".join(d.get("rooms", {}).get("invite", {}))'; }
+# Synapse gives the same first sync again for two minutes, unless something about it differs.
+invited() { curl -sS -H "Authorization: Bearer $TOK" "$S/_matrix/client/v3/sync?timeout=$RANDOM" | jq_py '" ".join(d.get("rooms", {}).get("invite", {}))'; }
 for _ in $(seq 1 30); do ROOM=$(invited); [ -n "$ROOM" ] && break; sleep 1; done
 [ -n "$ROOM" ] || fail "the assistant didn't start a chat"
 curl -sS -H "Authorization: Bearer $TOK" -X POST "$S/_matrix/client/v3/join/$ROOM" -d '{}' | grep -q room_id || fail "bob can't join"
-says() { curl -sS -H "Authorization: Bearer $TOK" "$S/_matrix/client/v3/rooms/$ROOM/messages?dir=b&limit=20" | jq_py '"\n".join(e["content"].get("body", "") for e in d["chunk"] if e["sender"] == "@helper:honeycomb.test")'; }
+# How many messages of a kind the assistant sent. What's in them, Swarm's own tests check with an app that can open them.
+sent() { curl -sS -H "Authorization: Bearer $TOK" "$S/_matrix/client/v3/rooms/$ROOM/messages?dir=b&limit=50" | jq_py 'sum(e["sender"] == "@helper:honeycomb.test" and e["type"] == "'"$1"'" for e in d["chunk"])'; }
+for _ in $(seq 1 30); do [ "$(sent m.room.encrypted)" -ge 1 ] && break; sleep 1; done
+[ "$(sent m.room.encrypted)" = 1 ] || fail "the assistant doesn't say hello"
 curl -sS -H "Authorization: Bearer $TOK" -X PUT "$S/_matrix/client/v3/rooms/$ROOM/send/m.room.message/1" -d '{"msgtype":"m.text","body":"What can you do?"}' | grep -q event_id || fail "bob can't write"
-for _ in $(seq 1 30); do says | grep -q "I need a model" && break; sleep 1; done
-says | grep -q "I need a model" || fail "no answer in the chat: $(says)"
+for _ in $(seq 1 30); do [ "$(sent m.room.encrypted)" -ge 2 ] && break; sleep 1; done
+[ "$(sent m.room.encrypted)" = 2 ] || fail "no answer in the chat"
+[ "$(sent m.room.message)" = 0 ] || fail "the assistant wrote without encryption"
+docker logs honeycomb-swarm 2>&1 | grep -q "Ready for encrypted chats" || fail "no encryption keys"
 
 step "What stays closed"
 for h in "127.0.0.1:$PORT" honeycomb.honeycomb.test; do
@@ -134,6 +140,7 @@ for p in "../../internal/ticket" "%2e%2e/%2e%2e/internal/ticket" "../internal/ti
   [ "$(curl -sS --path-as-is -o /dev/null -w '%{http_code}' -H "$MATRIX" -d '{"user":"@bob:honeycomb.test"}' "$PAGE/$p")" = 404 ] || fail "$p got through"
 done
 curl -sS -X POST "$B/api/me/swarm/open" -H 'Content-Type: application/json' -d '{}' | grep -q "sign in first" || fail "a link without signing in"
+root test -e "$DATA/swarm/matrix" && fail "the chat's keys are on the disk"
 root grep -rq "bob-password-1\|What can you do" "$DATA/swarm" && fail "readable chats on the disk"
 out=$(job failed -X PUT "$B/api/swarm" -d '{"enabled":true,"bot":"other"}'); grep -q "stays helper" <<<"$out" || fail "the name could change: $out"
 
@@ -152,6 +159,7 @@ step "Backup, and restore into a fresh Honeycomb"
 job succeeded -X POST "$B/api/backups/run" -d '{}'
 NAME=$(api "$B/api/backups" | jq_py 'd["backups"][0]["name"]')
 root test -s "$DATA/backups/$NAME/swarm.tar" || fail "the backup leaves Swarm out"
+root tar -tf "$DATA/backups/$NAME/swarm.tar" | grep -qx './identity' || fail "the backup leaves out who the assistant is"
 root tar -tzf "$DATA/backups/$NAME/data.tar.gz" | grep -q '^\./swarm' && fail "Swarm's folder is packed twice"
 root test -e "$DATA/swarm-copy" && fail "the copy was left behind"
 docker rm -f $(docker ps -aq --filter label=net.hive.honeycomb.managed) >/dev/null
@@ -170,6 +178,9 @@ for _ in $(seq 1 60); do api "$B/api/swarm" | grep -q '"health":"healthy"' && br
 bob -X POST "$B/api/me/login" -d '{"username":"bob","password":"bob-password-1"}' | grep -q '"user"' || fail "bob can't sign in after the restore"
 open_page
 page 'api/state?since=' | grep -qF "$ROOM" || fail "bob's assistant forgot its chat"
+for _ in $(seq 1 30); do docker logs honeycomb-swarm 2>&1 | grep -q "Ready for encrypted chats" && break; sleep 1; done
+docker logs honeycomb-swarm 2>&1 | grep -q "gets a new one" && fail "the assistant lost its identity"
+docker logs honeycomb-swarm 2>&1 | grep -q "Ready for encrypted chats" || fail "no new keys after the restore"
 
 step "A closed account"
 job succeeded -X POST "$B/api/users/@bob:honeycomb.test/change" -d '{"action":"deactivate"}'

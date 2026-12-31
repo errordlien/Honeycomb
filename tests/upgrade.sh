@@ -158,6 +158,10 @@ fi
 api "$B/api/updates" | jq_py '[u["service"] for u in d["services"] if u["state"] != "current"]' | grep -qx '\[\]' || fail "still not on the new versions"
 
 step "Everything still works, with the data from before"
+# Synapse has to have started again with the assistant's new registration.
+for _ in $(seq 1 60); do docker logs honeycomb-swarm 2>&1 | grep -q "Ready for encrypted chats" && break; sleep 2; done
+swarm_on_now() { api "$B/api/swarm" | grep -q '"enabled":true'; }
+swarm_on_now && { docker logs honeycomb-swarm 2>&1 | grep -q "Ready for encrypted chats" || fail "the assistant has no encryption keys"; }
 healthy || fail "not healthy after the update"
 mx "$S/_matrix/client/v3/account/whoami" | grep -q '@bob:honeycomb.test' || fail "bob was signed out"
 mx "$S/_matrix/client/v3/rooms/$ROOM/messages?dir=b&limit=20" | grep -q "Laksa on Friday" || fail "bob's message is gone"

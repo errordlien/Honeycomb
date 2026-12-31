@@ -129,14 +129,22 @@ func (m *Manager) ApplySwarm(ctx context.Context, next settings.Swarm, log func(
 	}
 
 	if prev.Swarm.Enabled {
-		if err := m.startSwarm(ctx, s, log); err != nil {
+		err := m.startSwarm(ctx, s, log)
+		if err == nil && render.SwarmSender(s) != render.SwarmSender(prev) {
+			// The new version signs in to Synapse differently.
+			var cfg []byte
+			if cfg, _, err = m.Effective("synapse", s); err == nil {
+				err = m.apply(ctx, "synapse", s, &prev, cfg, "Swarm updated", log)
+			}
+		}
+		if err != nil {
 			log("Swarm didn't start; going back to how it was")
 			if berr := m.startSwarm(ctx, prev, log); berr != nil {
 				return fmt.Errorf("%w; going back also failed: %v", err, berr)
 			}
 			return fmt.Errorf("rolled back: %w", err)
 		}
-		_, err := m.settings.Update(func(cur *settings.Settings) error { cur.Swarm = s.Swarm; return nil })
+		_, err = m.settings.Update(func(cur *settings.Settings) error { cur.Swarm = s.Swarm; return nil })
 		log("Saved")
 		return err
 	}

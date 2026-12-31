@@ -90,8 +90,9 @@
     <h2>Good to know</h2>
     <ul>
       <li>
-        <strong>What this server can read.</strong> Chats with the assistant aren't end-to-end encrypted, because the
-        assistant runs here. What it saves is encrypted on the disk, but this server has the key.
+        <strong>What this server can read.</strong> Chats with the assistant are end-to-end encrypted, so Synapse can't read
+        them. Each person picks whether their devices or this server keep the key to what it saves. The assistant runs here, so
+        someone with full control of this server could still get at one that's running and unlocked.
       </li>
       <li><strong>Where it goes.</strong> What people write goes to the model they picked. They pay for that themselves, with their own key.</li>
       <li><strong>Other chats.</strong> The assistant sees the chat it has with each person, and no others unless that person connects it to them.</li>

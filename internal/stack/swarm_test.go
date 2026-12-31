@@ -88,7 +88,7 @@ func TestCopySwarm(t *testing.T) {
 	if found, err := m.copySwarm(); found || err != nil {
 		t.Fatal(found, err)
 	}
-	for name, text := range map[string]string{"people/a/who": "@a:example.com", "people/a/chat.tmp": "half", "lock": "", "sessions.json": "{}"} {
+	for name, text := range map[string]string{"people/a/who": "@a:example.com", "people/a/chat.tmp": "half", "lock": "", "identity": "x", "sessions.json": "{}"} {
 		path := filepath.Join(m.paths.local("swarm"), name)
 		os.MkdirAll(filepath.Dir(path), 0o700)
 		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
