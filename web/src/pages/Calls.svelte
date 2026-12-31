@@ -12,6 +12,7 @@
   let nodeIp = $state('');
   let localProxyIp = $state('');
   let remotePublish = $state(false);
+  let mediaProxy = $state(false);
   let job = $state<Job | null>(null);
   let error = $state('');
   let tests = $state<CallsTest[] | null>(null);
@@ -36,6 +37,7 @@
       nodeIp = info.nodeIp;
       localProxyIp = info.localProxyIp;
       remotePublish = info.remotePublish;
+      mediaProxy = info.mediaProxy;
       if (!publicUrl) {
         const st = await get<{ serverName: string }>('/api/settings');
         if (st.serverName) publicUrl = `https://rtc.${st.serverName.split(':')[0]}/`;
@@ -56,6 +58,7 @@
       nodeIp: nodeIp.trim(),
       localProxyIp: localProxyIp.trim(),
       remotePublish,
+      mediaProxy,
     };
   }
 
@@ -145,8 +148,13 @@
   <div class="card">
     <h2>Your router</h2>
     <p>
-      Audio and video go straight to this server, not through your reverse proxy. Forward these two ports on your
-      router to this machine, with the same numbers on both sides:
+      {#if info.mediaProxy}
+        Audio and video go through Caddy. Its container has to publish these two ports, and your router has to forward
+        them to Caddy, with the same numbers all the way:
+      {:else}
+        Audio and video go straight to this server, not through your reverse proxy. Forward these two ports on your
+        router to this machine, with the same numbers on both sides:
+      {/if}
     </p>
     <ul>
       <li><strong>{tcpPort}/TCP</strong> for media over TCP (used when UDP is blocked)</li>
@@ -203,6 +211,18 @@
         <small>
           Off: people from other Matrix servers can join calls here, but they send their own audio and video through their
           server's call service. On: anyone joining a call in a room with your users can use your bandwidth.
+        </small>
+      </span>
+    </label>
+    <label class="check">
+      <input type="checkbox" bind:checked={mediaProxy} />
+      <span>
+        Send audio and video through Caddy
+        <small>
+          Only for a Caddy with the <a href="https://github.com/mholt/caddy-l4" target="_blank" rel="noreferrer">caddy-l4</a> plugin.
+          LiveKit then gives up the two media ports and the <a href="#proxy">Proxy page</a> adds a <code>layer4</code> block
+          for them. Save this first, then publish both ports on Caddy's container and paste the new config. Calls don't connect
+          until that's done. To go back, take the ports off Caddy before you turn this off.
         </small>
       </span>
     </label>

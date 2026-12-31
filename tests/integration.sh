@@ -542,6 +542,19 @@ api "$B/api/calls" | grep -q "api_secret\|APISecret" && fail "call secrets sent 
 tests=$(api -X POST "$B/api/calls/test" -d '{}'); echo "$tests"
 echo "$tests" | python3 -c 'import json,sys; t=json.load(sys.stdin); bad=[x["name"] for x in t if not x["ok"]]; sys.exit(1 if bad else 0)' || fail "calls self-test failed"
 docker port honeycomb-livekit | grep -q "17882/udp" || fail "UDP media port not published"
+
+step "Calls through caddy-l4: LiveKit gives up its media ports"
+# media_proxy <true|false>: the outcome of the job is the last line.
+media_proxy() { api -X PUT "$B/api/calls" -d "{\"publicUrl\":\"https://rtc.honeycomb.test/\",\"hostPort\":0,\"authHostPort\":0,\"tcpPort\":17881,\"udpPort\":17882,\"nodeIp\":\"127.0.0.1\",\"mediaProxy\":$1}" | job_wait; }
+result=$(proxy_address ""); [ "$(echo "$result" | tail -1)" = succeeded ] || fail "clearing the address failed: $result"
+result=$(media_proxy true); echo "$result"
+[ "$(echo "$result" | tail -1)" = succeeded ] || fail "sending calls through Caddy failed"
+docker port honeycomb-livekit | grep . && fail "LiveKit still holds ports Caddy needs"
+api "$B/api/proxy/caddy" | grep -q "proxy udp/honeycomb-livekit:17882" || fail "no layer4 block in the Caddyfile"
+result=$(media_proxy false); [ "$(echo "$result" | tail -1)" = succeeded ] || fail "turning it off failed: $result"
+docker port honeycomb-livekit | grep -q "17882/udp" || fail "the media port didn't open again"
+result=$(proxy_address 127.0.0.1); [ "$(echo "$result" | tail -1)" = succeeded ] || fail "setting the address failed: $result"
+
 curl -fsS "$B/.well-known/matrix/client" | grep -q '"org.matrix.msc4143.rtc_foci":\[{"livekit_service_url":"https://rtc.honeycomb.test/livekit/jwt","type":"livekit"}\]' || fail "rtc_foci missing from well-known"
 grep -q "msc4512_enabled: true" "$DATA/synapse/homeserver.yaml" 2>/dev/null || sudo grep -q "msc4512_enabled: true" "$DATA/synapse/homeserver.yaml" || fail "Synapse has no MatrixRTC settings"
 api "$B/api/proxy/caddy" | grep -q "handle_path /livekit/jwt/\*" || fail "no calls block in the Caddyfile"

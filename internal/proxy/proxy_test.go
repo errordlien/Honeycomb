@@ -266,3 +266,41 @@ func TestServerAddress(t *testing.T) {
 		t.Errorf("IPv6 = %s", got)
 	}
 }
+
+func TestCallsThroughCaddy(t *testing.T) {
+	s := everything("")
+	// Until it's chosen there's only a note: stock Caddy refuses the block.
+	c, _ := Generate("caddy", s)
+	for _, l := range strings.Split(c.Text, "\n") {
+		if strings.Contains(l, "layer4") && !strings.HasPrefix(l, "#") {
+			t.Errorf("layer4 block without the option:\n%s", c.Text)
+		}
+	}
+	if !strings.Contains(c.Text, "caddy-l4") || !strings.Contains(c.Text, "publish 7881/TCP") {
+		t.Errorf("no note about caddy-l4:\n%s", c.Text)
+	}
+	s.Calls.MediaProxy = true
+	c, _ = Generate("caddy", s)
+	for _, want := range []string{"tcp/:7881 {", "proxy tcp/honeycomb-livekit:7881", "udp/:7882 {", "proxy udp/honeycomb-livekit:7882", "publish 7881/TCP"} {
+		if !strings.Contains(c.Text, want) {
+			t.Errorf("missing %q in\n%s", want, c.Text)
+		}
+	}
+	// Global options only work as the first block.
+	for _, l := range strings.Split(c.Text, "\n") {
+		if l != "" && !strings.HasPrefix(l, "#") {
+			if l != "{" {
+				t.Errorf("the first block is %q", l)
+			}
+			break
+		}
+	}
+	s.Proxy.Upstream = "192.168.1.10"
+	if c, _ = Generate("caddy", s); !strings.Contains(c.Text, "proxy udp/192.168.1.10:7882") {
+		t.Errorf("by address:\n%s", c.Text)
+	}
+	s.Proxy.Kind = "nginx"
+	if s.Validate() == nil {
+		t.Error("nginx accepted for calls through Caddy")
+	}
+}

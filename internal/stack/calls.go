@@ -42,7 +42,10 @@ func (m *Manager) writeLiveKitFiles(s settings.Settings, config []byte) error {
 
 func (m *Manager) liveKitSpec(s settings.Settings, configHash string) docker.ContainerSpec {
 	c := s.Calls
-	ports := map[int]int{c.TCPPort: c.TCPPort}
+	ports, udp := map[int]int{}, map[int]int{}
+	if host, _, _ := s.Proxy.HostAddress(); !c.MediaProxy || host != "" {
+		ports[c.TCPPort], udp[c.UDPPort] = c.TCPPort, c.UDPPort
+	}
 	if p := s.Proxy.Publish(c.HostPort); p > 0 {
 		ports[p] = render.LiveKitPort
 	}
@@ -55,11 +58,10 @@ func (m *Manager) liveKitSpec(s settings.Settings, configHash string) docker.Con
 		Cmd:     []string{"--config", render.LiveKitConfigPath},
 		Env:     []string{"HONEYCOMB_CONFIG_HASH=" + configHash},
 		Binds:   []string{m.paths.host("calls") + ":/data:ro"},
-		// Media doesn't go through the reverse proxy, so its ports are always
-		// open. They keep the same number outside and in, because LiveKit
+		// The media ports keep the same number outside and in, because LiveKit
 		// tells clients which port to send to.
 		Ports:    ports,
-		UDPPorts: map[int]int{c.UDPPort: c.UDPPort},
+		UDPPorts: udp,
 		Healthcheck: &docker.Healthcheck{
 			Test:        []string{"CMD", "wget", "-q", "-O", "/dev/null", fmt.Sprintf("http://127.0.0.1:%d/", render.LiveKitPort)},
 			Interval:    int64(15 * time.Second),
@@ -218,6 +220,9 @@ func (m *Manager) EnableCalls(ctx context.Context, enabled bool, log func(string
 		return err
 	}
 	log("Calls are on. Add the calls block from the Proxy page and forward the media ports on your router: %d/TCP and %d/UDP.", s.Calls.TCPPort, s.Calls.UDPPort)
+	if s.Calls.MediaProxy {
+		log("They go to Caddy, so its container has to publish them.")
+	}
 	return nil
 }
 
@@ -232,6 +237,7 @@ func (m *Manager) ApplyCalls(ctx context.Context, next settings.Calls, log func(
 	c.PublicURL, c.HostPort, c.AuthHostPort = next.PublicURL, next.HostPort, next.AuthHostPort
 	c.TCPPort, c.UDPPort, c.NodeIP, c.RemotePublish = next.TCPPort, next.UDPPort, strings.TrimSpace(next.NodeIP), next.RemotePublish
 	c.LocalProxyIP = strings.TrimSpace(next.LocalProxyIP)
+	c.MediaProxy = next.MediaProxy
 	if next.LiveKitImage != "" {
 		c.LiveKitImage = next.LiveKitImage
 	}
