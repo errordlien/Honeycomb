@@ -81,7 +81,9 @@ func (s *Server) clientInfo(w http.ResponseWriter, r *http.Request) {
 		// "internet" that runs there can be allowed to reach some sites.
 		"powershell": on(stack.SandboxReady(st)),
 		"internet":   on(stack.SandboxReady(st) && st.Tools.SandboxInternet),
-		"search":     on(st.Tools.Search),
+		// "windows" is runs having "system": "windows".
+		"windows": on(s.Stack.WindowsReady(r.Context())),
+		"search":  on(st.Tools.Search),
 	})
 }
 

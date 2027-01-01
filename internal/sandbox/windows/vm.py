@@ -1,0 +1,254 @@
+"""Starts a throwaway copy of Windows, and runs one piece of code in it.
+
+It runs in a container of its own, from dockur's image, which brings QEMU. The
+copy is a disk that only holds what's different from the one build.py made, so
+it starts clean each time and nothing in it lasts. Windows has no network card
+that leads anywhere: what goes in and out goes through a virtual serial port.
+
+Windows is started before there's a job, because that takes longest. The job
+turns up in /in/job. From there on it goes like in the Linux sandbox, whose
+run.py this uses, apart from where the code runs.
+"""
+
+import importlib.util
+import io
+import json
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOLD = "/tmp/port"
+GATE = "/tmp/gate"  # where the way to the internet is, for the script "way"
+GIB = 1 << 30
+DISK_MOST = 24 * GIB  # what a run may write
+DISK_SPARE = 3 * GIB  # what has to stay free on the server
+FRAME = 128 << 20
+START = 300  # seconds Windows may take
+WAIT = 30 * 60  # for a job. Honeycomb gives up on it sooner
+GRACE = 90  # seconds on top of the code's own, to get files in and out
+
+
+class Problem(Exception):
+    """Something the person can be told."""
+
+
+class Gone(Exception):
+    """Windows stopped."""
+
+
+class Port:
+    """The serial port. Each message has its length in front."""
+
+    def __init__(self, path):
+        self.socket = socket.socket(socket.AF_UNIX)
+        for _ in range(100):
+            try:
+                self.socket.connect(path)
+                return
+            except OSError:
+                time.sleep(0.1)
+        raise Gone
+
+    def until(self, deadline):
+        self.socket.settimeout(max(deadline - time.monotonic(), 0.01))
+
+    def take(self, size):
+        out = bytearray()
+        while len(out) < size:
+            try:
+                part = self.socket.recv(min(size - len(out), 1 << 20))
+            except ConnectionError:
+                part = b""
+            if not part:
+                raise Gone
+            out += part
+        return bytes(out)
+
+    def read(self, deadline):
+        self.until(deadline)
+        (size,) = struct.unpack(">I", self.take(4))
+        if size > FRAME:
+            raise Gone
+        out = bytearray()
+        while len(out) < size:
+            self.until(deadline)
+            out += self.take(min(size - len(out), 1 << 20))
+        return bytes(out)
+
+    def send(self, data, deadline):
+        self.until(deadline)
+        try:
+            self.socket.sendall(struct.pack(">I", len(data)) + data)
+        except ConnectionError:
+            raise Gone
+
+
+def smaller_rights():
+    """Root is only needed to get at /dev/kvm, which its group can use too."""
+    kvm = os.stat("/dev/kvm")
+    if os.getuid() != 0 or kvm.st_mode & 0o060 != 0o060:
+        return
+    os.setgroups([kvm.st_gid])
+    os.setgid(10001)
+    os.setuid(10001)
+
+
+def qemu(disk, firmware, variables, more=()):
+    """Windows itself. The devices are like the ones dockur installed it on."""
+    memory, cpus = os.environ["MEMORY_MB"], os.environ["CPUS"]
+    hyperv = "hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time,hv_vpindex,hv_runtime,hv_synic,hv_stimer,hv_frequencies,hv_reset"
+    command = [
+        "qemu-system-x86_64", "-nodefaults", "-display", "none", "-name", "windows",
+        "-sandbox", "on,obsolete=deny,elevateprivileges=deny,resourcecontrol=deny",
+        "-machine", "type=q35,accel=kvm,smm=off,vmport=off,hpet=off,graphics=off,dump-guest-core=off",
+        "-cpu", f"host,migratable=no,l3-cache=on,vmx=off,svm=off,arch-capabilities=off,{hyperv}",
+        "-smp", f"{cpus},sockets=1,cores={cpus},threads=1", "-m", f"{memory}M",
+        "-global", "kvm-pit.lost_tick_policy=discard", "-global", "ICH9-LPC.disable_s3=1", "-global", "ICH9-LPC.disable_s4=1",
+        "-rtc", "base=localtime",
+        "-drive", f"file={firmware},if=pflash,unit=0,format=raw,readonly=on",
+        "-drive", f"file={variables},if=pflash,unit=1,format=raw",
+        "-fw_cfg", "name=opt/org.tianocore/UninstallMemAttrProtocol,string=y",
+        "-object", "iothread,id=io",
+        # Nothing on the copy has to survive a power cut.
+        "-drive", f"file={disk},id=disk,format=qcow2,if=none,cache=unsafe,aio=threads,discard=unmap,detect-zeroes=on",
+        "-device", "virtio-scsi-pci,id=scsi,iothread=io", "-device", "scsi-hd,drive=disk,bus=scsi.0,rotation_rate=1,bootindex=1",
+        "-object", "rng-random,id=rng,filename=/dev/urandom", "-device", "virtio-rng-pci,rng=rng",
+        "-device", "virtio-serial-pci", "-chardev", f"socket,id=port,path={TOLD},server=on,wait=off",
+        "-device", "virtserialport,chardev=port,name=net.hive.honeycomb",
+        *more,
+    ]
+    return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=sys.stderr)
+
+
+# Nothing but one address, which the script "way" answers if there's a gate.
+NETWORK = (
+    "-netdev", f"user,id=net,restrict=on,ipv6=off,guestfwd=tcp:10.0.2.100:3128-cmd:/bin/sh {HERE}/way",
+    "-device", "virtio-net-pci,netdev=net",
+)
+
+
+def script(name):
+    with open(os.path.join(HERE, name), "rb") as f:
+        return f.read()
+
+
+class Watch:
+    """Stops Windows before it fills the server's disk."""
+
+    def __init__(self, machine, disk):
+        self.full = False
+        threading.Thread(target=self.look, args=(machine, disk), daemon=True).start()
+
+    def look(self, machine, disk):
+        while machine.poll() is None:
+            there = os.statvfs(disk)
+            if os.stat(disk).st_blocks * 512 > DISK_MOST or there.f_bavail * there.f_frsize < DISK_SPARE:
+                self.full = True
+                machine.kill()
+            time.sleep(1)
+
+
+def load_run():
+    spec = importlib.util.spec_from_file_location("run", os.path.join(HERE, "run.py"))
+    run = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(run)
+    return run
+
+
+def packed():
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz", compresslevel=1) as new:
+        for name in sorted(os.listdir("/work")):
+            new.add(f"/work/{name}", name)
+            if out.tell() > FRAME:
+                break
+    if len(out.getvalue()) > FRAME:
+        raise Problem("the folder is too big to take to Windows. Use fewer or smaller files")
+    return out.getvalue()
+
+
+def unpacked(data, clear):
+    """Puts the folder back the way the code left it. It can have put anything in there."""
+    for name in os.listdir("/work"):
+        clear(f"/work/{name}")
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data)) as back:
+            for one in back:
+                if one.isfile() or one.isdir():
+                    try:
+                        back.extract(one, "/work", filter="data")
+                    except (tarfile.FilterError, ValueError):
+                        continue
+    except (OSError, tarfile.TarError, EOFError):
+        return False
+    return True
+
+
+def main():
+    smaller_rights()
+    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-b", "/base/disk.qcow2", "-F", "qcow2", "/storage/disk.qcow2"], check=True, stdout=sys.stderr)
+    shutil.copyfile("/base/firmware.vars", "/storage/firmware.vars")
+    machine = qemu("/storage/disk.qcow2", "/base/firmware.rom", "/storage/firmware.vars", ("-no-reboot", *NETWORK))
+    watch = Watch(machine, "/storage/disk.qcow2")
+    began = time.monotonic()
+    run = load_run()
+
+    def in_windows(job, keep):
+        try:
+            port.send(script("job.ps1"), time.monotonic() + GRACE)
+            with open(f"{run.IN}/code", encoding="utf-8") as f:
+                code = f.read()
+            about = {"code": code, "seconds": job["seconds"], "online": job.get("online", False)}
+            port.send(json.dumps(about).encode(), time.monotonic() + GRACE)
+            port.send(packed(), time.monotonic() + GRACE)
+            started = time.monotonic()
+            deadline = started + job["seconds"] + GRACE
+            answer = json.loads(port.read(deadline))
+            whole = unpacked(port.read(deadline), run.clear)
+            said = str(answer["output"]).replace("\r\n", "\n")
+            if answer["left"] or not whole:
+                said += "\n[Not every file it made could be fetched from Windows.]\n"
+            # Windows has codes over 2 billion, for programs that crashed.
+            return int(answer["exitCode"]), bool(answer["late"]), float(answer["seconds"]), run.re.sub(r"\x1b\[[0-9;]*m", "", said)
+        except (Gone, TimeoutError, ValueError, KeyError, TypeError) as e:
+            why = "Windows stopped before the code was done"
+            if watch.full:
+                why = "the code filled the disk"
+            elif isinstance(e, TimeoutError):
+                why = "Windows didn't answer any more"
+            return 1, isinstance(e, TimeoutError), 0.0, f"[Stopped: {why}, so what it printed and made is lost.]\n"
+
+    try:
+        try:
+            port = Port(TOLD)
+            port.read(began + START)
+        except (Gone, TimeoutError):
+            raise Problem("the server's disk is nearly full" if watch.full else "Windows didn't start")
+        print(f"Windows was ready after {time.monotonic() - began:.0f} seconds", file=sys.stderr, flush=True)
+        run.IN = "/in/job"
+        while not os.path.exists("/in/job/job.json"):
+            if machine.poll() is not None or time.monotonic() - began > WAIT:
+                return
+            time.sleep(0.1)
+        with open("/in/job/job.json") as f:
+            gate = json.load(f).get("gate")
+        if gate:
+            with open(GATE, "w") as f:
+                f.write(gate)
+        run.main(in_windows)
+    except Problem as p:
+        print(json.dumps({"problem": str(p)}), flush=True)
+    finally:
+        machine.kill()
+        machine.wait()
+
+
+if __name__ == "__main__":
+    main()

@@ -154,6 +154,11 @@ type Tools struct {
 	SandboxImage string `yaml:"sandbox_image,omitempty"`
 	// SandboxInternet lets runs reach the sites the person allowed them.
 	SandboxInternet bool `yaml:"sandbox_internet,omitempty"`
+	// SandboxWindows offers a Windows Server for code that needs one, once it's
+	// installed.
+	SandboxWindows bool `yaml:"sandbox_windows,omitempty"`
+	// WindowsImage is the one that was downloaded last, to clean up after.
+	WindowsImage string `yaml:"windows_image,omitempty"`
 	// Search is web search through SearXNG.
 	Search       bool   `yaml:"search"`
 	SearchImage  string `yaml:"search_image"`

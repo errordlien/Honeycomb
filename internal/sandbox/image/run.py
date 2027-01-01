@@ -35,6 +35,7 @@ LOOKS = 20
 ALL_LOOKS = 12 * 1024 * 1024
 FOLDER = 24 * 1024 * 1024  # packed
 GIVEN = "/work/.given.json"
+IN = "/in"
 SKIPPED = {"node_modules", "__pycache__", ".terraform"}  # downloaded again when they're needed
 COMMANDS = {
     "python": ["python", "/opt/cell.py", "/in/code"],
@@ -120,7 +121,7 @@ def remembered():
 def unpack():
     """Puts back what the last run left. False if there's nothing."""
     try:
-        with tarfile.open("/in/folder.tgz") as old:
+        with tarfile.open(f"{IN}/folder.tgz") as old:
             old.extractall("/work", filter="data")
         return True
     except (OSError, tarfile.TarError, EOFError):
@@ -185,39 +186,12 @@ def pictures(wanted):
     return shown, not_shown
 
 
-def main():
-    with open("/in/job.json") as f:
-        job = json.load(f)
-    keep = job.get("keep", False)
-    had = {}
-    again = keep and unpack()
-    if keep:
-        if not os.path.isdir("/work/outputs"):
-            clear("/work/outputs")
-        os.makedirs("/work/outputs", exist_ok=True)
-        had = {os.path.relpath(path, "/work"): digest(path) for path in files_in("/work/outputs")}
-    # Named again, a file that's being worked on isn't put back to how it was.
-    given = remembered() if again else {}
-    already = []
-    for name in os.listdir("/in/files"):
-        mark = digest(f"/in/files/{name}")
-        if given.get(name) != mark.hex() or not os.path.exists(f"/work/{name}"):
-            if keep:
-                clear(f"/work/{name}")
-            shutil.copyfile(f"/in/files/{name}", f"/work/{name}")
-        elif not same(f"/work/{name}", mark):
-            already.append(name)
-        given[name] = mark.hex()
-        if not keep:
-            had[name] = mark
-    if keep:
-        clear(GIVEN)
-        with open(GIVEN, "w") as f:
-            json.dump(given, f)
+def run_here(job, keep):
+    """Runs the code as a program in this container. Gives its exit code, whether it took too long, how long it took and what it printed."""
     if job["language"] == "javascript":
-        shutil.copyfile("/in/code", "/work/.code.mjs")
+        shutil.copyfile(f"{IN}/code", "/work/.code.mjs")
     if job["language"] == "powershell":
-        shutil.copyfile("/in/code", "/work/.code.ps1")
+        shutil.copyfile(f"{IN}/code", "/work/.code.ps1")
     shutil.rmtree("/work/.tmp", ignore_errors=True)
     os.mkdir("/work/.tmp")
     # With the list of fonts from when the image was built.
@@ -271,6 +245,39 @@ def main():
 
     if exit_code == -signal.SIGKILL and not late:
         said += "\n[Stopped: it used more memory than there is. Files in /work count towards that.]\n"
+    return exit_code, late, took, said
+
+
+def main(execute=run_here):
+    with open(f"{IN}/job.json") as f:
+        job = json.load(f)
+    keep = job.get("keep", False)
+    had = {}
+    again = keep and unpack()
+    if keep:
+        if not os.path.isdir("/work/outputs"):
+            clear("/work/outputs")
+        os.makedirs("/work/outputs", exist_ok=True)
+        had = {os.path.relpath(path, "/work"): digest(path) for path in files_in("/work/outputs")}
+    # Named again, a file that's being worked on isn't put back to how it was.
+    given = remembered() if again else {}
+    already = []
+    for name in os.listdir(f"{IN}/files"):
+        mark = digest(f"{IN}/files/{name}")
+        if given.get(name) != mark.hex() or not os.path.exists(f"/work/{name}"):
+            if keep:
+                clear(f"/work/{name}")
+            shutil.copyfile(f"{IN}/files/{name}", f"/work/{name}")
+        elif not same(f"/work/{name}", mark):
+            already.append(name)
+        given[name] = mark.hex()
+        if not keep:
+            had[name] = mark
+    if keep:
+        clear(GIVEN)
+        with open(GIVEN, "w") as f:
+            json.dump(given, f)
+    exit_code, late, took, said = execute(job, keep)
 
     files, left_out, total = [], [], 0
     for path in files_in("/work/outputs" if keep else "/work"):
@@ -307,4 +314,5 @@ def main():
     sys.stdout.flush()
 
 
-main()
+if __name__ == "__main__":
+    main()

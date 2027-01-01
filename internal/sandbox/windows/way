@@ -1,0 +1,4 @@
+# One connection from Windows to the gate, which has the last word on where it
+# goes. Without a gate there's nowhere to go.
+[ -s /tmp/gate ] || exit 1
+exec nc "$(cat /tmp/gate)" 3128

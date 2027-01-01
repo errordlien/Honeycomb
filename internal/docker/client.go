@@ -186,7 +186,8 @@ type ContainerSpec struct {
 	ExtraHosts  []string `json:",omitempty"` // host:ip entries for /etc/hosts
 	Restart     string   // unless-stopped by default
 	AutoRemove  bool
-	Limits      *Limits `json:",omitempty"` // nil for services Honeycomb trusts with Docker's defaults
+	Devices     []string `json:",omitempty"` // the host's, such as /dev/kvm, under the same name
+	Limits      *Limits  `json:",omitempty"` // nil for services Honeycomb trusts with Docker's defaults
 }
 
 // Limits holds a container back further than Docker does by itself. Any of
@@ -237,6 +238,13 @@ func (c *Client) Create(ctx context.Context, spec ContainerSpec) (string, error)
 	}
 	if len(spec.ExtraHosts) > 0 {
 		hostConfig["ExtraHosts"] = spec.ExtraHosts
+	}
+	if len(spec.Devices) > 0 {
+		devices := []map[string]string{}
+		for _, d := range spec.Devices {
+			devices = append(devices, map[string]string{"PathOnHost": d, "PathInContainer": d, "CgroupPermissions": "rw"})
+		}
+		hostConfig["Devices"] = devices
 	}
 	if l := spec.Limits; l != nil {
 		hostConfig["CapDrop"] = []string{"ALL"}

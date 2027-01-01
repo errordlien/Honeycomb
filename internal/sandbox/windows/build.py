@@ -1,0 +1,190 @@
+"""Installs Windows once, for vm.py to start copies of.
+
+It runs in a container from dockur's image, which knows how to install Windows
+without anyone at the keyboard. This gets Windows from Microsoft itself and
+checks it, because dockur goes on to other sites when that fails. Then dockur
+installs it, oem/setup.ps1 sets it up, and a first start the way vm.py does it
+shows that it works. What's in /windows/base is complete once about.json is there.
+"""
+
+import glob
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+
+import vm
+
+NEW = "/windows/new"  # also /storage, where dockur works
+BASE = "/windows/base"
+STATUS = "/windows/status.json"
+
+# Microsoft's evaluation of Windows Server 2025, and the checksum dockur has for it.
+WINDOWS = (
+    "https://software-static.download.prss.microsoft.com/dbazure/998969d5-f34g-4e03-ac9d-1f9786c66749/26100.32230.260111-0550.lt_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso",
+    "7b052573ba7894c9924e3e87ba732ccd354d18cb75a883efa9b900ea125bfd51",
+)
+POWERSHELL = ("https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/PowerShell-7.6.11-win-x64.zip", "")
+MODULES = {
+    "PSScriptAnalyzer_1.25.0": ("https://www.powershellgallery.com/api/v2/package/PSScriptAnalyzer/1.25.0", ""),
+    "Pester_6.3.0": ("https://www.powershellgallery.com/api/v2/package/Pester/6.3.0", ""),
+}
+INSTALL = 90 * 60
+
+
+class Failed(Exception):
+    pass
+
+
+def tell(state, detail):
+    print(f"Honeycomb: {state}: {detail}", flush=True)
+    with open(STATUS + ".next", "w") as f:
+        json.dump({"state": state, "detail": detail}, f)
+    os.chmod(STATUS + ".next", 0o644)
+    os.replace(STATUS + ".next", STATUS)
+
+
+def fetch(source, path, what, loud=False):
+    """Downloads a file, going on where it stopped if the connection drops."""
+    address, wanted = source
+    told = 0.0
+    for tries in range(10):
+        have = os.path.getsize(path) if os.path.exists(path) else 0
+        ask = urllib.request.Request(address, headers={"User-Agent": "Honeycomb", **({"Range": f"bytes={have}-"} if have else {})})
+        try:
+            with urllib.request.urlopen(ask, timeout=60) as reply, open(path, "ab" if reply.status == 206 else "wb") as f:
+                have = f.tell()
+                size = have + int(reply.headers.get("Content-Length") or 0)
+                while part := reply.read(1 << 20):
+                    f.write(part)
+                    have += len(part)
+                    if loud and time.monotonic() - told > 5:
+                        told = time.monotonic()
+                        tell("building", f"Downloading {what}, {have * 100 // max(size, 1)}% of {size / 1e9:.1f} GB")
+            if have >= size:
+                break
+        except urllib.error.HTTPError as e:
+            if e.code == 416:
+                break  # it was all there
+            problem = e
+        except OSError as e:
+            problem = e
+        else:
+            problem = "the connection dropped"
+        print(f"Honeycomb: {what}: {problem}", flush=True)
+        time.sleep(min(2 ** tries, 60))
+    else:
+        raise Failed(f"{what} couldn't be downloaded. Check the server's internet connection and try again")
+    if loud:
+        tell("building", f"Checking {what}")
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while part := f.read(1 << 22):
+            h.update(part)
+    print(f"Honeycomb: {what} is {h.hexdigest()}", flush=True)
+    if wanted and h.hexdigest() != wanted:
+        os.remove(path)
+        raise Failed(f"{what} isn't the file it should be, so it wasn't used. Try again, and if it happens again, Honeycomb needs an update for it")
+
+
+def install():
+    """Lets dockur do its work, and listens to what setup.ps1 says."""
+    env = {
+        **os.environ, "VERSION": "2025", "EDITION": "core", "RAM_SIZE": os.environ["MEMORY_MB"] + "M", "CPU_CORES": os.environ["CPUS"], "RAM_CHECK": "N",
+        "DISK_FMT": "qcow2", "DISK_SIZE": "64G", "DISK_CACHE": "writeback", "DISK_IO": "threads",
+        # No way in, and no shared folder. Windows itself may use the internet, to activate.
+        "NETWORK": "user", "SAMBA": "N", "WEB": "N", "DISPLAY": "disabled", "USER_PORTS": "",
+    }
+    done = subprocess.Popen(["/run/entry.sh"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    late = threading.Timer(INSTALL, lambda: (screen(), done.terminate()))
+    late.start()
+    last = ""
+    for line in done.stdout:
+        line = line.decode(errors="replace").strip()
+        print(line, flush=True)
+        _, mark, said = line.partition("HONEYCOMB: ")
+        if mark:
+            last = said
+            if not said.startswith(("done", "failed")):
+                tell("building", f"Installing Windows: {said}")
+    done.wait()
+    late.cancel()
+    if last != "done":
+        raise Failed(f"Windows was installed, but couldn't be set up: {last}" if last else "Windows couldn't be installed. The log of the container honeycomb-windows-setup says why")
+
+
+def screen():
+    """A picture of what Windows shows, to find out why it's stuck."""
+    subprocess.run("echo screendump /windows/screen.ppm | nc -q 1 -w 3 -U /run/shm/monitor.sock", shell=True, timeout=10)
+
+
+def firmware(kind):
+    found = glob.glob(f"{NEW}/*.{kind}")
+    if len(found) != 1:
+        raise Failed("Windows was installed in a way this doesn't know")
+    return found[0]
+
+
+def settle():
+    """Starts it the way vm.py does. Gives what Windows says about itself."""
+    machine = vm.qemu(f"{NEW}/data.qcow2", firmware("rom"), firmware("vars"), vm.NETWORK)
+    try:
+        port = vm.Port(vm.TOLD)
+        port.read(time.monotonic() + 30 * 60)
+        port.send(vm.script("settle.ps1"), time.monotonic() + 60)
+        about = json.loads(port.read(time.monotonic() + 10 * 60))
+        machine.wait(10 * 60)
+        return about
+    except (vm.Gone, TimeoutError, ValueError, subprocess.TimeoutExpired) as e:
+        raise Failed(f"Windows was installed, but doesn't start in the sandbox ({type(e).__name__})")
+    finally:
+        machine.kill()
+        machine.wait()
+
+
+def main():
+    for name in os.listdir(NEW):
+        if name != "custom.iso":  # from a try that failed later on
+            path = os.path.join(NEW, name)
+            shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
+    os.makedirs(f"{NEW}/oem/modules")
+    shutil.copytree(f"{vm.HERE}/oem", f"{NEW}/oem", dirs_exist_ok=True)
+    tell("building", "Downloading PowerShell")
+    fetch(POWERSHELL, f"{NEW}/oem/powershell.zip", "PowerShell")
+    for name, source in MODULES.items():
+        fetch(source, f"{NEW}/oem/modules/{name}.zip", name)
+    fetch(WINDOWS, f"{NEW}/custom.iso", "Windows", loud=True)
+    tell("building", "Installing Windows. This part takes longest")
+    install()
+    tell("building", "Starting Windows for the first time")
+    about = settle()
+    about["built"] = int(time.time())
+    if os.path.isdir(BASE):
+        shutil.rmtree(BASE)
+    os.makedirs(BASE, 0o755)
+    for old, name in ((f"{NEW}/data.qcow2", "disk.qcow2"), (firmware("rom"), "firmware.rom"), (firmware("vars"), "firmware.vars")):
+        os.replace(old, f"{BASE}/{name}")
+        os.chmod(f"{BASE}/{name}", 0o644)
+    with open(f"{BASE}/about.json", "w") as f:
+        json.dump(about, f)
+    for name in os.listdir(NEW):
+        path = os.path.join(NEW, name)
+        shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
+    tell("ready", "Windows is ready")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Failed as e:
+        tell("failed", f"{e}.")
+        sys.exit(1)
+    except Exception as e:
+        tell("failed", f"Something went wrong: {type(e).__name__}: {e}")
+        raise
