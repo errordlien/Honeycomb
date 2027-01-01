@@ -21,7 +21,7 @@ services:
     image: ghcr.io/element-hq/lk-jwt-service:0.11.0
   # Hive's own: github.com/errordlien/swarm.
   swarm:
-    image: ghcr.io/errordlien/swarm:0.1.27
+    image: ghcr.io/errordlien/swarm:0.1.31
   # Numbered by date. The part after the dash is the commit.
   searxng:
     image: searxng/searxng:2026.12.26-b034a411c
