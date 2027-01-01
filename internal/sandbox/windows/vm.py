@@ -33,6 +33,10 @@ DISK_MOST = 24 * GIB  # what a run may write
 DISK_SPARE = 3 * GIB  # what has to stay free on the server
 FRAME = 128 << 20
 START = 300  # seconds Windows may take
+# After this many it's taken to be stuck, and gets one more go. It usually needs 10, and the domain 35.
+STUCK = {"disk": 90, "domain": 150}
+MONITOR = "/tmp/monitor"
+TROUBLE = "/storage/trouble"  # Honeycomb puts what's in there in its log
 WAIT = 30 * 60  # for a job. Honeycomb gives up on it sooner
 GRACE = 90  # seconds on top of the code's own, to get files in and out
 
@@ -126,6 +130,7 @@ def qemu(disk, firmware, variables, more=()):
         "-object", "rng-random,id=rng,filename=/dev/urandom", "-device", "virtio-rng-pci,rng=rng",
         "-device", "virtio-serial-pci", "-chardev", f"socket,id=port,path={TOLD},server=on,wait=off",
         "-device", "virtserialport,chardev=port,name=net.hive.honeycomb",
+        "-monitor", f"unix:{MONITOR},server=on,wait=off",
         *more,
     ]
     return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=sys.stderr)
@@ -232,13 +237,44 @@ def unpacked(data, sent, stays, whole):
     return whole
 
 
-def main():
-    smaller_rights()
+def trouble(machine, after):
+    """Writes down what there is to know about a Windows that doesn't get anywhere."""
+    said = [f"Windows wasn't ready after {after:.0f} seconds"]
+    if machine.poll() is not None:
+        said.append(f"QEMU stopped with {machine.returncode}")
+    else:
+        try:
+            with socket.socket(socket.AF_UNIX) as monitor:
+                monitor.settimeout(2)
+                monitor.connect(MONITOR)
+                monitor.sendall(b"info status\ninfo cpus\ninfo blockstats\ninfo registers\n")
+                try:
+                    while part := monitor.recv(65536):
+                        said.append(part.decode(errors="replace"))
+                except TimeoutError:
+                    pass
+        except OSError as e:
+            said.append(f"QEMU doesn't answer: {e}")
+    with open(TROUBLE, "a") as f:
+        # Without the monitor drawing each letter as it's typed.
+        f.write("\n".join(one for one in re.sub(r"\x1b\[\d*[A-Z]", "", "\n".join(said)).splitlines() if len(one) > 20)[:20000] + "\n")
+
+
+def boot():
+    """Starts a fresh copy. Gives QEMU, and what stops it when it writes too much."""
+    for path in (TOLD, MONITOR, "/storage/disk.qcow2"):
+        if os.path.exists(path):
+            os.unlink(path)
     subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-b", f"/base/{os.environ['DISK']}.qcow2", "-F", "qcow2", "/storage/disk.qcow2"], check=True, stdout=sys.stderr)
     shutil.copyfile("/base/firmware.vars", "/storage/firmware.vars")
     machine = qemu("/storage/disk.qcow2", "/base/firmware.rom", "/storage/firmware.vars", ("-no-reboot", *NETWORK))
-    watch = Watch(machine, "/storage/disk.qcow2")
+    return machine, Watch(machine, "/storage/disk.qcow2")
+
+
+def main():
+    smaller_rights()
     began = time.monotonic()
+    machine, watch = boot()
     run = load_run()
 
     def in_windows(job, keep):
@@ -274,9 +310,20 @@ def main():
 
     try:
         try:
-            port = Port(TOLD)
-            port.read(began + START)
+            try:
+                port = Port(TOLD)
+                port.read(began + STUCK[os.environ["DISK"]])
+            except (Gone, TimeoutError):
+                trouble(machine, time.monotonic() - began)
+                if watch.full:
+                    raise
+                machine.kill()
+                machine.wait()
+                machine, watch = boot()
+                port = Port(TOLD)
+                port.read(began + START)
         except (Gone, TimeoutError):
+            trouble(machine, time.monotonic() - began)
             raise Problem("the server's disk is nearly full" if watch.full else "Windows didn't start")
         print(f"Windows was ready after {time.monotonic() - began:.0f} seconds", file=sys.stderr, flush=True)
         run.IN = "/in/job"

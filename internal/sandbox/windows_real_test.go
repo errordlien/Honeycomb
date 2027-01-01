@@ -82,6 +82,13 @@ try { Invoke-WebRequest https://www.powershellgallery.com -TimeoutSec 10 } catch
 			t.Errorf("%+v", res)
 		}
 	})
+	t.Run("starts every time", func(t *testing.T) {
+		for range 12 {
+			if res := run(Job{Code: `1`}); res.Output != "1\n" {
+				t.Errorf("%+v", res)
+			}
+		}
+	})
 	t.Run("files", func(t *testing.T) {
 		const session = "windows-0123456789"
 		res := run(Job{Session: session, Files: []File{{"käse.csv", []byte("a,b\n1,2\n")}}, Code: `(Import-Csv 'käse.csv').b; New-Item -ItemType Directory sub | Out-Null; 'kept' > sub/note.txt; 'for you' > outputs/é.txt`})

@@ -393,6 +393,9 @@ func (r *Runner) stopVM(ctx context.Context, v *vm) {
 		}
 	}
 	r.closeGate(ctx, &v.gate)
+	if said, err := os.ReadFile(filepath.Join(r.local, v.name, "disk", "trouble")); err == nil {
+		log.Printf("Sandbox: %s", said)
+	}
 	os.RemoveAll(filepath.Join(r.local, v.name))
 }
 
