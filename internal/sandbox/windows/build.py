@@ -11,6 +11,7 @@ import glob
 import hashlib
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -100,6 +101,8 @@ def install():
         "DISK_FMT": "qcow2", "DISK_SIZE": "64G", "DISK_CACHE": "writeback", "DISK_IO": "threads",
         # No way in, and no shared folder. Windows itself may use the internet, to activate.
         "NETWORK": "user", "SAMBA": "N", "WEB": "N", "DISPLAY": "disabled", "USER_PORTS": "",
+        # Remote desktop is on while it installs, so not with dockur's usual password.
+        "PASSWORD": "Aa1" + secrets.token_hex(16),
     }
     done = subprocess.Popen(["/run/entry.sh"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     late = threading.Timer(INSTALL, lambda: (screen(), done.terminate()))

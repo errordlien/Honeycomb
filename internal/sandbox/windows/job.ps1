@@ -5,7 +5,7 @@ $work = 'C:\work'
 $run = 'C:\run'
 $null = New-Item -ItemType Directory -Force $work, $run
 
-$unpack = [Formats.Tar.TarReader]::new([IO.Compression.GZipStream]::new([IO.MemoryStream]::new($folder), 'Decompress'))
+$unpack = [Formats.Tar.TarReader]::new([IO.Compression.GZipStream]::new([IO.MemoryStream]::new($folder), [IO.Compression.CompressionMode]::Decompress))
 while ($entry = $unpack.GetNextEntry()) {
     $path = Join-Path $work $entry.Name
     try {
@@ -66,7 +66,7 @@ try {
 
 $left = $false
 $back = [IO.MemoryStream]::new()
-$zip = [IO.Compression.GZipStream]::new($back, 'Fastest', $true)
+$zip = [IO.Compression.GZipStream]::new($back, [IO.Compression.CompressionLevel]::Fastest, $true)
 $pack = [Formats.Tar.TarWriter]::new($zip, $true)
 foreach ($one in Get-ChildItem $work -Recurse -Force -Attributes !ReparsePoint -ErrorAction Ignore) {
     if ($back.Length -gt 100MB) { $left = $true; break }
