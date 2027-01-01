@@ -162,6 +162,10 @@ type Tools struct {
 	SandboxWindows bool `yaml:"sandbox_windows,omitempty"`
 	// WindowsImage is the one that was downloaded last, to clean up after.
 	WindowsImage string `yaml:"windows_image,omitempty"`
+	// Browser runs a web browser for each person whose app asks for one.
+	Browser bool `yaml:"browser,omitempty"`
+	// BrowserImage is the one that was downloaded last, to clean up after.
+	BrowserImage string `yaml:"browser_image,omitempty"`
 	// Search is web search through SearXNG.
 	Search       bool   `yaml:"search"`
 	SearchImage  string `yaml:"search_image"`

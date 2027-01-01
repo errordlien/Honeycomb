@@ -1,0 +1,272 @@
+package browser
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/errordlien/honeycomb/internal/docker"
+)
+
+func TestPublic(t *testing.T) {
+	for address, want := range map[string]bool{
+		"1.1.1.1": true, "93.184.215.14": true, "::ffff:1.1.1.1": true,
+		"127.0.0.1": false, "10.0.0.1": false, "172.17.0.1": false, "192.168.1.1": false, "169.254.169.254": false, "100.64.0.1": false,
+		"0.0.0.0": false, "224.0.0.1": false, "255.255.255.255": false, "198.18.0.1": false, "::1": false, "::ffff:10.0.0.1": false, "2606:4700:4700::1111": false,
+	} {
+		if public(netip.MustParseAddr(address)) != want {
+			t.Error(address, "public:", !want)
+		}
+	}
+}
+
+func TestGateStaysOutside(t *testing.T) {
+	inside := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "the router") }))
+	defer inside.Close()
+	via := func(g *gate) (*http.Client, func()) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		go g.serve(ln)
+		at, _ := url.Parse("http://" + ln.Addr().String())
+		return &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(at), DisableKeepAlives: true}}, func() { ln.Close() }
+	}
+	real, done := via(newGate(outside.DialContext))
+	defer done()
+	resp, err := real.Get(inside.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body, _ := io.ReadAll(resp.Body); resp.StatusCode != 403 || strings.Contains(string(body), "router") {
+		t.Error("plain http reached a private address:", resp.StatusCode, string(body))
+	}
+	if _, err := real.Get("https://127.0.0.1:443/"); err == nil || !strings.Contains(err.Error(), "Forbidden") {
+		t.Error("a tunnel reached a private address:", err)
+	}
+
+	// And what may pass does, both ways.
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.Copy(w, r.Body) }))
+	defer secure.Close()
+	to := func(address string) func(context.Context, string, string) (net.Conn, error) {
+		return func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", address)
+		}
+	}
+	open, done := via(newGate(to(secure.Listener.Addr().String())))
+	defer done()
+	open.Transport.(*http.Transport).TLSClientConfig = secure.Client().Transport.(*http.Transport).TLSClientConfig
+	resp, err = open.Post("https://example.com/", "text/plain", strings.NewReader(strings.Repeat("x", 1<<20)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body, _ := io.ReadAll(resp.Body); len(body) != 1<<20 {
+		t.Error("lost some on the way:", len(body))
+	}
+	plain, done := via(newGate(to(inside.Listener.Addr().String())))
+	defer done()
+	resp, err = plain.Get("http://example.com/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body, _ := io.ReadAll(resp.Body); string(body) != "the router" {
+		t.Error(string(body))
+	}
+}
+
+func TestNames(t *testing.T) {
+	if nameOf("@a:x") == nameOf("@b:x") || strings.Contains(nameOf("@a:x"), "a:x") {
+		t.Error("names say who it is, or are shared")
+	}
+}
+
+// TestReal runs two people's browsers in real Docker. It has to run in a
+// container itself: see tests/browser.sh.
+func TestReal(t *testing.T) {
+	self := os.Getenv("HONEYCOMB_BROWSER_SELF")
+	if self == "" {
+		t.Skip("HONEYCOMB_BROWSER_SELF isn't set")
+	}
+	dc, err := docker.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, done := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer done()
+	local := "/data"
+	r := New(dc, func() string { return self }, local, os.Getenv("HONEYCOMB_BROWSER_HOST"))
+	r.Clean(ctx)
+	defer r.StopAll(ctx)
+
+	// A site that signs people in with a cookie.
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if name := r.URL.Query().Get("in"); name != "" {
+			http.SetCookie(w, &http.Cookie{Name: "who", Value: name, MaxAge: 86400, Path: "/"})
+		}
+		who := "nobody"
+		if c, err := r.Cookie("who"); err == nil {
+			who = c.Value
+		}
+		fmt.Fprintf(w, "<title>%s</title>", who)
+	}))
+	defer site.Close()
+	r.out = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if address == "site.test:80" {
+			return net.Dial("tcp", site.Listener.Addr().String())
+		}
+		return outside.DialContext(ctx, network, address)
+	}
+	// Honeycomb's own pages, on every address as usual.
+	admin, err := net.Listen("tcp", ":8080")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go http.Serve(r.Guard(admin), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "<title>admin</title>") }))
+
+	title := func(line *websocket.Conn, address string) string {
+		t.Helper()
+		tab := &tab{t: t, ctx: ctx, line: line}
+		tab.open()
+		return tab.title(address)
+	}
+	a, leaveA, err := r.Connect(ctx, "@a:x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Strong() {
+		t.Error("Chromium's own sandbox isn't in use")
+	}
+	if got := title(a, "http://site.test/?in=ann"); got != "nobody" {
+		t.Fatal(got)
+	}
+	if got := title(a, "http://site.test/"); got != "ann" {
+		t.Fatal("not signed in:", got)
+	}
+	b, leaveB, err := r.Connect(ctx, "@b:x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := title(b, "http://site.test/"); got != "nobody" {
+		t.Error("someone else's sign-in:", got)
+	}
+	own := r.of("@a:x").own
+	ip := r.of("@b:x").ip
+	for _, address := range []string{"http://" + own + ":8080/", "http://127.0.0.1:9223/json/version", "http://localhost:9222/json/version", "http://" + ip + ":9222/json/version", "http://172.17.0.1/"} {
+		if got := title(a, address); got != "" {
+			t.Errorf("it reached %s: %q", address, got)
+		}
+	}
+	// Past Chromium, with a shell in the browser's container: still nowhere to go.
+	if conn, err := net.DialTimeout("tcp", own+":8080", 2*time.Second); err == nil {
+		conn.SetDeadline(time.Now().Add(2 * time.Second))
+		io.WriteString(conn, "GET / HTTP/1.0\r\n\r\n")
+		if line, _ := bufio.NewReader(conn).ReadString('\n'); line != "" {
+			t.Error("the admin pages answer on a browser's network:", line)
+		}
+		conn.Close()
+	}
+	// Honeycomb's port is still open elsewhere.
+	if resp, err := http.Get("http://127.0.0.1:8080/"); err != nil || resp.StatusCode != 200 {
+		t.Error("the admin pages are closed to everyone:", err)
+	}
+
+	// Sign-ins are there the next time, and gone once they're deleted.
+	leaveA()
+	leaveB()
+	r.StopAll(ctx)
+	if a, leaveA, err = r.Connect(ctx, "@a:x"); err != nil {
+		t.Fatal(err)
+	}
+	if got := title(a, "http://site.test/"); got != "ann" {
+		t.Error("the sign-in didn't last:", got)
+	}
+	leaveA()
+	if err := r.Forget(ctx, "@a:x"); err != nil {
+		t.Fatal(err)
+	}
+	if a, leaveA, err = r.Connect(ctx, "@a:x"); err != nil {
+		t.Fatal(err)
+	}
+	if got := title(a, "http://site.test/"); got != "nobody" {
+		t.Error("the sign-in wasn't deleted:", got)
+	}
+	leaveA()
+	// It notices one that died.
+	dc.Remove(ctx, r.of("@a:x").container())
+	if _, leaveA, err = r.Connect(ctx, "@a:x"); err != nil {
+		t.Error("didn't come back after it died:", err)
+	} else {
+		leaveA()
+	}
+	r.StopAll(ctx)
+	if left, _ := dc.Networks(ctx, label); len(left) > 0 {
+		t.Error("networks left behind:", left)
+	}
+}
+
+// tab is just enough to open a page.
+type tab struct {
+	t       *testing.T
+	ctx     context.Context
+	line    *websocket.Conn
+	n       int
+	session string
+}
+
+func (b *tab) call(method string, params map[string]any) map[string]any {
+	b.t.Helper()
+	b.n++
+	id := int(time.Now().UnixMilli()%1_000_000)*10 + b.n%10
+	ask := map[string]any{"id": id, "method": method, "params": params}
+	if b.session != "" {
+		ask["sessionId"] = b.session
+	}
+	data, _ := json.Marshal(ask)
+	if err := b.line.Write(b.ctx, websocket.MessageText, data); err != nil {
+		b.t.Fatal(err)
+	}
+	for {
+		_, data, err := b.line.Read(b.ctx)
+		if err != nil {
+			b.t.Fatal(err)
+		}
+		var said struct {
+			ID     int
+			Result map[string]any
+			Error  any
+		}
+		if json.Unmarshal(data, &said); said.ID == id {
+			if said.Error != nil {
+				b.t.Fatal(errors.New(fmt.Sprint(said.Error)))
+			}
+			return said.Result
+		}
+	}
+}
+
+func (b *tab) open() {
+	target := b.call("Target.createTarget", map[string]any{"url": "about:blank"})["targetId"]
+	b.session = b.call("Target.attachToTarget", map[string]any{"targetId": target, "flatten": true})["sessionId"].(string)
+}
+
+func (b *tab) title(address string) string {
+	b.call("Page.navigate", map[string]any{"url": address})
+	time.Sleep(700 * time.Millisecond)
+	got := b.call("Runtime.evaluate", map[string]any{"expression": "location.protocol.startsWith('http') ? document.title : ''", "returnByValue": true})
+	title, _ := got["result"].(map[string]any)["value"].(string)
+	return title
+}

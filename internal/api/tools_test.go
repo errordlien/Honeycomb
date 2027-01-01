@@ -94,7 +94,7 @@ func TestToolsNeedAToken(t *testing.T) {
 	s := clientServer(t)
 	mux := http.NewServeMux()
 	s.clientRoutes(mux)
-	for _, c := range [][2]string{{"POST", "/sandbox/run"}, {"GET", "/search?q=x"}} {
+	for _, c := range [][2]string{{"POST", "/sandbox/run"}, {"GET", "/search?q=x"}, {"POST", "/browser"}, {"POST", "/browser/x"}, {"DELETE", "/browser"}} {
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest(c[0], clientPrefix+c[1], nil))
 		if w.Code != 401 {

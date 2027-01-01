@@ -25,6 +25,10 @@ services:
   # Numbered by date. The part after the dash is the commit.
   searxng:
     image: searxng/searxng:2026.12.26-b034a411c
+  # Chromium without a screen, for models that use websites. Security fixes come
+  # out every week or so, and Dependabot raises this with each.
+  browser:
+    image: chromedp/headless-shell:160.0.8195.45
   # Installs and starts Windows for the code sandbox. After an update, CI
   # installs Windows with it for real (.github/workflows/windows.yml).
   windows:

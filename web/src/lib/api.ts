@@ -280,6 +280,8 @@ export interface ToolsInfo {
   sandbox: boolean;
   /** Whether code in the sandbox can reach sites that were allowed. */
   internet: boolean;
+  /** Whether people can have a web browser on this server. */
+  browser: boolean;
   search: boolean;
   /** The admin's own SearXNG. Empty when Honeycomb runs one. */
   searchUrl: string;
