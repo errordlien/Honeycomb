@@ -527,6 +527,9 @@ func (m *Monitor) update(s settings.Settings, asked time.Time, answers []answer)
 				out = append(out, a)
 			}
 		case e.now <= e.Told || now.Sub(e.since) < patience[e.now]:
+		case e.now == Stopped && k.user == s.AdminUser:
+			// Package watch tells the admin about the bridges themselves,
+			// with what was tried already.
 		case e.now == Disconnected && hold:
 		case e.now == Disconnected && now.Sub(e.DroppedAt) < quiet:
 		default:
@@ -635,6 +638,11 @@ func (m *Monitor) notify(ctx context.Context, user string, content map[string]an
 		m.mu.Unlock()
 	}
 	return err
+}
+
+// Send gives user a message of somebody else's making, in the same chat.
+func (m *Monitor) Send(ctx context.Context, user string, content map[string]any) error {
+	return m.notify(ctx, user, content)
 }
 
 // Test sends user a message that looks like an alert.

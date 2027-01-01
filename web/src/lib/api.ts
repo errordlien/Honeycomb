@@ -350,6 +350,34 @@ export interface UsageInfo {
   note?: string;
 }
 
+/** Time in milliseconds, CPU % of one core, bytes of memory, then bytes a second in, out, read and written. */
+export type MonitorPoint = [number, number, number, number, number, number, number];
+
+export interface MonitorService {
+  name: string;
+  /** The bridge's ID; missing for the services the bridges run on. */
+  bridge?: string;
+  title: string;
+  status: 'ok' | 'starting' | 'down' | 'waiting' | 'restarting' | 'failed' | 'off' | 'unknown';
+  detail?: string;
+  restartAt?: string;
+  startedAt?: string;
+  restarts: number;
+  crashes: number;
+  points: MonitorPoint[];
+}
+
+export interface MonitorInfo {
+  now: string;
+  auto: boolean;
+  cores: number;
+  services: MonitorService[];
+  events: { time: string; bridge: string; title: string; kind: 'restarted' | 'crashed' | 'failed' | 'recovered' | 'rebuilt'; text: string }[];
+  alerts: boolean;
+  adminUser: string;
+  problems: BridgeProblem[];
+}
+
 /** Formats a byte count the way people read storage: 1.4 GB. */
 export function bytes(n: number): string {
   if (!n) return '0 B';

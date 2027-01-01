@@ -27,6 +27,7 @@ import (
 	"github.com/errordlien/honeycomb/internal/settings"
 	"github.com/errordlien/honeycomb/internal/stack"
 	"github.com/errordlien/honeycomb/internal/vault"
+	"github.com/errordlien/honeycomb/internal/watch"
 	"github.com/errordlien/honeycomb/web"
 )
 
@@ -153,6 +154,11 @@ func run() error {
 		return err
 	}
 	go monitor.Run(ctx)
+	watcher, err := watch.New(store, mgr, runner, filepath.Join(dataDir, "recovery.json"), monitor.Send)
+	if err != nil {
+		return err
+	}
+	go watcher.Run(ctx)
 
 	srv := &http.Server{
 		Addr: listen,
@@ -163,6 +169,7 @@ func run() error {
 			Jobs:     runner,
 			AI:       assistants,
 			Alerts:   monitor,
+			Watch:    watcher,
 			Audit:    trail,
 			Vault:    files,
 			UI:       web.FS(),

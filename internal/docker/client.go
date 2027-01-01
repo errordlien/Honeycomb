@@ -354,10 +354,14 @@ type ContainerInfo struct {
 	NetworkSettings struct {
 		Networks map[string]struct{ IPAddress string }
 	}
-	State struct {
+	// RestartCount is how often Docker started it again after it ended by
+	// itself.
+	RestartCount int
+	State        struct {
 		Status     string
 		Running    bool
 		ExitCode   int
+		OOMKilled  bool
 		StartedAt  string
 		Restarting bool
 		Health     *struct {
@@ -565,6 +569,75 @@ type Stats struct {
 	CPUPercent float64 `json:"cpuPercent"`
 	MemBytes   uint64  `json:"memBytes"`
 	MemLimit   uint64  `json:"memLimit"`
+}
+
+// Counters are a container's running totals at one moment. Two of them give
+// the rates in between. They start from zero when the container does.
+type Counters struct {
+	// CPU and System are time used by the container and by the whole machine,
+	// both in nanoseconds over all cores.
+	CPU, System uint64
+	Cores       int
+	MemBytes    uint64
+	MemLimit    uint64
+	// NetIn and NetOut are bytes over every network, DiskRead and DiskWrite
+	// over every disk.
+	NetIn, NetOut       uint64
+	DiskRead, DiskWrite uint64
+}
+
+// Counters reads a container's totals. Unlike Stats it doesn't wait a second
+// for Docker to take two samples.
+func (c *Client) Counters(ctx context.Context, id string) (Counters, error) {
+	var raw rawCounters
+	if err := c.json(ctx, http.MethodGet, "/containers/"+id+"/stats", url.Values{"stream": {"false"}, "one-shot": {"true"}}, nil, &raw); err != nil {
+		return Counters{}, err
+	}
+	return raw.counters(), nil
+}
+
+type rawCounters struct {
+	CPU struct {
+		Usage struct {
+			Total uint64 `json:"total_usage"`
+		} `json:"cpu_usage"`
+		System uint64 `json:"system_cpu_usage"`
+		Online int    `json:"online_cpus"`
+	} `json:"cpu_stats"`
+	Mem struct {
+		Usage uint64            `json:"usage"`
+		Limit uint64            `json:"limit"`
+		Stats map[string]uint64 `json:"stats"`
+	} `json:"memory_stats"`
+	Networks map[string]struct {
+		In  uint64 `json:"rx_bytes"`
+		Out uint64 `json:"tx_bytes"`
+	} `json:"networks"`
+	Disk struct {
+		Bytes []struct {
+			Op    string `json:"op"`
+			Value uint64 `json:"value"`
+		} `json:"io_service_bytes_recursive"`
+	} `json:"blkio_stats"`
+}
+
+func (r rawCounters) counters() Counters {
+	mem := computeStats(0, 0, 0, 0, 0, r.Mem.Usage, r.Mem.Limit, r.Mem.Stats)
+	out := Counters{CPU: r.CPU.Usage.Total, System: r.CPU.System, Cores: max(r.CPU.Online, 1), MemBytes: mem.MemBytes, MemLimit: mem.MemLimit}
+	for _, n := range r.Networks {
+		out.NetIn += n.In
+		out.NetOut += n.Out
+	}
+	for _, d := range r.Disk.Bytes {
+		// cgroup v1 writes "Read", v2 "read".
+		switch strings.ToLower(d.Op) {
+		case "read":
+			out.DiskRead += d.Value
+		case "write":
+			out.DiskWrite += d.Value
+		}
+	}
+	return out
 }
 
 // Stats reads a single resource snapshot without streaming.

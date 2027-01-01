@@ -86,6 +86,9 @@ type Settings struct {
 	// Alerts tell people when a bridge signs them out or stops working.
 	Alerts Alerts `yaml:"alerts,omitempty" json:"-"`
 
+	// Recovery restarts bridges that stop working.
+	Recovery Recovery `yaml:"recovery,omitempty" json:"-"`
+
 	// Backup is where and when Honeycomb backs itself up.
 	Backup Backup `yaml:"backup" json:"-"`
 
@@ -173,6 +176,11 @@ func (t Tools) RunsSearch() bool { return t.Search && t.SearchURL == "" }
 
 // Alerts are on unless they're turned off.
 type Alerts struct {
+	Off bool `yaml:"off,omitempty"`
+}
+
+// Recovery is on unless it's turned off.
+type Recovery struct {
 	Off bool `yaml:"off,omitempty"`
 }
 

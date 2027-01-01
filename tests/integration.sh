@@ -406,6 +406,31 @@ assert b["health"]=="healthy" and b["prefix"]=="whatsappwork_", b
   result=$(api -X POST "$B/api/bridges/whatsapp/disable" -d '{}' | job_wait); ok "$result" || fail "disable failed"
   result=$(api -X POST "$B/api/bridges/whatsapp/enable" -d '{}' | job_wait); ok "$result" || fail "enable failed"
   curl -fsS "http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/versions" >/dev/null || fail "Synapse down"
+
+  # monitored <expression on w (WhatsApp's row), d>: something from the live page.
+  monitored() { api "$B/api/monitor" | python3 -c "import json,sys; d=json.load(sys.stdin); w=[s for s in d['services'] if s.get('bridge')=='whatsapp'][0]; print($1)"; }
+  bridge_db() { docker exec honeycomb-postgres sh -c "psql -v ON_ERROR_STOP=1 -U \"\$POSTGRES_USER\" -d bridge_whatsapp -Atc \"$1\""; }
+
+  step "Rebuilding the bridge keeps its data and repairs what's around it"
+  bridge_db "CREATE TABLE kept (x int); INSERT INTO kept VALUES (42)" >/dev/null || fail "can't write to the bridge's database"
+  OLDID=$(docker inspect -f '{{.Id}}' honeycomb-bridge-whatsapp)
+  docker rm -f honeycomb-bridge-whatsapp >/dev/null
+  sudo sh -c "echo 'id: broken' > '$DATA/synapse/appservices/whatsapp.yaml'"
+  result=$(api -X POST "$B/api/bridges/whatsapp/rebuild" -d '{}' | job_wait)
+  echo "$result"; ok "$result" || fail "rebuild failed"
+  echo "$result" | grep -q "registration of whatsapp was wrong" || fail "the registration wasn't repaired"
+  [ "$(docker inspect -f '{{.Id}}' honeycomb-bridge-whatsapp)" != "$OLDID" ] || fail "the container is the old one"
+  [ "$(bridge_db 'SELECT x FROM kept')" = 42 ] || fail "the rebuild lost the bridge's data"
+
+  step "The live page, and restarting a bridge that hangs"
+  for _ in $(seq 1 12); do [ "$(monitored 'len(w["points"]) > 1')" = True ] && break; sleep 5; done
+  monitored 'w["status"], w["points"][-1]'
+  monitored 'w["status"] == "ok" and w["points"][-1][2] > 1e6 and d["cores"] > 0' | grep -qx True || fail "the live numbers are wrong"
+  monitored '[e["kind"] for e in d["events"]]' | grep -q rebuilt || fail "the rebuild isn't in the log"
+  # It still runs, but doesn't answer any more.
+  sudo kill -STOP "$(docker inspect -f '{{.State.Pid}}' honeycomb-bridge-whatsapp)"
+  for _ in $(seq 1 60); do [ "$(monitored 'w["restarts"], w["status"]')" = "1 ok" ] && break; sleep 5; done
+  monitored 'w["restarts"], w["status"], d["events"][0]["kind"]' | tee /dev/stderr | grep -qx "1 ok restarted" || fail "the hung bridge wasn't restarted"
 fi
 
 if [ "${SKIP_MAS:-0}" != 1 ]; then

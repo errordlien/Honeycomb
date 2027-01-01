@@ -337,3 +337,16 @@ func TestHungBridge(t *testing.T) {
 		t.Errorf("told %q", got)
 	}
 }
+
+// Package watch tells the admin about stopped bridges.
+func TestStoppedIsntForTheAdmin(t *testing.T) {
+	f := start(t, "whatsapp")
+	if _, err := f.st.Update(func(s *settings.Settings) error { s.AdminUser = me; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	f.down["whatsapp"] = true
+	f.want(f.run(time.Hour), "")
+	delete(f.down, "whatsapp")
+	f.state("whatsapp", "BAD_CREDENTIALS")
+	f.want(f.run(time.Hour), "signed_out")
+}

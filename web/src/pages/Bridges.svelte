@@ -159,7 +159,8 @@
   <h2>Bridge alerts</h2>
   <p class="muted">
     When a bridge signs someone out or stops working, Honeycomb sends them a message, and Nectar shows a notification
-    with a sign-in button. Short drops that fix themselves are left out.
+    with a sign-in button. Short drops that fix themselves are left out. You also hear when a bridge crashed or had to be
+    restarted; <a href="#monitor">Monitor</a> shows how they're all doing.
   </p>
   <div class="row">
     <button onclick={() => run('/api/alerts', { on: !info?.alerts }, 'put')} disabled={busy || !info}>
