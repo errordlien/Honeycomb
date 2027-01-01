@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -161,7 +162,6 @@ func run() error {
 	go watcher.Run(ctx)
 
 	srv := &http.Server{
-		Addr: listen,
 		Handler: (&api.Server{
 			Auth:     a,
 			Settings: store,
@@ -183,7 +183,12 @@ func run() error {
 		srv.Shutdown(shutdown)
 	}()
 	log.Printf("Honeycomb %s listening on %s", api.Version, listen)
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	door, err := net.Listen("tcp", listen)
+	if err != nil {
+		return fmt.Errorf("web server: %w", err)
+	}
+	// People's browsers share a network with Honeycomb, and have no business here.
+	if err := srv.Serve(mgr.Browser.Guard(door)); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("web server: %w", err)
 	}
 	return nil

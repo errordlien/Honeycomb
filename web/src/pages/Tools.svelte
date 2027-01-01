@@ -3,7 +3,7 @@
   import { followJob, get, post, type Job, type ToolTest, type ToolsInfo } from '../lib/api';
   import JobLog from '../lib/JobLog.svelte';
 
-  type Tool = 'sandbox' | 'internet' | 'windows' | 'search';
+  type Tool = 'sandbox' | 'internet' | 'windows' | 'browser' | 'search';
 
   let info = $state<ToolsInfo | null>(null);
   let job = $state<Job | null>(null);
@@ -170,6 +170,26 @@
       </div>
       {#if tests.windows}<div class={['notice', tests.windows.ok ? 'good' : 'bad']}>{tests.windows.detail}</div>{/if}
     {/if}
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <h2 class="grow">Browser</h2>
+      <span class={['pill', info.browser ? 'good' : 'warn']}>{info.browser ? 'On' : 'Off'}</span>
+    </div>
+    <p>
+      Lets a model use websites for a person: open pages, click, and fill in forms. Each person can choose this or a browser
+      on their own PC, and can watch it in Swarm or step in to sign in somewhere.
+    </p>
+    <ul>
+      <li>Everyone gets a browser of their own, in a container and on a network that nobody else's is on. It starts when it's needed and stops ten minutes after its last use.</li>
+      <li>It can open sites on the public internet. It can't reach your home network, this server or your other services.</li>
+      <li>Cookies and sign-ins are kept in <code>browsers</code> in Honeycomb's data folder, one folder for each person, and aren't in backups. Each person can delete their own from Swarm.</li>
+      <li>Whoever runs this server could get at those sign-ins. People who'd rather not have that should use the browser on their PC.</li>
+      <li>One can use 2 GB of memory. Four people can have one open at once. Sites see this server's address, and some turn servers away or ask for a captcha.</li>
+    </ul>
+    {@render controls('browser', info.browser, 'the browser')}
+    {#if !info.browser}<p class="muted small">This downloads about 300 MB the first time.</p>{/if}
   </div>
 
   <div class="card">

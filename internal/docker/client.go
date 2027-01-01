@@ -202,6 +202,7 @@ type Limits struct {
 	Pids     int64             `json:",omitempty"`
 	LogMB    int               `json:",omitempty"` // how much output Docker keeps
 	Runtime  string            `json:",omitempty"` // such as runsc (gVisor); empty is Docker's own
+	Seccomp  string            `json:",omitempty"` // which system calls it may make, as JSON; empty is Docker's own list
 }
 
 type Healthcheck struct {
@@ -248,7 +249,11 @@ func (c *Client) Create(ctx context.Context, spec ContainerSpec) (string, error)
 	}
 	if l := spec.Limits; l != nil {
 		hostConfig["CapDrop"] = []string{"ALL"}
-		hostConfig["SecurityOpt"] = []string{"no-new-privileges"}
+		security := []string{"no-new-privileges"}
+		if l.Seccomp != "" {
+			security = append(security, "seccomp="+l.Seccomp)
+		}
+		hostConfig["SecurityOpt"] = security
 		if len(l.CapAdd) > 0 {
 			hostConfig["CapAdd"] = l.CapAdd
 		}
@@ -543,6 +548,16 @@ func (c *Client) ConnectNetwork(ctx context.Context, network, container string, 
 		"EndpointConfig": map[string]any{"Aliases": aliases},
 	}, nil)
 	if err != nil && strings.Contains(err.Error(), "already exists") {
+		return nil
+	}
+	return err
+}
+
+// DisconnectNetwork takes a container off a network. It succeeds when it isn't
+// on it.
+func (c *Client) DisconnectNetwork(ctx context.Context, network, container string) error {
+	err := c.json(ctx, http.MethodPost, "/networks/"+network+"/disconnect", nil, map[string]any{"Container": container, "Force": true}, nil)
+	if err != nil && (errors.Is(err, ErrNotFound) || strings.Contains(err.Error(), "is not connected")) {
 		return nil
 	}
 	return err

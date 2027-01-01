@@ -45,7 +45,8 @@ type Server struct {
 	Vault    *vault.Store
 	UI       fs.FS
 
-	paced pace
+	paced    pace
+	browsers browserLines
 }
 
 func (s *Server) Handler() http.Handler {

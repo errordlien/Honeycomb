@@ -86,6 +86,8 @@ func (s *Server) clientInfo(w http.ResponseWriter, r *http.Request) {
 		// "windowsDomain" is "windows-domain", which has a test domain too.
 		"windowsDomain": on(s.Stack.WindowsDomainReady(r.Context())),
 		"search":        on(st.Tools.Search),
+		// "browser" is a web browser of the person's own on this server.
+		"browser": on(stack.BrowserReady(st)),
 	})
 }
 

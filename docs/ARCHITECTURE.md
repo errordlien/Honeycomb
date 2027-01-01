@@ -35,6 +35,7 @@ Honeycomb is a single Go binary with the web UI built in. It runs in its own con
 | `internal/bridges` | The bridge catalogue (images and how each is versioned), each bridge's generated config and Synapse registration, and the guard rails for bridge edits. |
 | `internal/proxy` | Generates Caddy, nginx and Traefik config, and the `.well-known` bodies. Upstreams are container names on the `honeycomb` network (Honeycomb joins it as `honeycomb`), or published ports when `proxy.upstream` gives the server's address. The same setting decides whether the web ports are published at all (`Proxy.Publish`); `proxy.keep_ports` keeps them open on installs from before that. |
 | `internal/checks` | DNS, client API, `.well-known`, federation and post-quantum key exchange checks from outside. |
+| `internal/browser` | A web browser for each person whose app asks for one, and its way out to the internet. |
 | `internal/sandbox` | Runs code from chats in containers of their own, and the image they use. |
 | `internal/ai` | AI access: API keys, the OAuth sign-in page, the MCP tools, and the Matrix sessions (with encryption) they use. |
 | `internal/watch` | Live numbers for every bridge, and restarts for ones that stop working. |
@@ -243,6 +244,23 @@ A run can take longer than a proxy waits, so once it starts the answer begins: 2
 It doesn't look inside https, so it can't tell what is sent to an allowed site, or whether a site passes things on. That's why the person is asked, by the app. Turning it on needs a test on that very server: a run that reaches an allowed site, and fails to reach another one, the internet directly and the server. These runs get 4 GB of memory, 3 GB of it for files, and fifteen minutes at most; two run at once.
 
 Three run at once, two for one person, and others wait up to a minute. The code can write whatever it likes as its answer, so nothing in an answer is trusted beyond its size: names are only names. The activity log notes who ran what language, never the code. The image is built from `internal/sandbox/image`. Its tag is a hash of those files, compiled into Honeycomb, so CI publishes it only when it changes and each Honeycomb finds the one that belongs to it.
+
+**The browser** (`internal/browser`). `info` answers `"browser": 1` when it's on and its image is there.
+
+| Call | What it does |
+|---|---|
+| `POST browser` | Starts the person's browser if it isn't running, and opens a line to it. The answer doesn't end: its first line is `{"line": "<name>"}`, each one after that is a message from Chromium (the DevTools Protocol, for the whole browser), and empty ones say it's still there. |
+| `POST browser/<name>` | Messages for the browser, one to a line. |
+| `DELETE browser` | Stops it and deletes everything it kept, sign-ins included. |
+
+It's two one-way halves rather than a WebSocket because many reverse proxies only pass those on when they're told to. A line belongs to the person who opened it.
+
+- *Apart.* Each person's browser has its own container, its own Docker network and its own folder, named after a hash of their Matrix ID. Nothing is shared but the image.
+- *Closed in.* The network is internal and the server has no address on it, as with the sandbox's. Honeycomb joins it, and is the only way out: a proxy (`gate.go`) that connects to public IPv4 addresses on the usual web ports, going by the address that's really connected to. Honeycomb's own pages don't answer on those networks (`Guard`).
+- *Chromium's own sandbox* stays on, which needs a few system calls Docker doesn't allow by itself (`seccomp.json`, Docker's list, plus those). Where the server's kernel doesn't allow it, the browser runs without, and Test says so.
+- *Up to date.* The image is pinned in `internal/images` like the others, so Dependabot raises it with Chromium's security fixes.
+
+`tests/browser.sh` runs two people's browsers in real Docker and tries to get from one to the other, to Honeycomb and to the server.
 
 **Windows** (`internal/sandbox/windows.go` and `internal/sandbox/windows`). A run with `"system": "windows"` takes PowerShell only and answers like any other. dockur's image installs Windows Server 2025 Core once, and after that only its QEMU is used.
 

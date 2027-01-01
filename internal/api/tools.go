@@ -22,6 +22,9 @@ import (
 func (s *Server) toolRoutes(mux *http.ServeMux) {
 	mux.Handle("POST "+clientPrefix+"/sandbox/run", s.tokenOnly(s.runCode))
 	mux.Handle("GET "+clientPrefix+"/search", s.tokenOnly(s.search))
+	mux.Handle("POST "+clientPrefix+"/browser", s.tokenOnly(s.openBrowser))
+	mux.Handle("POST "+clientPrefix+"/browser/{line}", s.tokenOnly(s.tellBrowser))
+	mux.Handle("DELETE "+clientPrefix+"/browser", s.tokenOnly(s.forgetBrowser))
 }
 
 // maxRun is a run's files as base64, its code and some room.
@@ -194,7 +197,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, user string) {
 
 func (s *Server) getTools(w http.ResponseWriter, r *http.Request) {
 	t := s.Settings.Get().Tools
-	writeJSON(w, http.StatusOK, map[string]any{"sandbox": t.Sandbox, "internet": t.SandboxInternet, "search": t.Search, "searchUrl": t.SearchURL,
+	writeJSON(w, http.StatusOK, map[string]any{"sandbox": t.Sandbox, "internet": t.SandboxInternet, "search": t.Search, "searchUrl": t.SearchURL, "browser": t.Browser,
 		"windows": t.SandboxWindows, "windowsState": s.Stack.Sandbox.WindowsNow(r.Context())})
 }
 
@@ -214,6 +217,8 @@ func (s *Server) enableTool(on bool) http.HandlerFunc {
 			if on {
 				title = "Install the Windows sandbox"
 			}
+		case "browser":
+			title, enable = "Turn the browser "+word, s.Stack.EnableBrowser
 		case "search":
 			title, enable = "Turn web search "+word, s.Stack.EnableSearch
 			// With the admin's own SearXNG, if they say so.
@@ -252,6 +257,8 @@ func (s *Server) testTool(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.Stack.TestSandboxInternet(r.Context()))
 	case "windows":
 		writeJSON(w, http.StatusOK, s.Stack.TestWindows(r.Context()))
+	case "browser":
+		writeJSON(w, http.StatusOK, s.Stack.TestBrowser(r.Context()))
 	case "search":
 		writeJSON(w, http.StatusOK, s.Stack.TestSearch(r.Context()))
 	default:

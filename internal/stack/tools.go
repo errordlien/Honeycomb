@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/errordlien/honeycomb/internal/browser"
 	"github.com/errordlien/honeycomb/internal/docker"
 	"github.com/errordlien/honeycomb/internal/sandbox"
 	"github.com/errordlien/honeycomb/internal/settings"
@@ -352,8 +353,82 @@ func (m *Manager) ensureWindowsImage(ctx context.Context, log func(string, ...an
 	return err
 }
 
+// BrowserReady says whether people can use a browser here now.
+func BrowserReady(s settings.Settings) bool {
+	return s.Tools.Browser && s.Tools.BrowserImage == browser.Image()
+}
+
+// EnableBrowser gives everyone with an account a browser on this server for
+// their apps to use, or stops that. What people's browsers kept stays, for when
+// it's turned on again.
+func (m *Manager) EnableBrowser(ctx context.Context, enabled bool, log func(string, ...any)) error {
+	if enabled {
+		if !m.settings.Get().SetupComplete {
+			return errors.New("finish installing Honeycomb first")
+		}
+		if m.Self == "" {
+			return errors.New("the browser needs Honeycomb to run in Docker")
+		}
+		if err := m.ensureBrowserImage(ctx, log); err != nil {
+			return err
+		}
+		log("Trying it out")
+		if t := m.TestBrowser(ctx); !t.OK {
+			return errors.New(t.Detail)
+		}
+	}
+	_, err := m.settings.Update(func(cur *settings.Settings) error { cur.Tools.Browser = enabled; return nil })
+	if err == nil {
+		if !enabled {
+			m.Browser.StopAll(ctx)
+		}
+		log("The browser is %s", onOff(enabled))
+	}
+	return err
+}
+
+// ensureBrowserImage gets the image this Honeycomb uses, and drops the one before it.
+func (m *Manager) ensureBrowserImage(ctx context.Context, log func(string, ...any)) error {
+	image, old := browser.Image(), m.settings.Get().Tools.BrowserImage
+	if err := m.ensureImage(ctx, image, log); err != nil {
+		return err
+	}
+	if old == image {
+		return nil
+	}
+	if old != "" {
+		if err := m.docker.RemoveImage(ctx, old); err != nil {
+			log("Couldn't remove the old browser image: %v", err)
+		}
+	}
+	_, err := m.settings.Update(func(cur *settings.Settings) error { cur.Tools.BrowserImage = image; return nil })
+	return err
+}
+
+// TestBrowser opens a page, and tries what a browser here shouldn't be able to reach.
+func (m *Manager) TestBrowser(ctx context.Context) ToolTest {
+	ctx, done := context.WithTimeout(ctx, 3*time.Minute)
+	defer done()
+	if err := m.Browser.Test(ctx); err != nil {
+		return ToolTest{Detail: "It didn't work: " + err.Error()}
+	}
+	detail := "It opened a website, and couldn't reach this server or your network. Each website is kept in by "
+	if m.Browser.Strong() {
+		return ToolTest{OK: true, Detail: detail + "Chromium's own sandbox, and that by Docker."}
+	}
+	return ToolTest{OK: true, Detail: detail + "Docker only, because this server doesn't allow Chromium's own sandbox."}
+}
+
 func (m *Manager) reconcileTools(ctx context.Context, s settings.Settings, log func(string, ...any)) {
 	m.Sandbox.Clean(ctx)
+	m.Browser.Clean(ctx)
+	if s.Tools.Browser {
+		go func() {
+			if err := m.ensureBrowserImage(ctx, log); err != nil {
+				log("Browser: %v", err)
+			}
+		}()
+	}
 	if s.Tools.Sandbox {
 		// A new Honeycomb can have a new image. Nothing else needs to wait for it.
 		go func() {
