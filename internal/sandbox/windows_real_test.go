@@ -94,7 +94,7 @@ try { Invoke-WebRequest https://www.powershellgallery.com -TimeoutSec 10 } catch
 		}
 	})
 	t.Run("internet", func(t *testing.T) {
-		res := run(Job{Sites: []string{"www.powershellgallery.com", "cdn.powershellgallery.com"}, Code: `Install-PSResource Microsoft.Graph.Authentication -TrustRepository
+		res := run(Job{Sites: []string{"www.powershellgallery.com", "cdn.powershellgallery.com", "devopsgallerystorage.blob.core.windows.net"}, Code: `Install-PSResource Microsoft.Graph.Authentication -TrustRepository
 (Get-Command Connect-MgGraph).Name
 powershell.exe -NoProfile -Command '(Invoke-WebRequest https://www.powershellgallery.com/api/v2/ -UseBasicParsing).StatusCode'
 try { Invoke-WebRequest https://example.com } catch { 'not that one' }
