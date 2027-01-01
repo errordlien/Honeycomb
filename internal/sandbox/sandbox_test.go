@@ -78,6 +78,8 @@ func (f *fake) CreateClosedNetwork(_ context.Context, name string, _ map[string]
 	return nil
 }
 func (f *fake) ConnectNetwork(_ context.Context, network, id string, _ ...string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.joined = append(f.joined, network+" "+id)
 	return nil
 }
@@ -88,6 +90,8 @@ func (f *fake) RemoveNetwork(_ context.Context, name string) error {
 	return nil
 }
 func (f *fake) Networks(context.Context, string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return slices.Clone(f.networks), nil
 }
 func (f *fake) List(context.Context) ([]docker.ContainerSummary, error) {
