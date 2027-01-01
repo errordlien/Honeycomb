@@ -8,7 +8,7 @@ name: Merge tested updates
 # checks out or runs anything from the pull request.
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, Windows sandbox]
     types: [completed]
 
 permissions:
@@ -75,6 +75,14 @@ jobs:
               if (mine) await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
               else await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body });
             };
+
+            // Some updates have two sets of tests. The last one to finish goes on from here.
+            const { data: all } = await github.rest.actions.listWorkflowRunsForRepo({ owner, repo, head_sha: run.head_sha, event: 'pull_request', per_page: 100 });
+            const others = all.workflow_runs.filter((r) => ['CI', 'Windows sandbox'].includes(r.name) && r.workflow_id !== run.workflow_id);
+            if (run.conclusion === 'success') {
+              const waiting = others.find((r) => r.status !== 'completed' || r.conclusion !== 'success');
+              if (waiting) return core.info(`#${pr.number} still needs ${waiting.html_url}.`);
+            }
 
             if (run.conclusion !== 'success' && await retried()) return;
             if (run.conclusion !== 'success') {
