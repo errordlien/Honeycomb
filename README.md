@@ -212,6 +212,7 @@ Good to know:
 - Someone with full control of the server could still get at an assistant that's running and unlocked, so people have to trust whoever runs it that far.
 - Chats from before the assistant could encrypt are encrypted from then on. What was already in them stays as it was.
 - It sees its own chat with each person and no others.
+- It can read the docs of every project the person has in the Swarm app, and keeps them up to date as they talk. Scheduled tasks and watches only read them.
 - Before it uses a tool, it shows what it wants to send and waits for a yes, unless the person has allowed that tool for good. Tasks stop for the day at 500,000 tokens per person, until they change that.
 - It runs without a port, without Docker access and without most of a container's usual rights, and can't connect to this server's own containers directly. It reaches your home network only if you allow that, which includes whatever this server shows there.
 - Scheduled backups, and ones made by hand, include it. The key is in Honeycomb's settings, so keep the whole backup together. For people who keep the key on their devices, the backup only opens with one of those or their recovery code. The keys to the encrypted chat are never saved, so a message sent while the assistant restarts has to be sent again. It asks for it.
