@@ -292,7 +292,7 @@ print(len(found), len({r for r,_ in found}))'; }
   done
   curl -sS "$B/_honeycomb/client/v1/info" | grep -q '"sandbox":1' || fail "info doesn't offer the sandbox"
   curl -sS "$B/_honeycomb/client/v1/info" | grep -q '"browser":1' || fail "info doesn't offer the browser"
-  capi -N --max-time 40 -X POST "$B/_honeycomb/client/v1/browser" 2>/dev/null | head -c 12 | grep -q '{"line":"' || fail "no line to the browser"
+  { capi -N --max-time 40 -X POST "$B/_honeycomb/client/v1/browser" 2>/dev/null || true; } | head -c 12 | grep -q '{"line":"' || fail "no line to the browser"
   docker ps --format '{{.Names}}' | grep -q honeycomb-browser- || fail "the person's browser isn't running"
   capi -X DELETE "$B/_honeycomb/client/v1/browser" | grep -q '{}' || fail "couldn't delete what the browser kept"
   [ -z "$(docker ps -aq --filter label=net.hive.honeycomb.browser)" ] || fail "a browser is left over"
