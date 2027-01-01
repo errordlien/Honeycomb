@@ -143,5 +143,5 @@ Swarm's own to define. By the rules above its providers, tool servers and instru
 
 | Name | Value |
 | --- | --- |
-| `provider/<id>` | `name`, `url` and `key`. `on` lists the ids of the devices that can reach a local one; empty means any, and missing means an older Swarm wrote it, so keep what you had. Never use a `localhost` address on a device that isn't in `on`. `onAt` has when each device was last added, or as a negative number, taken out: join it per device, so two devices changing it at once don't undo each other. `was` lists ids this provider had before it was merged with its double, and only grows. |
+| `provider/<id>` | `name`, `url` and `key`. `on` lists the ids of the devices that can reach a local one; empty means any, which only works for an address that isn't `localhost`, and missing means an older Swarm wrote it, so keep what you had. A `localhost` address needs at least one device in `on`, and is never used on any other. Leave out an entry that has none. `onAt` has when each device was last added, or as a negative number, taken out: join it per device, so two devices changing it at once don't undo each other. `was` lists ids this provider had before it was merged with its double, and only grows. |
 | `hidden/<provider id>` | Models to leave out of pickers: the ones in `names`, or if `all` is true, every one except those. |
