@@ -33,6 +33,14 @@ if ($job.online) {
     $settings = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
     Set-ItemProperty $settings ProxyServer $proxy
     Set-ItemProperty $settings ProxyEnable 1
+    foreach ($net in 'Framework', 'Framework64') {
+        $path = "$env:windir\Microsoft.NET\$net\v4.0.30319\Config\machine.config"
+        $config = [xml]::new()
+        $config.Load($path)
+        $part = $config.DocumentElement['system.net'] ?? $config.DocumentElement.AppendChild($config.CreateElement('system.net'))
+        $part.InnerXml = "<defaultProxy><proxy usesystemdefault=`"False`" proxyaddress=`"http://$proxy`" bypassonlocal=`"True`"/></defaultProxy>"
+        $config.Save($path)
+    }
     $null = netsh.exe winhttp set proxy $proxy
 }
 
@@ -68,10 +76,11 @@ try {
 
 $back = [IO.MemoryStream]::new()
 $zip = [IO.Compression.GZipStream]::new($back, [IO.Compression.CompressionLevel]::Fastest, $true)
+$any = $false
 $pack = [Formats.Tar.TarWriter]::new($zip, $true)
 foreach ($one in Get-ChildItem $work -Recurse -Force -Attributes !ReparsePoint -ErrorAction Ignore) {
     if ($back.Length -gt 100MB) { $left = $true; break }
-    try { $pack.WriteEntry($one.FullName, $one.FullName.Substring($work.Length + 1).Replace('\', '/')) }
+    try { $pack.WriteEntry($one.FullName, $one.FullName.Substring($work.Length + 1).Replace('\', '/')); $any = $true }
     catch { $left = $true }  # still in use
 }
 $pack.Dispose()
@@ -81,4 +90,4 @@ Send-Frame ([Text.Encoding]::UTF8.GetBytes((@{
     exitCode = $(if ($late -or -not $code.HasExited) { 1 } else { $code.ExitCode })
     late = $late; seconds = [Math]::Round($took, 1); output = $said; left = $left
 } | ConvertTo-Json -Compress)))
-Send-Frame $back.ToArray()
+Send-Frame $(if ($any) { $back.ToArray() } else { [byte[]]::new(0) })

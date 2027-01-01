@@ -61,7 +61,7 @@ func TestRealWindows(t *testing.T) {
 			t.Fatal(err)
 		}
 		said, _ := json.Marshal(res.Output)
-		t.Logf("took %.0f s, the code %.1f: %s", time.Since(began).Seconds(), res.Seconds, said)
+		t.Logf("took %.0f s, the code %.1f, refused %q: %s", time.Since(began).Seconds(), res.Seconds, res.Refused, said)
 		return res
 	}
 

@@ -108,7 +108,9 @@ def qemu(disk, firmware, variables, more=()):
     hyperv = "hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time,hv_vpindex,hv_runtime,hv_synic,hv_stimer,hv_frequencies,hv_reset"
     command = [
         "qemu-system-x86_64", "-nodefaults", "-display", "none", "-name", "windows",
-        "-sandbox", "on,obsolete=deny,elevateprivileges=deny,resourcecontrol=deny",
+        # Not elevateprivileges=deny: that kills the script "way", which QEMU starts
+        # in a session of its own. There's nothing to elevate to in here anyway.
+        "-sandbox", "on,obsolete=deny,resourcecontrol=deny",
         "-machine", "type=q35,accel=kvm,smm=off,vmport=off,hpet=off,graphics=off,dump-guest-core=off",
         "-cpu", f"host,migratable=no,l3-cache=on,vmx=off,svm=off,arch-capabilities=off,{hyperv}",
         "-smp", f"{cpus},sockets=1,cores={cpus},threads=1", "-m", f"{memory}M",
@@ -164,6 +166,7 @@ def load_run():
     return run
 
 
+EMPTY = bytes(1024)  # a tar with nothing in it
 RESERVED = {"con", "prn", "aux", "nul", "conin$", "conout$", *(f"{p}{n}" for p in ("com", "lpt") for n in "123456789\u00b9\u00b2\u00b3")}
 
 
@@ -207,6 +210,8 @@ def unpacked(data, sent, stays, whole):
 
     What was sent and isn't there any more was deleted, unless not everything came back.
     """
+    if not data:  # an empty folder
+        data = EMPTY
     try:
         with tarfile.open(fileobj=io.BytesIO(data)) as back:
             all_of_it = back.getmembers()
