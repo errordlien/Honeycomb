@@ -4,7 +4,7 @@ It runs in a container from dockur's image, which knows how to install Windows
 without anyone at the keyboard. This gets Windows from Microsoft itself and
 checks it, because dockur goes on to other sites when that fails. Then dockur
 installs it, oem/setup.ps1 sets it up, and a first start the way vm.py does it
-shows that it works. What's in /windows/base is complete once about.json is there.
+shows that it works. On top of that comes a test domain. What's in /windows/base is complete once about.json is there.
 """
 
 import glob
@@ -134,23 +134,26 @@ def firmware(kind):
     return found[0]
 
 
-def settle():
-    """Starts it the way vm.py does. Gives what Windows says about itself."""
-    machine = vm.qemu(f"{NEW}/data.qcow2", firmware("rom"), firmware("vars"), vm.NETWORK)
+def start(disk, script):
+    """Starts Windows the way vm.py does, and runs a script that switches it off at the end. Gives what that says."""
+    heard = f"{NEW}/heard"
+    machine = vm.qemu(disk, firmware("rom"), firmware("vars"), ("-serial", f"file:{heard}", *vm.NETWORK))
     try:
         port = vm.Port(vm.TOLD)
         port.read(time.monotonic() + 30 * 60)
-        port.send(vm.script("settle.ps1"), time.monotonic() + 60)
-        about = json.loads(port.read(time.monotonic() + 10 * 60))
+        port.send(vm.script(script), time.monotonic() + 60)
+        about = json.loads(port.read(time.monotonic() + 30 * 60))
         if "broken" in about:
             raise Failed(f"Windows was installed, but something is wrong with it: {about['broken']}")
         machine.wait(10 * 60)
         return about
     except (vm.Gone, TimeoutError, ValueError, subprocess.TimeoutExpired) as e:
-        raise Failed(f"Windows was installed, but doesn't start in the sandbox ({type(e).__name__})")
+        raise Failed(f"Windows was installed, but doesn't start in the sandbox ({script}, {type(e).__name__})")
     finally:
         machine.kill()
         machine.wait()
+        with open(heard, errors="replace") as f:
+            print(f.read(), flush=True)
 
 
 def main():
@@ -168,12 +171,19 @@ def main():
     tell("building", "Installing Windows. This part takes longest")
     install()
     tell("building", "Starting Windows for the first time")
-    about = settle()
+    os.rename(f"{NEW}/data.qcow2", f"{NEW}/disk.qcow2")
+    about = start(f"{NEW}/disk.qcow2", "settle.ps1")
     about["built"] = int(time.time())
+    # What the domain adds, on top of the other. It finds that by its name in the same folder.
+    tell("building", "Making a test domain")
+    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-b", "disk.qcow2", "-F", "qcow2", f"{NEW}/domain.qcow2"], check=True)
+    start(f"{NEW}/domain.qcow2", "domain.ps1")
+    tell("building", "Filling the test domain")
+    about |= start(f"{NEW}/domain.qcow2", "people.ps1")
     if os.path.isdir(BASE):
         shutil.rmtree(BASE)
     os.makedirs(BASE, 0o755)
-    for old, name in ((f"{NEW}/data.qcow2", "disk.qcow2"), (firmware("rom"), "firmware.rom"), (firmware("vars"), "firmware.vars")):
+    for old, name in ((f"{NEW}/disk.qcow2", "disk.qcow2"), (f"{NEW}/domain.qcow2", "domain.qcow2"), (firmware("rom"), "firmware.rom"), (firmware("vars"), "firmware.vars")):
         os.replace(old, f"{BASE}/{name}")
         os.chmod(f"{BASE}/{name}", 0o644)
     with open(f"{BASE}/about.json", "w") as f:

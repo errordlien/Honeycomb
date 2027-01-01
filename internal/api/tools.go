@@ -49,7 +49,7 @@ func (s *Server) runCode(w http.ResponseWriter, r *http.Request, user string) {
 		return
 	}
 	conn.SetReadDeadline(time.Time{})
-	if job.System == sandbox.Windows && !s.Settings.Get().Tools.SandboxWindows {
+	if job.OnWindows() && !s.Settings.Get().Tools.SandboxWindows {
 		clientErr(w, http.StatusForbidden, "M_FORBIDDEN", "this server has no Windows to run code on. Its admin can turn that on under AI tools")
 		return
 	}
@@ -66,7 +66,7 @@ func (s *Server) runCode(w http.ResponseWriter, r *http.Request, user string) {
 	defer close(done)
 	started := func() {
 		about := []string{job.Language}
-		if job.System == sandbox.Windows {
+		if job.OnWindows() {
 			about[0] += " on Windows"
 		}
 		for _, site := range job.Sites {

@@ -30,8 +30,12 @@ import (
 // Starting takes a while, so after a run the next copy is started already, and
 // waits some minutes for someone to need it.
 
-// Windows is Job.System for this.
-const Windows = "windows"
+// Windows is Job.System for this, and WindowsDomain for the one that's the
+// server of a test domain with made-up people in it.
+const (
+	Windows       = "windows"
+	WindowsDomain = "windows-domain"
+)
 
 //go:embed windows
 var windowsFiles embed.FS
@@ -76,6 +80,7 @@ func (r *Runner) UseWindows(local, host string) { r.windows.local, r.windows.hos
 type vm struct {
 	gate
 	name, id string
+	domain   bool
 	timer    *time.Timer
 }
 
@@ -90,6 +95,8 @@ type WindowsState struct {
 	// Name is which Windows it is.
 	Name    string   `json:"name,omitempty"`
 	Modules []string `json:"modules,omitempty"`
+	// Domain is the test domain's name. One installed by an older Honeycomb has none.
+	Domain string `json:"domain,omitempty"`
 	// Until is when Microsoft's evaluation ends, and Ended whether it has.
 	Until time.Time `json:"until,omitzero"`
 	Ended bool      `json:"ended,omitempty"`
@@ -103,12 +110,14 @@ func (r *Runner) WindowsNow(ctx context.Context) WindowsState {
 	}
 	var about struct {
 		Windows string
+		Domain  string
 		Modules []string
 		Minutes int64
 		Built   int64
 	}
 	if data, err := os.ReadFile(filepath.Join(r.windows.local, "base", "about.json")); err == nil && json.Unmarshal(data, &about) == nil {
 		s.Name, s.Modules = strings.TrimPrefix(about.Windows, "Microsoft "), about.Modules
+		s.Domain = about.Domain
 		if about.Minutes > 0 { // none for a licensed one
 			s.Until = time.Unix(about.Built, 0).Add(time.Duration(about.Minutes) * time.Minute)
 			s.Ended = time.Now().After(s.Until)
@@ -301,15 +310,19 @@ func vmEnv(memory int) []string {
 
 // startVM starts a copy of Windows. It doesn't wait until that's ready: the copy
 // finds its job by itself once it is.
-func (r *Runner) startVM(ctx context.Context) (_ *vm, err error) {
+func (r *Runner) startVM(ctx context.Context, domain bool) (_ *vm, err error) {
 	w := &r.windows
 	memory, err := vmMemory()
 	if err != nil {
 		return nil, err
 	}
 	name := settings.RandomString(16)
-	v := &vm{name: name, gate: gate{network: "honeycomb-run-" + name}}
+	v := &vm{name: name, domain: domain, gate: gate{network: "honeycomb-run-" + name}}
 	dir := filepath.Join(r.local, name)
+	disk := "disk"
+	if domain {
+		disk = "domain"
+	}
 	defer func() {
 		if err != nil {
 			r.stopVM(ctx, v)
@@ -340,7 +353,7 @@ func (r *Runner) startVM(ctx context.Context) (_ *vm, err error) {
 		Name:       "honeycomb-run-" + name,
 		Image:      windowsImage(),
 		Entrypoint: []string{"/usr/bin/tini", "-s", "--", "python3", "-I", "/opt/honeycomb/vm.py"},
-		Env:        vmEnv(memory),
+		Env:        append(vmEnv(memory), "DISK="+disk),
 		Labels:     labels(),
 		Binds: []string{
 			filepath.Join(r.host, name, "in") + ":/in:ro",
@@ -383,8 +396,8 @@ func (r *Runner) stopVM(ctx context.Context, v *vm) {
 	os.RemoveAll(filepath.Join(r.local, v.name))
 }
 
-// takeSpare gives the copy that's waiting, if it still is.
-func (r *Runner) takeSpare(ctx context.Context) *vm {
+// takeSpare gives the copy that's waiting, if it still is and is the right kind.
+func (r *Runner) takeSpare(ctx context.Context, domain bool) *vm {
 	w := &r.windows
 	w.mu.Lock()
 	v := w.spare
@@ -394,15 +407,16 @@ func (r *Runner) takeSpare(ctx context.Context) *vm {
 		return nil
 	}
 	v.timer.Stop()
-	if info, err := r.docker.Inspect(ctx, v.id); err != nil || !info.State.Running {
+	if info, err := r.docker.Inspect(ctx, v.id); v.domain != domain || err != nil || !info.State.Running {
 		r.stopVM(ctx, v)
 		return nil
 	}
 	return v
 }
 
-// makeSpare starts a copy for the next run, unless Windows was turned off since era.
-func (r *Runner) makeSpare(era int) {
+// makeSpare starts a copy for the next run, unless Windows was turned off since
+// era. The next run most likely needs the same kind.
+func (r *Runner) makeSpare(era int, domain bool) {
 	w := &r.windows
 	w.mu.Lock()
 	over := w.era != era
@@ -412,7 +426,7 @@ func (r *Runner) makeSpare(era int) {
 	}
 	ctx, done := context.WithTimeout(context.Background(), time.Minute)
 	defer done()
-	v, err := r.startVM(ctx)
+	v, err := r.startVM(ctx, domain)
 	if err != nil {
 		log.Printf("Sandbox: couldn't start Windows for the next run: %v", err)
 		return
@@ -461,13 +475,16 @@ func (r *Runner) inWindows(ctx context.Context, job Job, kept *folder) (*answer,
 		return nil, BadRequest("the evaluation of Windows on this server has ended. Its admin can install it again under AI tools")
 	case !s.Ready:
 		return nil, BadRequest("there's no Windows on this server yet")
+	case job.System == WindowsDomain && s.Domain == "":
+		return nil, BadRequest("the Windows on this server has no test domain. Its admin can install it again under AI tools")
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(job.Seconds)*time.Second+bootFor+2*time.Minute)
 	defer cancel()
-	v := r.takeSpare(ctx)
+	domain := job.System == WindowsDomain
+	v := r.takeSpare(ctx, domain)
 	if v == nil {
 		var err error
-		if v, err = r.startVM(ctx); errors.Is(err, docker.ErrNotFound) {
+		if v, err = r.startVM(ctx, domain); errors.Is(err, docker.ErrNotFound) {
 			return nil, errDownloading
 		} else if err != nil {
 			var bad BadRequest
@@ -483,7 +500,7 @@ func (r *Runner) inWindows(ctx context.Context, job Job, kept *folder) (*answer,
 	w.mu.Unlock()
 	defer func() {
 		r.stopVM(ctx, v)
-		go r.makeSpare(era)
+		go r.makeSpare(era, domain)
 	}()
 	if len(job.Sites) > 0 {
 		if err := r.putGate(ctx, &v.gate, v.name, job.Sites); err != nil {

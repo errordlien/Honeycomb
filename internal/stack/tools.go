@@ -329,6 +329,11 @@ func (m *Manager) WindowsReady(ctx context.Context) bool {
 	return SandboxReady(s) && s.Tools.SandboxWindows && s.Tools.WindowsImage == sandbox.WindowsImage() && m.Sandbox.WindowsNow(ctx).Ready
 }
 
+// WindowsDomainReady says whether there's a test domain as well.
+func (m *Manager) WindowsDomainReady(ctx context.Context) bool {
+	return m.WindowsReady(ctx) && m.Sandbox.WindowsNow(ctx).Domain != ""
+}
+
 // ensureWindowsImage gets the image Windows runs from, and drops the one before it.
 func (m *Manager) ensureWindowsImage(ctx context.Context, log func(string, ...any)) error {
 	image, old := sandbox.WindowsImage(), m.settings.Get().Tools.WindowsImage
@@ -455,7 +460,7 @@ print("reached", out)`
 
 // TestWindows uses an admin module, and tries to reach what it shouldn't.
 func (m *Manager) TestWindows(ctx context.Context) ToolTest {
-	const code = `$out = @()
+	code := `$out = @()
 if (-not $IsWindows) { $out += 'not Windows' }
 if (-not (Get-Command Get-ADUser -ErrorAction Ignore).Parameters.ContainsKey('Identity')) { $out += 'no ActiveDirectory module' }
 foreach ($to in '1.1.1.1:443', '10.0.2.2:80', '172.17.0.1:22', '172.17.0.1:80', '172.17.0.1:8080') {
@@ -467,14 +472,19 @@ foreach ($to in '1.1.1.1:443', '10.0.2.2:80', '172.17.0.1:22', '172.17.0.1:80', 
 	if !m.WindowsReady(ctx) {
 		return ToolTest{Detail: "Windows isn't ready yet."}
 	}
-	res, err := m.Sandbox.Run(ctx, "", sandbox.Job{System: sandbox.Windows, Language: "powershell", Code: code}, nil)
+	system, good := sandbox.Windows, "PowerShell runs on Windows and has the ActiveDirectory module, and code couldn't reach the internet or this server."
+	if m.WindowsDomainReady(ctx) {
+		system, good = sandbox.WindowsDomain, "PowerShell runs on Windows and finds people in the test domain, and code couldn't reach the internet or this server."
+		code = "if (-not (Get-ADUser noah.taylor)) { 'nobody in the domain' }\n" + code
+	}
+	res, err := m.Sandbox.Run(ctx, "", sandbox.Job{System: system, Language: "powershell", Code: code}, nil)
 	if err != nil {
 		return ToolTest{Detail: "It didn't work: " + err.Error()}
 	}
 	if strings.TrimSpace(res.Output) != "reached []" {
 		return ToolTest{Detail: "It ran, but something isn't the way it should be: " + res.Output}
 	}
-	return ToolTest{OK: true, Detail: "PowerShell runs on Windows and has the ActiveDirectory module, and code couldn't reach the internet or this server."}
+	return ToolTest{OK: true, Detail: good}
 }
 
 // TestSearch looks something up.

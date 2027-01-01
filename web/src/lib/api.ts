@@ -292,6 +292,8 @@ export interface ToolsInfo {
     detail?: string;
     name?: string;
     modules?: string[];
+    /** The test domain. Missing if Windows was installed before there was one. */
+    domain?: string;
     /** When Microsoft's evaluation ends. */
     until?: string;
     ended?: boolean;

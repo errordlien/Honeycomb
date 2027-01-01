@@ -234,7 +234,7 @@ def unpacked(data, sent, stays, whole):
 
 def main():
     smaller_rights()
-    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-b", "/base/disk.qcow2", "-F", "qcow2", "/storage/disk.qcow2"], check=True, stdout=sys.stderr)
+    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-b", f"/base/{os.environ['DISK']}.qcow2", "-F", "qcow2", "/storage/disk.qcow2"], check=True, stdout=sys.stderr)
     shutil.copyfile("/base/firmware.vars", "/storage/firmware.vars")
     machine = qemu("/storage/disk.qcow2", "/base/firmware.rom", "/storage/firmware.vars", ("-no-reboot", *NETWORK))
     watch = Watch(machine, "/storage/disk.qcow2")
