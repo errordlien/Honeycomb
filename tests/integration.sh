@@ -429,8 +429,8 @@ assert b["health"]=="healthy" and b["prefix"]=="whatsappwork_", b
   monitored '[e["kind"] for e in d["events"]]' | grep -q rebuilt || fail "the rebuild isn't in the log"
   # It still runs, but doesn't answer any more.
   sudo kill -STOP "$(docker inspect -f '{{.State.Pid}}' honeycomb-bridge-whatsapp)"
-  for _ in $(seq 1 60); do [ "$(monitored 'w["restarts"], w["status"]')" = "(1, 'ok')" ] && break; sleep 5; done
-  monitored 'w["restarts"], w["status"], d["events"][0]["kind"]' | tee /dev/stderr | grep -q "(1, 'ok', 'restarted')" || fail "the hung bridge wasn't restarted"
+  for _ in $(seq 1 60); do [ "$(monitored 'w["restarts"], w["status"]')" = "1 ok" ] && break; sleep 5; done
+  monitored 'w["restarts"], w["status"], d["events"][0]["kind"]' | tee /dev/stderr | grep -qx "1 ok restarted" || fail "the hung bridge wasn't restarted"
 fi
 
 if [ "${SKIP_MAS:-0}" != 1 ]; then
