@@ -98,6 +98,8 @@ jobs:
           cache-to: type=gha,mode=max,scope=sandbox
       - name: Try to get out of the code sandbox
         run: HONEYCOMB_SANDBOX_IMAGE="$SANDBOX" go test -run TestReal -v ./internal/sandbox
+      - name: Keep people's browsers apart
+        run: tests/browser.sh
       - name: Run integration test
         run: tests/integration.sh honeycomb:test
 

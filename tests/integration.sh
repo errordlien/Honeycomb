@@ -286,11 +286,16 @@ print(len(found), len({r for r,_ in found}))'; }
   step "AI tools: the code sandbox and web search"
   RUN='{"language":"python","code":"import pandas as pd\nt = pd.read_csv(\"a.csv\")\nt.to_excel(\"a.xlsx\")\nt.x.sum()","files":[{"name":"a.csv","data":"eAoxCjIK"}]}'
   capi -X POST "$B/_honeycomb/client/v1/sandbox/run" -d "$RUN" | grep -q M_UNRECOGNIZED || fail "code runs while the sandbox is off"
-  for tool in sandbox internet search; do
+  for tool in sandbox internet browser search; do
     result=$(api -X POST "$B/api/tools/$tool/enable" -d '{}' | job_wait); echo "$result"
     [ "$(echo "$result" | tail -1)" = succeeded ] || { docker logs honeycomb-searxng 2>&1 | tail -30; fail "turning $tool on failed"; }
   done
   curl -sS "$B/_honeycomb/client/v1/info" | grep -q '"sandbox":1' || fail "info doesn't offer the sandbox"
+  curl -sS "$B/_honeycomb/client/v1/info" | grep -q '"browser":1' || fail "info doesn't offer the browser"
+  capi -N --max-time 40 -X POST "$B/_honeycomb/client/v1/browser" 2>/dev/null | head -c 12 | grep -q '{"line":"' || fail "no line to the browser"
+  docker ps --format '{{.Names}}' | grep -q honeycomb-browser- || fail "the person's browser isn't running"
+  capi -X DELETE "$B/_honeycomb/client/v1/browser" | grep -q '{}' || fail "couldn't delete what the browser kept"
+  [ -z "$(docker ps -aq --filter label=net.hive.honeycomb.browser)" ] || fail "a browser is left over"
   OUT=$(capi -X POST "$B/_honeycomb/client/v1/sandbox/run" -d "$RUN"); echo "$OUT" | head -c 300; echo
   [ "$(echo "$OUT" | jq_py '" ".join([d["output"].strip()] + [f["name"] for f in d["files"]])')" = "3 a.xlsx" ] || fail "the sandbox answered something else"
   [ -z "$(docker ps -aq --filter label=net.hive.honeycomb.sandbox)" ] || fail "a sandbox is left over"

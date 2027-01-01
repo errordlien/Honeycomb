@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/errordlien/honeycomb/internal/bridges"
+	"github.com/errordlien/honeycomb/internal/browser"
 	"github.com/errordlien/honeycomb/internal/docker"
 	"github.com/errordlien/honeycomb/internal/registry"
 	"github.com/errordlien/honeycomb/internal/render"
@@ -60,6 +61,7 @@ type Docker interface {
 	EnsureNetwork(ctx context.Context, name string) error
 	CreateClosedNetwork(ctx context.Context, name string, labels map[string]string) error
 	ConnectNetwork(ctx context.Context, network, container string, aliases ...string) error
+	DisconnectNetwork(ctx context.Context, network, container string) error
 	RemoveNetwork(ctx context.Context, name string) error
 	Networks(ctx context.Context, label string) ([]string, error)
 	List(ctx context.Context) ([]docker.ContainerSummary, error)
@@ -87,6 +89,8 @@ type Manager struct {
 
 	// Sandbox runs people's code.
 	Sandbox *sandbox.Runner
+	// Browser runs people's browsers.
+	Browser *browser.Runner
 
 	// Registry is asked for new bridge versions.
 	Registry Registry
@@ -96,6 +100,7 @@ type Manager struct {
 func New(d Docker, st *settings.Store, p Paths) *Manager {
 	m := &Manager{docker: d, settings: st, paths: p, HealthTimeout: 3 * time.Minute, Registry: registry.New("honeycomb"), Sandbox: sandbox.New(d, p.local("sandbox"), p.host("sandbox"))}
 	m.Sandbox.UseWindows(p.local("windows"), p.host("windows"))
+	m.Browser = browser.New(d, func() string { return m.Self }, p.local("browsers"), p.host("browsers"))
 	return m
 }
 
