@@ -1,0 +1,71 @@
+name: Windows sandbox
+
+# Installs Windows with this code and runs things in it, which takes most of an
+# hour. So only when something changed that it depends on.
+on:
+  pull_request:
+    paths:
+      - internal/sandbox/**
+      - internal/images/docker-compose.yml
+      - .github/workflows/windows.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows in the code sandbox
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: See if this can change it
+        id: changed
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          [ -z "$BASE" ] || git fetch -q --depth 1 origin "$BASE"
+          # The file with the images has all of Honeycomb's in it.
+          if [ -z "$BASE" ] || ! git diff --quiet "$BASE" HEAD -- internal/sandbox .github/workflows/windows.yml ||
+            git diff "$BASE" HEAD -- internal/images | grep -q '^[+-].*dockurr/windows'; then
+            echo "yes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Nothing here touches Windows."
+          fi
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.changed.outputs.yes
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Make room
+        if: steps.changed.outputs.yes
+        run: |
+          df -h / /mnt; free -g; ls -l /dev/kvm
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h / /mnt
+          big=$(df --output=avail,target / /mnt | tail -n +2 | sort -n | tail -1 | awk '{print $2}')
+          sudo mkdir -p "$big/hive" && sudo chmod 777 "$big/hive"
+          echo "HONEYCOMB_WINDOWS_DIR=$(realpath "$big/hive")" >> "$GITHUB_ENV"
+      # All it takes from the Linux sandbox is the gate.
+      - name: Build the gate
+        if: steps.changed.outputs.yes
+        run: |
+          printf 'FROM python:3.13-slim-trixie\nCOPY internet.py /opt/\nUSER 10001:10001\n' | docker build -q -t gate:test -f - internal/sandbox/image
+          docker compose -f internal/images/docker-compose.yml pull -q windows
+      - name: Install Windows and use it
+        if: steps.changed.outputs.yes
+        run: |
+          go test -c -o /tmp/sandbox.test ./internal/sandbox
+          # What the installer says, as it goes.
+          (until docker logs -f honeycomb-windows-setup 2>&1; do sleep 2; done) | tr '\r' '\n' &
+          sudo env HONEYCOMB_SANDBOX_IMAGE=gate:test HONEYCOMB_WINDOWS_DIR="$HONEYCOMB_WINDOWS_DIR" /tmp/sandbox.test -test.run TestRealWindows -test.v -test.timeout 140m
+      - name: What's there
+        if: failure() && steps.changed.outputs.yes
+        run: |
+          sudo ls -laR "$HONEYCOMB_WINDOWS_DIR" | head -60
+          df -h / /mnt

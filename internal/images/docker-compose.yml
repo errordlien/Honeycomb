@@ -25,6 +25,10 @@ services:
   # Numbered by date. The part after the dash is the commit.
   searxng:
     image: searxng/searxng:2026.12.26-b034a411c
+  # Installs and starts Windows for the code sandbox. After an update, CI
+  # installs Windows with it for real (.github/workflows/windows.yml).
+  windows:
+    image: dockurr/windows:6.06
   bridge-whatsapp:
     image: dock.mau.dev/mautrix/whatsapp:v26.12
   bridge-signal:

@@ -283,6 +283,19 @@ export interface ToolsInfo {
   search: boolean;
   /** The admin's own SearXNG. Empty when Honeycomb runs one. */
   searchUrl: string;
+  /** Whether the admin wants a Windows sandbox. It may still be installing. */
+  windows: boolean;
+  windowsState: {
+    ready: boolean;
+    building: boolean;
+    /** How installing goes, or why it failed. */
+    detail?: string;
+    name?: string;
+    modules?: string[];
+    /** When Microsoft's evaluation ends. */
+    until?: string;
+    ended?: boolean;
+  };
 }
 
 export interface ToolTest {

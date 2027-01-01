@@ -68,40 +68,46 @@ func (r *Runner) openGate(ctx context.Context, name string, sites []string) (_ *
 			r.closeGate(ctx, g)
 		}
 	}()
-	labels := map[string]string{docker.ManagedLabel: "true", label: "true"}
-	if err := r.docker.CreateClosedNetwork(ctx, g.network, labels); err != nil {
+	if err := r.docker.CreateClosedNetwork(ctx, g.network, labels()); err != nil {
 		return nil, err
 	}
+	return g, r.putGate(ctx, g, name, sites)
+}
+
+func labels() map[string]string { return map[string]string{docker.ManagedLabel: "true", label: "true"} }
+
+// putGate starts the gate on a run's network.
+func (r *Runner) putGate(ctx context.Context, g *gate, name string, sites []string) (err error) {
 	allowed, _ := json.Marshal(sites)
 	g.id, err = r.docker.Create(ctx, docker.ContainerSpec{
 		Name:       "honeycomb-gate-" + name,
 		Image:      Image(),
 		Entrypoint: []string{"python", "-I", "/opt/internet.py"},
 		Env:        []string{"SITES=" + string(allowed)},
-		Labels:     labels,
+		Labels:     labels(),
 		Network:    g.network,
 		Restart:    "no",
 		Limits:     &docker.Limits{ReadOnly: true, Memory: gateMemory, CPUs: 1, Pids: 64, LogMB: 1},
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	// Docker's usual network, where none of Honeycomb's services are.
 	if err := r.docker.ConnectNetwork(ctx, "bridge", g.id); err != nil {
-		return nil, err
+		return err
 	}
 	if err := r.docker.Start(ctx, g.id); err != nil {
-		return nil, err
+		return err
 	}
 	info, err := r.docker.Inspect(ctx, g.id)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	// Given to the run as an address, because gVisor can't use Docker's names.
 	if g.ip = info.NetworkSettings.Networks[g.network].IPAddress; g.ip == "" {
-		return nil, fmt.Errorf("the way to the internet has no address")
+		return fmt.Errorf("the way to the internet has no address")
 	}
-	return g, nil
+	return nil
 }
 
 // refused lists the sites the run tried that it wasn't allowed.

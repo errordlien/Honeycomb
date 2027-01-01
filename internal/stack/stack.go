@@ -94,7 +94,9 @@ type Manager struct {
 }
 
 func New(d Docker, st *settings.Store, p Paths) *Manager {
-	return &Manager{docker: d, settings: st, paths: p, HealthTimeout: 3 * time.Minute, Registry: registry.New("honeycomb"), Sandbox: sandbox.New(d, p.local("sandbox"), p.host("sandbox"))}
+	m := &Manager{docker: d, settings: st, paths: p, HealthTimeout: 3 * time.Minute, Registry: registry.New("honeycomb"), Sandbox: sandbox.New(d, p.local("sandbox"), p.host("sandbox"))}
+	m.Sandbox.UseWindows(p.local("windows"), p.host("windows"))
+	return m
 }
 
 // Service describes one managed service for the UI.

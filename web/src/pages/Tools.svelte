@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { followJob, get, post, type Job, type ToolTest, type ToolsInfo } from '../lib/api';
   import JobLog from '../lib/JobLog.svelte';
 
-  type Tool = 'sandbox' | 'internet' | 'search';
+  type Tool = 'sandbox' | 'internet' | 'windows' | 'search';
 
   let info = $state<ToolsInfo | null>(null);
   let job = $state<Job | null>(null);
@@ -22,6 +22,8 @@
       error = (e as Error).message;
     }
   }
+
+  const win = $derived<ToolsInfo['windowsState']>(info?.windowsState ?? { ready: false, building: false });
 
   // What's picked isn't what's in use yet.
   const changed = $derived(info !== null && (own ? address.trim() !== info.searchUrl : info.searchUrl !== ''));
@@ -51,6 +53,12 @@
   }
 
   onMount(load);
+
+  // Windows installs by itself, so this looks how far it is.
+  const look = setInterval(() => info?.windowsState.building && load(), 5000);
+  onDestroy(() => clearInterval(look));
+
+  const day = (at: string) => new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
 </script>
 
 <h1>AI tools</h1>
@@ -119,6 +127,48 @@
     </ul>
     {#if info.sandbox}{@render controls('internet', info.internet, 'internet')}
     {:else}<p class="muted small">Turn the code sandbox on first.</p>{/if}
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <h2 class="grow">Windows sandbox</h2>
+      <span class={['pill', info.windows && win.ready ? 'good' : 'warn']}>
+        {!info.windows ? 'Off' : win.building ? 'Installing' : win.ready ? 'On' : win.ended ? 'Evaluation ended' : 'Not installed'}
+      </span>
+    </div>
+    <p>
+      For PowerShell that only works on Windows, such as the ActiveDirectory, GroupPolicy, DNS, DHCP and Hyper-V modules.
+      It's a Windows Server 2025 in a virtual machine. Swarm uses it only when a job needs it, and Linux for the rest.
+    </p>
+    <ul>
+      <li>Each run gets a fresh copy, which is deleted afterwards. It has the same limits as the Linux sandbox: only that chat's files, and no internet unless the person allows it some sites.</li>
+      <li>It needs virtualisation turned on in the server's BIOS, 45 GB of free disk while it installs and about 10 GB after that.</li>
+      <li>It uses 4 to 8 GB of memory while it runs, depending on what's free. One run at a time. After a run, the next copy waits ready for 15 minutes and then stops.</li>
+      <li>It can check that commands and their parameters exist, and run what doesn't need other servers. There's no domain behind it.</li>
+    </ul>
+    <p class="muted small">
+      This is <a href="https://www.microsoft.com/evalcenter/evaluate-windows-server-2025" target="_blank" rel="noreferrer">Microsoft's free evaluation</a>,
+      downloaded from Microsoft. Installing it means you accept Microsoft's terms for it. It's for trying things out and ends after 180
+      days. Honeycomb stops using it then, until you install it again.
+    </p>
+    {#if info.windows && win.ready}
+      <p>{win.name}{win.until ? `, until ${day(win.until)}` : ''}.</p>
+    {/if}
+    {#if win.detail}
+      <div class={['notice', win.building ? '' : 'bad']}>{win.detail}{win.building ? '. You can leave this page.' : ''}</div>
+    {/if}
+    {#if !info.sandbox}<p class="muted small">Turn the code sandbox on first.</p>
+    {:else if !info.windows}
+      <div class="row"><button class="primary" onclick={() => turn('windows', true)} disabled={job?.state === 'running'}>Install Windows</button></div>
+      <p class="muted small">It downloads about 9 GB, and then takes around half an hour.</p>
+    {:else}
+      <div class="row">
+        {#if win.ready}<button class="primary" onclick={() => test('windows')} disabled={testing !== null}>{testing === 'windows' ? 'Testing…' : 'Test'}</button>{/if}
+        {#if !win.building}<button onclick={() => turn('windows', true)} disabled={job?.state === 'running'}>{win.ready || win.ended ? 'Install it again' : 'Try again'}</button>{/if}
+        <button onclick={() => turn('windows', false)} disabled={job?.state === 'running'}>{win.building ? 'Stop and delete' : 'Turn off and delete Windows'}</button>
+      </div>
+      {#if tests.windows}<div class={['notice', tests.windows.ok ? 'good' : 'bad']}>{tests.windows.detail}</div>{/if}
+    {/if}
   </div>
 
   <div class="card">

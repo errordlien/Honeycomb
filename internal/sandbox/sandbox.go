@@ -3,7 +3,8 @@
 // server's in it, and the container is gone afterwards. Work that takes several
 // runs, like changing a document and looking at the result, can keep its folder
 // for a while. A run can be allowed to reach some sites on the internet;
-// internet.go has how.
+// internet.go has how. What only works on Windows runs in a throwaway virtual
+// machine; windows.go has that.
 package sandbox
 
 import (
@@ -102,6 +103,9 @@ type Job struct {
 	Code     string `json:"code"`
 	Files    []File `json:"files"`
 	Seconds  int    `json:"seconds"` // 60 if left out, or 300 with sites
+	// System is windows for the Windows sandbox, which only takes powershell.
+	// Anything else is Linux.
+	System string `json:"system"`
 	// Sites are the ones on the internet it may reach, by name. Without any it
 	// has no network.
 	Sites []string `json:"sites"`
@@ -144,6 +148,8 @@ type Result struct {
 type answer struct {
 	Result
 	Folder []byte `json:"folder"`
+	// Problem is why Windows couldn't take the job.
+	Problem string `json:"problem"`
 }
 
 // Docker is what it needs of the Docker client.
@@ -176,16 +182,18 @@ type Runner struct {
 	plain bool
 
 	folders folders
+	windows windows
 }
 
 // New keeps files on their way in below local, which Docker knows as host.
 func New(d Docker, local, host string) *Runner {
-	return &Runner{docker: d, local: local, host: host, slots: make(chan struct{}, atOnce), online: make(chan struct{}, onlineAtOnce), mine: map[string]chan struct{}{}, folders: folders{dir: filepath.Join(local, "kept")}}
+	return &Runner{docker: d, local: local, host: host, slots: make(chan struct{}, atOnce), online: make(chan struct{}, onlineAtOnce), mine: map[string]chan struct{}{}, folders: folders{dir: filepath.Join(local, "kept")}, windows: windows{turn: make(chan struct{}, 1)}}
 }
 
 // Clean removes what's left from before Honeycomb last stopped.
 func (r *Runner) Clean(ctx context.Context) {
 	r.folders.clear()
+	r.dropSpare()
 	os.RemoveAll(r.local)
 	all, err := r.docker.List(ctx)
 	if err != nil {
@@ -202,8 +210,12 @@ func (r *Runner) Clean(ctx context.Context) {
 	}
 }
 
-// Forget deletes the folders that were kept for more runs.
-func (r *Runner) Forget() { r.folders.clear() }
+// Forget deletes the folders that were kept for more runs, and the Windows that
+// was waiting for the next one.
+func (r *Runner) Forget() {
+	r.folders.clear()
+	r.dropSpare()
+}
 
 var (
 	nameRe    = regexp.MustCompile(`^[^/\\\x00-\x1f]{1,150}$`)
@@ -215,6 +227,12 @@ func (j *Job) check() error {
 	case "python", "javascript", "bash", "powershell":
 	default:
 		return BadRequest("the language has to be python, javascript, bash or powershell")
+	}
+	switch {
+	case j.System != "" && j.System != "linux" && j.System != Windows:
+		return BadRequest("the system has to be linux or windows")
+	case j.System == Windows && j.Language != "powershell":
+		return BadRequest("the Windows sandbox only runs powershell")
 	}
 	if strings.TrimSpace(j.Code) == "" {
 		return BadRequest("there's no code to run")
@@ -228,6 +246,9 @@ func (j *Job) check() error {
 	usual, most := defaultSeconds, MaxSeconds
 	if len(j.Sites) > 0 {
 		usual, most = defaultSecondsOnline, MaxSecondsOnline
+	}
+	if j.System == Windows {
+		most = MaxSecondsOnline // much there is slow
 	}
 	if j.Seconds <= 0 {
 		j.Seconds = usual
@@ -302,36 +323,58 @@ func (r *Runner) Run(ctx context.Context, user string, job Job, started func()) 
 		return nil, err
 	}
 	defer func() { <-mine }()
-	if len(job.Sites) > 0 {
-		// One each, so nobody takes them all.
-		mine := r.lineOf(user+"\nonline", 1)
-		if err := take(waiting, mine); err != nil {
+	if job.System == Windows {
+		if err := take(waiting, r.windows.turn); err != nil {
 			return nil, err
 		}
-		defer func() { <-mine }()
-		if err := take(waiting, r.online); err != nil {
+		defer func() { <-r.windows.turn }()
+	} else {
+		if len(job.Sites) > 0 {
+			// One each, so nobody takes them all.
+			mine := r.lineOf(user+"\nonline", 1)
+			if err := take(waiting, mine); err != nil {
+				return nil, err
+			}
+			defer func() { <-mine }()
+			if err := take(waiting, r.online); err != nil {
+				return nil, err
+			}
+			defer func() { <-r.online }()
+		}
+		if err := take(waiting, r.slots); err != nil {
 			return nil, err
 		}
-		defer func() { <-r.online }()
+		defer func() { <-r.slots }()
 	}
-	if err := take(waiting, r.slots); err != nil {
-		return nil, err
-	}
-	defer func() { <-r.slots }()
 	if started != nil {
 		started()
 	}
+	run := r.inLinux
+	if job.System == Windows {
+		run = r.inWindows
+	}
+	res, err := run(ctx, job, kept)
+	if err != nil {
+		return nil, err
+	}
+	if kept != nil {
+		if err := kept.save(res.Folder); err != nil {
+			// What it made is still worth having.
+			log.Printf("Sandbox: couldn't keep a folder: %v", err)
+			kept.save(nil) // the one from before is out of date
+			res.Kept = false
+		}
+	}
+	return &res.Result, nil
+}
 
+// inLinux runs a job in a container of its own.
+func (r *Runner) inLinux(ctx context.Context, job Job, kept *folder) (*answer, error) {
 	name := settings.RandomString(16)
 	dir := filepath.Join(r.local, name)
 	defer os.RemoveAll(dir)
-	if err := write(dir, job); err != nil {
-		return nil, fmt.Errorf("couldn't write the code to disk: %w", err)
-	}
-	if kept != nil {
-		if err := kept.lend(filepath.Join(dir, "folder.tgz")); err != nil {
-			return nil, fmt.Errorf("couldn't get the folder from last time: %w", err)
-		}
+	if err := write(dir, job, "", kept); err != nil {
+		return nil, err
 	}
 	// The container stops the code by itself. This is for when it can't.
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(job.Seconds)*time.Second+time.Minute)
@@ -340,10 +383,7 @@ func (r *Runner) Run(ctx context.Context, user string, job Job, started func()) 
 	if len(job.Sites) > 0 {
 		var err error
 		if way, err = r.openGate(ctx, name, job.Sites); err != nil {
-			if errors.Is(err, docker.ErrNotFound) {
-				return nil, errDownloading
-			}
-			return nil, fmt.Errorf("the sandbox couldn't get to the internet: %w", err)
+			return nil, gateProblem(err)
 		}
 		defer r.closeGate(ctx, way)
 	}
@@ -363,17 +403,9 @@ func (r *Runner) Run(ctx context.Context, user string, job Job, started func()) 
 	if err != nil {
 		return nil, fmt.Errorf("the sandbox didn't start: %w", err)
 	}
-	code, err := r.docker.Wait(ctx, id)
-	// A socket proxy hangs up when nothing was said for a while, often ten minutes.
-	for tries := 0; err != nil && ctx.Err() == nil && tries < 3; tries++ {
-		code, err = r.docker.Wait(ctx, id)
-	}
+	out, code, err := r.result(ctx, id)
 	if err != nil {
-		return nil, fmt.Errorf("the sandbox didn't finish: %w", err)
-	}
-	out, err := r.docker.Output(ctx, id, maxReply)
-	if err != nil {
-		return nil, fmt.Errorf("couldn't read what the sandbox made: %w", err)
+		return nil, err
 	}
 	var res answer
 	if json.Unmarshal(out, &res) != nil {
@@ -382,19 +414,35 @@ func (r *Runner) Run(ctx context.Context, user string, job Job, started func()) 
 		}
 		return nil, fmt.Errorf("the sandbox stopped without a result (exit code %d)", code)
 	}
-	if kept != nil {
-		if err := kept.save(res.Folder); err != nil {
-			// What it made is still worth having.
-			log.Printf("Sandbox: couldn't keep a folder: %v", err)
-			kept.save(nil) // the one from before is out of date
-			res.Kept = false
-		}
-	}
 	res.Refused = nil // only the gate knows
 	if way != nil {
 		res.Refused = r.refused(ctx, way)
 	}
-	return &res.Result, nil
+	return &res, nil
+}
+
+func gateProblem(err error) error {
+	if errors.Is(err, docker.ErrNotFound) {
+		return errDownloading
+	}
+	return fmt.Errorf("the sandbox couldn't get to the internet: %w", err)
+}
+
+// result waits for a container to finish, and gives what it wrote and its exit code.
+func (r *Runner) result(ctx context.Context, id string) ([]byte, int, error) {
+	code, err := r.docker.Wait(ctx, id)
+	// A socket proxy hangs up when nothing was said for a while, often ten minutes.
+	for tries := 0; err != nil && ctx.Err() == nil && tries < 3; tries++ {
+		code, err = r.docker.Wait(ctx, id)
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("the sandbox didn't finish: %w", err)
+	}
+	out, err := r.docker.Output(ctx, id, maxReply)
+	if err != nil {
+		return nil, 0, fmt.Errorf("couldn't read what the sandbox made: %w", err)
+	}
+	return out, code, nil
 }
 
 // room is how much memory a run has.
@@ -405,14 +453,32 @@ func room(way *gate) int64 {
 	return memory
 }
 
-// write puts a job where the container can read it. The code runs as a user
-// this server doesn't have, so everyone may read it; the folder above is closed.
-func write(dir string, job Job) error {
+// write puts a job, and the folder from last time, where the container can read
+// them. gate is for Windows, which learns only then where the internet is. The
+// code runs as a user this server doesn't have, so everyone may read it; the
+// folder above is closed.
+func write(dir string, job Job, gate string, kept *folder) error {
+	if err := writeFiles(dir, job, gate); err != nil {
+		return fmt.Errorf("couldn't write the code to disk: %w", err)
+	}
+	if kept != nil {
+		if err := kept.lend(filepath.Join(dir, "folder.tgz")); err != nil {
+			return fmt.Errorf("couldn't get the folder from last time: %w", err)
+		}
+	}
+	return nil
+}
+
+func writeFiles(dir string, job Job, gate string) error {
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return err
 	}
-	about, _ := json.Marshal(map[string]any{"language": job.Language, "seconds": job.Seconds, "keep": job.Session != "", "online": len(job.Sites) > 0, "look": append([]string{}, job.Look...)})
-	files := map[string][]byte{"job.json": about, "code": []byte(job.Code)}
+	about := map[string]any{"language": job.Language, "seconds": job.Seconds, "keep": job.Session != "", "online": len(job.Sites) > 0, "look": append([]string{}, job.Look...)}
+	if gate != "" {
+		about["gate"] = gate
+	}
+	data, _ := json.Marshal(about)
+	files := map[string][]byte{"job.json": data, "code": []byte(job.Code)}
 	for _, f := range job.Files {
 		files[filepath.Join("files", f.Name)] = f.Data
 	}

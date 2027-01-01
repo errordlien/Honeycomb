@@ -288,6 +288,65 @@ func (m *Manager) ensureSandbox(ctx context.Context, log func(string, ...any)) e
 	return err
 }
 
+// EnableWindows installs a Windows Server for code that needs one, which goes on
+// after this returns, or deletes it. It also installs it again.
+func (m *Manager) EnableWindows(ctx context.Context, enabled bool, log func(string, ...any)) error {
+	set := func() error {
+		_, err := m.settings.Update(func(cur *settings.Settings) error { cur.Tools.SandboxWindows = enabled; return nil })
+		return err
+	}
+	if !enabled {
+		if err := set(); err != nil {
+			return err
+		}
+		if err := m.Sandbox.RemoveWindows(ctx); err != nil {
+			return err
+		}
+		if old := m.settings.Get().Tools.WindowsImage; old != "" {
+			if err := m.docker.RemoveImage(ctx, old); err != nil {
+				log("Couldn't remove the image it ran from: %v", err)
+			}
+		}
+		log("The Windows sandbox is off, and Windows is deleted")
+		return nil
+	}
+	if !SandboxReady(m.settings.Get()) {
+		return errors.New("turn the code sandbox on first, and wait for its download")
+	}
+	if err := m.ensureWindowsImage(ctx, log); err != nil {
+		return err
+	}
+	if err := m.Sandbox.BuildWindows(ctx, log); err != nil {
+		return err
+	}
+	log("Windows is being installed. That goes on by itself, and this page says how far it is")
+	return set()
+}
+
+// WindowsReady says whether code can run on Windows now.
+func (m *Manager) WindowsReady(ctx context.Context) bool {
+	s := m.settings.Get()
+	return SandboxReady(s) && s.Tools.SandboxWindows && s.Tools.WindowsImage == sandbox.WindowsImage() && m.Sandbox.WindowsNow(ctx).Ready
+}
+
+// ensureWindowsImage gets the image Windows runs from, and drops the one before it.
+func (m *Manager) ensureWindowsImage(ctx context.Context, log func(string, ...any)) error {
+	image, old := sandbox.WindowsImage(), m.settings.Get().Tools.WindowsImage
+	if err := m.ensureImage(ctx, image, log); err != nil {
+		return err
+	}
+	if old == image {
+		return nil
+	}
+	if old != "" {
+		if err := m.docker.RemoveImage(ctx, old); err != nil {
+			log("Couldn't remove the old image for Windows: %v", err)
+		}
+	}
+	_, err := m.settings.Update(func(cur *settings.Settings) error { cur.Tools.WindowsImage = image; return nil })
+	return err
+}
+
 func (m *Manager) reconcileTools(ctx context.Context, s settings.Settings, log func(string, ...any)) {
 	m.Sandbox.Clean(ctx)
 	if s.Tools.Sandbox {
@@ -295,6 +354,11 @@ func (m *Manager) reconcileTools(ctx context.Context, s settings.Settings, log f
 		go func() {
 			if err := m.ensureSandbox(ctx, log); err != nil {
 				log("Code sandbox: %v", err)
+			}
+			if s.Tools.SandboxWindows {
+				if err := m.ensureWindowsImage(ctx, log); err != nil {
+					log("Windows sandbox: %v", err)
+				}
 			}
 		}()
 	}
@@ -387,6 +451,30 @@ print("reached", out)`
 		return ToolTest{Detail: "It ran, but something isn't the way it should be: " + res.Output}
 	}
 	return ToolTest{OK: true, Detail: "Code reached the one site it was allowed. It couldn't reach another site, or this server."}
+}
+
+// TestWindows uses an admin module, and tries to reach what it shouldn't.
+func (m *Manager) TestWindows(ctx context.Context) ToolTest {
+	const code = `$out = @()
+if (-not $IsWindows) { $out += 'not Windows' }
+if (-not (Get-Command Get-ADUser -ErrorAction Ignore).Parameters.ContainsKey('Identity')) { $out += 'no ActiveDirectory module' }
+foreach ($to in '1.1.1.1:443', '10.0.2.2:80', '172.17.0.1:22', '172.17.0.1:80', '172.17.0.1:8080') {
+    $name, $port = $to -split ':'
+    $try = [Net.Sockets.TcpClient]::new()
+    try { if ($try.ConnectAsync($name, $port).Wait(1500)) { $out += $to } } catch { } finally { $try.Dispose() }
+}
+"reached [$out]"`
+	if !m.WindowsReady(ctx) {
+		return ToolTest{Detail: "Windows isn't ready yet."}
+	}
+	res, err := m.Sandbox.Run(ctx, "", sandbox.Job{System: sandbox.Windows, Language: "powershell", Code: code}, nil)
+	if err != nil {
+		return ToolTest{Detail: "It didn't work: " + err.Error()}
+	}
+	if strings.TrimSpace(res.Output) != "reached []" {
+		return ToolTest{Detail: "It ran, but something isn't the way it should be: " + res.Output}
+	}
+	return ToolTest{OK: true, Detail: "PowerShell runs on Windows and has the ActiveDirectory module, and code couldn't reach the internet or this server."}
 }
 
 // TestSearch looks something up.
