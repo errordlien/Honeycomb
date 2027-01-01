@@ -27,6 +27,7 @@ import (
 	"github.com/errordlien/honeycomb/internal/settings"
 	"github.com/errordlien/honeycomb/internal/stack"
 	"github.com/errordlien/honeycomb/internal/vault"
+	"github.com/errordlien/honeycomb/internal/watch"
 )
 
 // Version is set at build time.
@@ -39,6 +40,7 @@ type Server struct {
 	Jobs     *jobs.Runner
 	AI       *ai.Service
 	Alerts   *alerts.Monitor
+	Watch    *watch.Watch
 	Audit    *audit.Log
 	Vault    *vault.Store
 	UI       fs.FS
@@ -115,6 +117,10 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/bridges/{id}/settings", s.authed(s.applyBridgeOptions))
 	mux.Handle("GET /api/bridges/{id}/provision/{path...}", s.authed(s.provision))
 	mux.Handle("POST /api/bridges/{id}/provision/{path...}", s.authed(s.provision))
+
+	mux.Handle("GET /api/monitor", s.authed(s.monitor))
+	mux.Handle("PUT /api/monitor/recovery", s.authed(s.putRecovery))
+	mux.Handle("POST /api/bridges/{id}/rebuild", s.authed(s.rebuildBridge))
 
 	mux.Handle("PUT /api/alerts", s.authed(s.putAlerts))
 	mux.Handle("POST /api/alerts/test", s.authed(s.testAlert))
@@ -494,7 +500,11 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 func (s *Server) restart(w http.ResponseWriter, r *http.Request) {
 	svc := r.PathValue("svc")
 	s.startJob(w, "Restart "+svc, func(ctx context.Context, log func(string, ...any)) error {
-		return s.Stack.Restart(ctx, svc, log)
+		err := s.Stack.Restart(ctx, svc, log)
+		if id, ok := strings.CutPrefix(svc, stack.BridgeService("")); ok && err == nil {
+			s.Watch.Restarted(id)
+		}
+		return err
 	})
 }
 

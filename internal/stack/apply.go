@@ -568,7 +568,7 @@ func (m *Manager) Revert(ctx context.Context, svc, id string, log func(string, .
 					old.Auth = s.Auth
 				}
 				old.Auth.Enabled, old.Auth.Secrets = s.Auth.Enabled, s.Auth.Secrets
-				old.Push = s.Push
+				old.Push, old.Alerts, old.Recovery = s.Push, s.Alerts, s.Recovery
 				// Calls keep their address and keys; LiveKit's own history
 				// only brings back its config.
 				old.Calls = s.Calls

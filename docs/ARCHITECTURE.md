@@ -14,6 +14,7 @@ Honeycomb is a single Go binary with the web UI built in. It runs in its own con
                              appservices/ (bridge registrations)
             bridges/<id>/    each bridge's config.yaml
             alerts.json      what people were told about their bridges
+            recovery.json    which bridges were restarted, and the Monitor page's log
             sessions.json    who is signed in to Honeycomb (token hashes)
             swarm/           what the assistant keeps, encrypted
             ai/              API key hashes and AI sessions
@@ -36,6 +37,7 @@ Honeycomb is a single Go binary with the web UI built in. It runs in its own con
 | `internal/checks` | DNS, client API, `.well-known`, federation and post-quantum key exchange checks from outside. |
 | `internal/sandbox` | Runs code from chats in containers of their own, and the image they use. |
 | `internal/ai` | AI access: API keys, the OAuth sign-in page, the MCP tools, and the Matrix sessions (with encryption) they use. |
+| `internal/watch` | Live numbers for every bridge, and restarts for ones that stop working. |
 | `internal/alerts` | Notices when a bridge signs someone out or stops, and tells them in a chat. |
 | `internal/hive` | The settings a person's Hive apps share: the format, and joining two copies. |
 | `internal/auth` | Setup token, admin password (bcrypt), sessions, login throttling. |
@@ -86,6 +88,21 @@ Bridge logins go through Honeycomb: `/api/bridges/<id>/provision/v3/...` forward
 - The message carries `net.hive.honeycomb.bridge_alert`: `version`, `bridge`, `title`, `login`, `account`, `problem` (`signed_out`, `needs_action`, `stopped`, `disconnected`, `connected` when it's over, or `test`) and maybe `reason`. Nectar makes its notification from that.
 - mautrix's bots can report lost logins too (`bridge.bridge_status_notices`). Honeycomb turns that off while its own alerts are on. Bridges that already run pick that up the next time their config is written, such as at their next update.
 - Discord and Google Chat forget an account that the network signed out, so there a login that disappears counts as signed out unless it was disconnected through Honeycomb. The bridge's database has the last word, because the bridge can also leave out an account it couldn't connect. Logging out with the bridge's bot raises an alert too.
+
+## Monitor and automatic restarts
+
+`internal/watch` looks at every enabled bridge's container, Synapse's and PostgreSQL's: every 5 seconds while someone has the Monitor page open, every 30 otherwise. It reads Docker's running totals (`stats?one-shot=true`, which answers at once) and works out the rates itself. The last 30 minutes stay in memory for the graphs; `GET /api/monitor?since=` only sends the points a page doesn't have.
+
+It goes by the container alone: running, and ready on `/_matrix/mau/ready`. Signed-out accounts don't change that, so they never cause a restart.
+
+1. **Restart.** After 2 minutes out of order (10 when it was stopped, because Docker starts crashed ones by itself, so somebody did that), the bridge is restarted as a normal job.
+2. **Leave it for a person.** If it isn't healthy after that one restart, it's marked failed and not touched again until it has worked for 10 minutes, a person restarts it, or it gets a new container. So is a bridge that needs more than 3 restarts in 6 hours, and one whose container is gone. What was done is saved before each restart, so restarting Honeycomb doesn't start the count again.
+
+The clock doesn't run while another job does (updates and backups stop things on purpose), while Synapse or PostgreSQL is down (a bridge can't start without them), or while Docker doesn't answer.
+
+`Stack.RebuildBridge` is the second step, and only ever starts from the button on the Monitor page. It downloads the same image again, writes the config anew from settings and overrides, sets the database role and password again, repairs the registration if Synapse has the wrong one, and then replaces the container. The database, the bridge's folder and its settings stay, so nobody has to sign in again.
+
+The admin hears about restarts, crashes and failures in the same chat as the bridge alerts. Failures carry `net.hive.honeycomb.bridge_alert` with the problem `stopped`, and `connected` once it's over; the rest are plain messages. `internal/alerts` leaves stopped bridges out for the admin, who would hear twice otherwise.
 
 ## Sign-in (MAS)
 

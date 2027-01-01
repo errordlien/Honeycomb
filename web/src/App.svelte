@@ -16,6 +16,7 @@
   import AI from './pages/AI.svelte';
   import Users from './pages/Users.svelte';
   import Usage from './pages/Usage.svelte';
+  import Monitor from './pages/Monitor.svelte';
   import Backups from './pages/Backups.svelte';
   import Updates from './pages/Updates.svelte';
   import Portal from './pages/Portal.svelte';
@@ -30,6 +31,7 @@
 
   const nav = [
     { id: 'dashboard', label: 'Dashboard' },
+    { id: 'monitor', label: 'Monitor' },
     { id: 'users', label: 'Users' },
     { id: 'usage', label: 'Usage' },
     { id: 'bridges', label: 'Bridges' },
@@ -137,6 +139,8 @@
       <Tools />
     {:else if page === 'usage'}
       <Usage />
+    {:else if page === 'monitor'}
+      <Monitor />
     {:else if page === 'backups'}
       <Backups />
     {:else if page === 'updates'}
