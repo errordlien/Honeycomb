@@ -86,7 +86,10 @@ try { Invoke-WebRequest https://www.powershellgallery.com -TimeoutSec 10 } catch
 		if res.Output != "2\n" || len(res.Files) != 1 || res.Files[0].Name != "outputs/é.txt" || !res.Kept || !res.Fresh {
 			t.Errorf("%+v", res)
 		}
-		if res = run(Job{Session: session, Code: `Get-Content sub/note.txt; Test-Path 'käse.csv'`}); res.Output != "kept\nTrue\n" || res.Fresh || len(res.Files) != 0 {
+		// N.txt and n.txt are one name to Windows, so one of them stays behind.
+		two := []File{{"N.txt", []byte("big")}, {"n.txt", []byte("small")}}
+		res = run(Job{Session: session, Files: two, Code: `Get-Content sub/note.txt, n.txt; Test-Path 'käse.csv'`})
+		if !strings.HasPrefix(res.Output, "kept\nbig\nTrue\n") || !strings.Contains(res.Output, "names: n.txt. They're still here") || res.Fresh || len(res.Files) != 0 {
 			t.Errorf("%+v", res)
 		}
 	})

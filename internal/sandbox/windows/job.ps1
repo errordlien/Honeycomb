@@ -5,6 +5,8 @@ $work = 'C:\work'
 $run = 'C:\run'
 $null = New-Item -ItemType Directory -Force $work, $run
 
+# Whether some files didn't make it here or back. The ones vm.py has stay, then.
+$left = $false
 $unpack = [Formats.Tar.TarReader]::new([IO.Compression.GZipStream]::new([IO.MemoryStream]::new($folder), [IO.Compression.CompressionMode]::Decompress))
 while ($entry = $unpack.GetNextEntry()) {
     $path = Join-Path $work $entry.Name
@@ -14,7 +16,7 @@ while ($entry = $unpack.GetNextEntry()) {
             $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
             $entry.ExtractToFile($path, $true)
         }
-    } catch { }  # a name that Windows doesn't allow
+    } catch { $left = $true }  # vm.py leaves out names that Windows doesn't allow
 }
 # With a mark in front, so Windows PowerShell reads it as UTF-8 too.
 [IO.File]::WriteAllText("$run\code.ps1", $job.code, [Text.UTF8Encoding]::new($true))
@@ -64,7 +66,6 @@ try {
     $out.Dispose()
 } catch { $said = "[What it printed couldn't be read: $_]" }
 
-$left = $false
 $back = [IO.MemoryStream]::new()
 $zip = [IO.Compression.GZipStream]::new($back, [IO.Compression.CompressionLevel]::Fastest, $true)
 $pack = [Formats.Tar.TarWriter]::new($zip, $true)

@@ -14,8 +14,10 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -162,33 +164,67 @@ def load_run():
     return run
 
 
+RESERVED = {"con", "prn", "aux", "nul", "conin$", "conout$", *(f"{p}{n}" for p in ("com", "lpt") for n in "123456789\u00b9\u00b2\u00b3")}
+
+
+def fits(name):
+    """Whether Windows takes this name, and as it is."""
+    try:
+        name.encode()
+    except UnicodeEncodeError:
+        return False
+    return not (re.search(r'[\x00-\x1f<>:"|?*\\]', name) or name[-1] in " ." or name.split(".")[0].rstrip().lower() in RESERVED)
+
+
 def packed():
-    out = io.BytesIO()
+    """The folder for Windows, what's in there, and what stays here because Windows has no such names."""
+    out, sent, stays = io.BytesIO(), [], []
     with tarfile.open(fileobj=out, mode="w:gz", compresslevel=1) as new:
-        for name in sorted(os.listdir("/work")):
-            new.add(f"/work/{name}", name)
-            if out.tell() > FRAME:
-                break
+        for folder, folders, names in os.walk("/work"):
+            there = set()
+            inside, folders[:] = folders[:], []
+            for name in sorted(inside) + sorted(names):
+                path = os.path.join(folder, name)
+                kind = os.lstat(path).st_mode
+                # a.txt and A.txt are the same to Windows.
+                if not fits(name) or name.lower() in there or not (stat.S_ISREG(kind) or stat.S_ISDIR(kind)):
+                    stays.append(path)
+                    continue
+                there.add(name.lower())
+                sent.append(path)
+                new.add(path, os.path.relpath(path, "/work"), recursive=False)
+                if stat.S_ISDIR(kind):
+                    folders.append(name)
+                if out.tell() > FRAME:
+                    raise Problem("the folder is too big to take to Windows. Use fewer or smaller files")
     if len(out.getvalue()) > FRAME:
         raise Problem("the folder is too big to take to Windows. Use fewer or smaller files")
-    return out.getvalue()
+    return out.getvalue(), sent, stays
 
 
-def unpacked(data, clear):
-    """Puts the folder back the way the code left it. It can have put anything in there."""
-    for name in os.listdir("/work"):
-        clear(f"/work/{name}")
+def unpacked(data, sent, stays, whole):
+    """Puts the folder back the way the code left it. It can have put anything in there.
+
+    What was sent and isn't there any more was deleted, unless not everything came back.
+    """
     try:
         with tarfile.open(fileobj=io.BytesIO(data)) as back:
-            for one in back:
-                if one.isfile() or one.isdir():
+            all_of_it = back.getmembers()
+            if whole:
+                for path in reversed(sent):
+                    try:
+                        os.rmdir(path) if os.path.isdir(path) and not os.path.islink(path) else os.unlink(path)
+                    except OSError:
+                        pass  # a folder with something in it that stays
+            for one in all_of_it:
+                if (one.isfile() or one.isdir()) and os.path.join("/work", os.path.normpath(one.name)) not in stays:
                     try:
                         back.extract(one, "/work", filter="data")
-                    except (tarfile.FilterError, ValueError):
-                        continue
+                    except (tarfile.FilterError, ValueError, OSError):
+                        whole = False
     except (OSError, tarfile.TarError, EOFError):
         return False
-    return True
+    return whole
 
 
 def main():
@@ -207,16 +243,20 @@ def main():
                 code = f.read()
             about = {"code": code, "seconds": job["seconds"], "online": job.get("online", False)}
             port.send(json.dumps(about).encode(), time.monotonic() + GRACE)
-            port.send(packed(), time.monotonic() + GRACE)
+            folder, sent, stays = packed()
+            port.send(folder, time.monotonic() + GRACE)
             started = time.monotonic()
             deadline = started + job["seconds"] + GRACE
             answer = json.loads(port.read(deadline))
-            whole = unpacked(port.read(deadline), run.clear)
+            whole = unpacked(port.read(deadline), sent, stays, not answer["left"])
             said = str(answer["output"]).replace("\r\n", "\n")
-            if answer["left"] or not whole:
+            if stays:
+                some = ", ".join(os.path.relpath(path, "/work") for path in stays[:5]) + (f" and {len(stays) - 5} more" if len(stays) > 5 else "")
+                said += f"\n[Not taken to Windows, which can't have files by these names: {some}. They're still here.]\n"
+            if not whole:
                 said += "\n[Not every file it made could be fetched from Windows.]\n"
             # Windows has codes over 2 billion, for programs that crashed.
-            return int(answer["exitCode"]), bool(answer["late"]), float(answer["seconds"]), run.re.sub(r"\x1b\[[0-9;]*m", "", said)
+            return int(answer["exitCode"]), bool(answer["late"]), float(answer["seconds"]), re.sub(r"\x1b\[[0-9;]*m", "", said)
         except (Gone, TimeoutError, ValueError, KeyError, TypeError) as e:
             why = "Windows stopped before the code was done"
             if watch.full:
