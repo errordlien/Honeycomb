@@ -66,7 +66,7 @@ Assume the server can read and change every plain `value`. So a setting is one o
 
 1. **Plain:** harmless if the server reads it or changes it, like the theme.
 2. **Sealed:** secrets, and anything that would do harm if the server changed it. The address a key is sent to belongs in the same sealed value as the key: with a plain address, the server could have the key sent to itself. A tool server's address and an AI's instructions are sealed for the same reason. **Ignore an entry without `sealed` for a setting that's meant to be sealed**, whether it has a plain `value` or nothing at all. To put such a setting back to its default, store a sealed `null`.
-3. **Not synced:** what's about one device (app lock, folders, `localhost` addresses, downloads, notification permissions), and whatever loosens a protection against the server itself, like Nectar's link previews in encrypted chats.
+3. **Not synced:** what's about one device (app lock, folders, downloads, notification permissions, a `localhost` address unless its entry names the devices it's for), and whatever loosens a protection against the server itself, like Nectar's link previews in encrypted chats.
 
 Names of entries are always readable. Use random ids for things people name.
 
@@ -139,4 +139,9 @@ A device that was signed out had the key. If it was lost or stolen, change the s
 
 ### `swarm`
 
-Swarm's own to define. By the rules above its providers, tool servers and instructions are sealed.
+Swarm's own to define. By the rules above its providers, tool servers and instructions are sealed. So are these:
+
+| Name | Value |
+| --- | --- |
+| `provider/<id>` | `name`, `url` and `key`. `on` lists the ids of the devices that can reach a local one; empty means any, which only works for an address that isn't `localhost`, and missing means an older Swarm wrote it, so keep what you had. A `localhost` address needs at least one device in `on`, and is never used on any other. Leave out an entry that has none. `onAt` has when each device was last added, or as a negative number, taken out: join it per device, so two devices changing it at once don't undo each other. `was` lists ids this provider had before it was merged with its double, and only grows. |
+| `hidden/<provider id>` | Models to leave out of pickers: the ones in `names`, or if `all` is true, every one except those. |
