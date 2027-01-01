@@ -31,10 +31,10 @@ WINDOWS = (
     "https://software-static.download.prss.microsoft.com/dbazure/998969d5-f34g-4e03-ac9d-1f9786c66749/26100.32230.260111-0550.lt_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso",
     "7b052573ba7894c9924e3e87ba732ccd354d18cb75a883efa9b900ea125bfd51",
 )
-POWERSHELL = ("https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/PowerShell-7.6.11-win-x64.zip", "")
+POWERSHELL = ("https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/PowerShell-7.6.11-win-x64.zip", "6be9b24d7675e053209e4c7a388f01524d95c8eb083523b45ee40523d91a463a")
 MODULES = {
-    "PSScriptAnalyzer_1.25.0": ("https://www.powershellgallery.com/api/v2/package/PSScriptAnalyzer/1.25.0", ""),
-    "Pester_6.3.0": ("https://www.powershellgallery.com/api/v2/package/Pester/6.3.0", ""),
+    "PSScriptAnalyzer_1.25.0": ("https://www.powershellgallery.com/api/v2/package/PSScriptAnalyzer/1.25.0", "14e634c828eb98efb9f40b2918ba90f139ed5eccdf663a2a747736d996995d60"),
+    "Pester_6.3.0": ("https://www.powershellgallery.com/api/v2/package/Pester/6.3.0", "cb60972ace947c6f4ca37b4d32fef91b49bfc317bc3a66fddf74d4193fc2a3a2"),
 }
 INSTALL = 90 * 60
 
@@ -89,7 +89,7 @@ def fetch(source, path, what, loud=False):
         while part := f.read(1 << 22):
             h.update(part)
     print(f"Honeycomb: {what} is {h.hexdigest()}", flush=True)
-    if wanted and h.hexdigest() != wanted:
+    if h.hexdigest() != wanted:
         os.remove(path)
         raise Failed(f"{what} isn't the file it should be, so it wasn't used. Try again, and if it happens again, Honeycomb needs an update for it")
 
@@ -142,6 +142,8 @@ def settle():
         port.read(time.monotonic() + 30 * 60)
         port.send(vm.script("settle.ps1"), time.monotonic() + 60)
         about = json.loads(port.read(time.monotonic() + 10 * 60))
+        if "broken" in about:
+            raise Failed(f"Windows was installed, but something is wrong with it: {about['broken']}")
         machine.wait(10 * 60)
         return about
     except (vm.Gone, TimeoutError, ValueError, subprocess.TimeoutExpired) as e:

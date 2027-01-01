@@ -142,7 +142,7 @@
     </p>
     <ul>
       <li>Each run gets a fresh copy, which is deleted afterwards. It has the same limits as the Linux sandbox: only that chat's files, and no internet unless the person allows it some sites.</li>
-      <li>It needs virtualisation turned on in the server's BIOS, 45 GB of free disk while it installs and about 15 GB after that.</li>
+      <li>It needs virtualisation turned on in the server's BIOS, 45 GB of free disk while it installs and about 10 GB after that.</li>
       <li>It uses 4 to 8 GB of memory while it runs, depending on what's free. One run at a time. After a run, the next copy waits ready for 15 minutes and then stops.</li>
       <li>It can check that commands and their parameters exist, and run what doesn't need other servers. There's no domain behind it.</li>
     </ul>

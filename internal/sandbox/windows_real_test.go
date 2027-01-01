@@ -67,7 +67,7 @@ func TestRealWindows(t *testing.T) {
 
 	t.Run("modules", func(t *testing.T) {
 		res := run(Job{Code: `(Get-Command Get-ADUser).Parameters.ContainsKey('Identity')
-foreach ($m in 'GroupPolicy', 'DnsServer', 'DhcpServer', 'Hyper-V', 'PSScriptAnalyzer', 'Pester') { if (-not (Get-Module -ListAvailable $m)) { "no $m" } }
+foreach ($c in 'Get-GPO', 'Get-DnsServerZone', 'Get-DhcpServerv4Scope', 'Get-VM', 'Get-ClusterNode', 'Invoke-ScriptAnalyzer', 'Invoke-Pester') { if (-not (Get-Command $c -WarningAction Ignore -ErrorAction Ignore)) { "no $c" } }
 powershell.exe -NoProfile -Command '"$($PSVersionTable.PSVersion.Major) $((Get-Command Get-GPO).Name)"'
 Set-Content C:\mark 1
 try { Invoke-WebRequest https://www.powershellgallery.com -TimeoutSec 10 } catch { 'no internet' }`})

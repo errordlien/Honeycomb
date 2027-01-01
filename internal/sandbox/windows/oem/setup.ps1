@@ -20,7 +20,7 @@ try {
     [Environment]::SetEnvironmentVariable('POWERSHELL_UPDATECHECK', 'Off', 'Machine')
 
     Say 'adding the admin modules'
-    foreach ($name in 'RSAT-AD-PowerShell', 'GPMC', 'RSAT-DNS-Server', 'RSAT-DHCP', 'RSAT-ADCS-Mgmt', 'RSAT-DFS-Mgmt-Con', 'RSAT-FSRM-Mgmt',
+    foreach ($name in 'RSAT-AD-PowerShell', 'GPMC', 'RSAT-DNS-Server', 'RSAT-DHCP',
         'RSAT-Clustering-PowerShell', 'Hyper-V-PowerShell', 'RSAT-RemoteAccess-PowerShell', 'Web-Scripting-Tools', 'UpdateServices-API') {
         try { $null = Install-WindowsFeature $name -WarningAction SilentlyContinue }
         catch { Say "left out $name, $_" }

@@ -33,4 +33,6 @@ function Send-Frame([byte[]] $data) {
 }
 
 Send-Frame ([Text.Encoding]::UTF8.GetBytes('ready'))
-. ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Read-Frame))))
+$script = [scriptblock]::Create([Text.Encoding]::UTF8.GetString((Read-Frame)))
+try { . $script }
+catch { Send-Frame ([Text.Encoding]::UTF8.GetBytes((@{ broken = "$_ $($_.InvocationInfo.PositionMessage)" } | ConvertTo-Json -Compress))) }

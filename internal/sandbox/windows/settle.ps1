@@ -8,7 +8,7 @@ $about = @{
     powershell = $PSVersionTable.PSVersion.ToString()
     licensed = $licence.LicenseStatus -eq 1
     minutes = [long]$licence.GracePeriodRemaining
-    modules = @(Get-Module -ListAvailable | ForEach-Object Name | Sort-Object -Unique)
+    modules = @(Get-Module -ListAvailable -SkipEditionCheck | ForEach-Object Name | Sort-Object -Unique)
 }
 Remove-Item -Recurse -Force C:\OEM, C:\Windows\Temp\*, C:\Windows\SoftwareDistribution\Download\* -ErrorAction Ignore
 Send-Frame ([Text.Encoding]::UTF8.GetBytes(($about | ConvertTo-Json -Compress)))

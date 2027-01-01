@@ -248,6 +248,8 @@ def main():
             started = time.monotonic()
             deadline = started + job["seconds"] + GRACE
             answer = json.loads(port.read(deadline))
+            if "broken" in answer:
+                raise Problem(f"something went wrong in Windows. {answer['broken']}")
             whole = unpacked(port.read(deadline), sent, stays, not answer["left"])
             said = str(answer["output"]).replace("\r\n", "\n")
             if stays:
