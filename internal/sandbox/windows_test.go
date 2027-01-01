@@ -35,7 +35,9 @@ func TestWindows(t *testing.T) {
 	if err != nil || res.Output != "hi" || len(res.Refused) != 0 {
 		t.Fatal(res, err)
 	}
+	f.mu.Lock() // the next copy is being started
 	spec := f.specs[0]
+	f.mu.Unlock()
 	if l := spec.Limits; l == nil || !l.ReadOnly || l.Memory == 0 || !slices.Equal(l.CapAdd, []string{"SETUID", "SETGID"}) ||
 		!slices.Equal(spec.Devices, []string{"/dev/kvm"}) || !strings.HasPrefix(spec.Network, "honeycomb-run-") || len(spec.Ports) != 0 {
 		t.Errorf("%+v", spec)

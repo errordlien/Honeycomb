@@ -401,12 +401,15 @@ func (r *Runner) takeSpare(ctx context.Context) *vm {
 	return v
 }
 
-// makeSpare starts a copy for the next run.
-func (r *Runner) makeSpare() {
+// makeSpare starts a copy for the next run, unless Windows was turned off since era.
+func (r *Runner) makeSpare(era int) {
 	w := &r.windows
 	w.mu.Lock()
-	era := w.era
+	over := w.era != era
 	w.mu.Unlock()
+	if over {
+		return
+	}
 	ctx, done := context.WithTimeout(context.Background(), time.Minute)
 	defer done()
 	v, err := r.startVM(ctx)
@@ -480,12 +483,7 @@ func (r *Runner) inWindows(ctx context.Context, job Job, kept *folder) (*answer,
 	w.mu.Unlock()
 	defer func() {
 		r.stopVM(ctx, v)
-		w.mu.Lock()
-		wanted := w.era == era
-		w.mu.Unlock()
-		if wanted {
-			go r.makeSpare()
-		}
+		go r.makeSpare(era)
 	}()
 	if len(job.Sites) > 0 {
 		if err := r.putGate(ctx, &v.gate, v.name, job.Sites); err != nil {
