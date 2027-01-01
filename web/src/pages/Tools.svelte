@@ -142,9 +142,9 @@
     </p>
     <ul>
       <li>Each run gets a fresh copy, which is deleted afterwards. It has the same limits as the Linux sandbox: only that chat's files, and no internet unless the person allows it some sites.</li>
-      <li>It needs virtualisation turned on in the server's BIOS, 45 GB of free disk while it installs and about 10 GB after that.</li>
+      <li>It needs virtualisation turned on in the server's BIOS, 45 GB of free disk while it installs and about 15 GB after that.</li>
       <li>It uses 4 to 8 GB of memory while it runs, depending on what's free. One run at a time. After a run, the next copy waits ready for 15 minutes and then stops.</li>
-      <li>It can check that commands and their parameters exist, and run what doesn't need other servers. There's no domain behind it.</li>
+      <li>It comes with a test domain, hive.test, with made-up people, groups and computers. Code can look them up and change them, and every run starts with the same ones. It has nothing to do with any domain of yours.</li>
     </ul>
     <p class="muted small">
       This is <a href="https://www.microsoft.com/evalcenter/evaluate-windows-server-2025" target="_blank" rel="noreferrer">Microsoft's free evaluation</a>,
@@ -152,7 +152,8 @@
       days. Honeycomb stops using it then, until you install it again.
     </p>
     {#if info.windows && win.ready}
-      <p>{win.name}{win.until ? `, until ${day(win.until)}` : ''}.</p>
+      <p>{win.name}{win.until ? `, until ${day(win.until)}` : ''}{win.domain ? `, with the test domain ${win.domain}` : ''}.</p>
+      {#if !win.domain}<p class="muted small">This one was installed before there was a test domain. Install it again to get one.</p>{/if}
     {/if}
     {#if win.detail}
       <div class={['notice', win.building ? '' : 'bad']}>{win.detail}{win.building ? '. You can leave this page.' : ''}</div>
@@ -160,7 +161,7 @@
     {#if !info.sandbox}<p class="muted small">Turn the code sandbox on first.</p>
     {:else if !info.windows}
       <div class="row"><button class="primary" onclick={() => turn('windows', true)} disabled={job?.state === 'running'}>Install Windows</button></div>
-      <p class="muted small">It downloads about 9 GB, and then takes around half an hour.</p>
+      <p class="muted small">It downloads about 9 GB, and then takes around three quarters of an hour.</p>
     {:else}
       <div class="row">
         {#if win.ready}<button class="primary" onclick={() => test('windows')} disabled={testing !== null}>{testing === 'windows' ? 'Testing…' : 'Test'}</button>{/if}

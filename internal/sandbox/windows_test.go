@@ -20,7 +20,7 @@ func withWindows(t *testing.T, f *fake, built time.Time) (*Runner, string) {
 	if err := os.MkdirAll(base, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	about := fmt.Sprintf(`{"windows":"Microsoft Windows Server 2025","minutes":%d,"built":%d}`, 180*24*60, built.Unix())
+	about := fmt.Sprintf(`{"windows":"Microsoft Windows Server 2025","domain":"hive.test","minutes":%d,"built":%d}`, 180*24*60, built.Unix())
 	if err := os.WriteFile(filepath.Join(base, "about.json"), []byte(about), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -58,8 +58,24 @@ func TestWindows(t *testing.T) {
 	if !waiting() {
 		t.Fatal("no copy for the next run")
 	}
+	// One without a domain is no use to a job that needs one.
+	job.System = WindowsDomain
+	if _, err := r.Run(t.Context(), "@a:x", job, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	if got := f.specs[2].Env; !slices.Contains(spec.Env, "DISK=disk") || !slices.Contains(got, "DISK=domain") {
+		t.Error("started with", spec.Env, got)
+	}
+	f.mu.Unlock()
+	for range 200 {
+		if waiting() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	r.Forget()
-	if f.mu.Lock(); len(f.networks) != 0 || len(f.removed) < 2 {
+	if f.mu.Lock(); len(f.networks) != 0 || len(f.removed) < 4 {
 		t.Error("left over:", f.networks, f.removed)
 	}
 	f.mu.Unlock()

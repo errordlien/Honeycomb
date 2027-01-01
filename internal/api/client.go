@@ -83,7 +83,9 @@ func (s *Server) clientInfo(w http.ResponseWriter, r *http.Request) {
 		"internet":   on(stack.SandboxReady(st) && st.Tools.SandboxInternet),
 		// "windows" is runs having "system": "windows".
 		"windows": on(s.Stack.WindowsReady(r.Context())),
-		"search":  on(st.Tools.Search),
+		// "windowsDomain" is "windows-domain", which has a test domain too.
+		"windowsDomain": on(s.Stack.WindowsDomainReady(r.Context())),
+		"search":        on(st.Tools.Search),
 	})
 }
 

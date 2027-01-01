@@ -54,7 +54,9 @@ func TestRealWindows(t *testing.T) {
 	})
 	run := func(job Job) *Result {
 		t.Helper()
-		job.System, job.Language = Windows, "powershell"
+		if job.Language = "powershell"; job.System == "" {
+			job.System = Windows
+		}
 		began := time.Now()
 		res, err := r.Run(t.Context(), "@a:x", job, nil)
 		if err != nil {
@@ -80,6 +82,13 @@ try { Invoke-WebRequest https://www.powershellgallery.com -TimeoutSec 10 } catch
 			t.Errorf("%+v", res)
 		}
 	})
+	t.Run("starts every time", func(t *testing.T) {
+		for range 12 {
+			if res := run(Job{Code: `1`}); res.Output != "1\n" {
+				t.Errorf("%+v", res)
+			}
+		}
+	})
 	t.Run("files", func(t *testing.T) {
 		const session = "windows-0123456789"
 		res := run(Job{Session: session, Files: []File{{"käse.csv", []byte("a,b\n1,2\n")}}, Code: `(Import-Csv 'käse.csv').b; New-Item -ItemType Directory sub | Out-Null; 'kept' > sub/note.txt; 'for you' > outputs/é.txt`})
@@ -103,6 +112,24 @@ foreach ($to in '1.1.1.1', '10.0.2.2', '172.17.0.1') { foreach ($port in 22, 80,
     try { if ($try.ConnectAsync($to, $port).Wait(1000)) { "reached ${to}:$port" } } catch { }
 } }`})
 		if res.Output != "Connect-MgGraph\n200\nnot that one\n" || strings.Join(res.Refused, " ") != "example.com" {
+			t.Errorf("%+v", res)
+		}
+	})
+	t.Run("domain", func(t *testing.T) {
+		res := run(Job{System: WindowsDomain, Code: `(Get-ADDomain).DNSRoot
+(Get-ADUser noah.taylor -Properties Department, Manager).Department
+@(Get-ADGroupMember 'VPN users').Count
+@(Get-ADUser -Filter 'Enabled -eq $false' -SearchBase 'OU=Staff,DC=hive,DC=test').Name
+New-ADUser -Name 'Only Now' -SamAccountName only.now
+(Get-ADUser only.now).Name
+powershell.exe -NoProfile -Command "(Get-GPO 'Lock the screen').DisplayName; (New-GPO Mine).DisplayName; (Resolve-DnsName hive.test -Type SOA).PrimaryServer -like '*.hive.test'"
+(Get-ADGroupMember 'Domain Admins').SamAccountName -contains $env:USERNAME
+try { Invoke-WebRequest https://www.powershellgallery.com -TimeoutSec 10 } catch { 'no internet' }`})
+		if res.ExitCode != 0 || res.Output != "hive.test\nIT\n4\nOliver Rossi\nOnly Now\nLock the screen\nMine\nTrue\nTrue\nno internet\n" {
+			t.Errorf("%+v", res)
+		}
+		res = run(Job{System: WindowsDomain, Code: `@(Get-ADUser -Filter 'Name -eq "Only Now"').Count`})
+		if res.Output != "0\n" {
 			t.Errorf("%+v", res)
 		}
 	})

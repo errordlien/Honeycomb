@@ -103,8 +103,8 @@ type Job struct {
 	Code     string `json:"code"`
 	Files    []File `json:"files"`
 	Seconds  int    `json:"seconds"` // 60 if left out, or 300 with sites
-	// System is windows for the Windows sandbox, which only takes powershell.
-	// Anything else is Linux.
+	// System is windows for the Windows sandbox, or windows-domain for the one
+	// with a test domain. Those only take powershell. Anything else is Linux.
 	System string `json:"system"`
 	// Sites are the ones on the internet it may reach, by name. Without any it
 	// has no network.
@@ -222,6 +222,9 @@ var (
 	sessionRe = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
 )
 
+// OnWindows is whether it runs in the Windows sandbox, with a domain or without.
+func (j *Job) OnWindows() bool { return j.System == Windows || j.System == WindowsDomain }
+
 func (j *Job) check() error {
 	switch j.Language {
 	case "python", "javascript", "bash", "powershell":
@@ -229,9 +232,9 @@ func (j *Job) check() error {
 		return BadRequest("the language has to be python, javascript, bash or powershell")
 	}
 	switch {
-	case j.System != "" && j.System != "linux" && j.System != Windows:
-		return BadRequest("the system has to be linux or windows")
-	case j.System == Windows && j.Language != "powershell":
+	case j.System != "" && j.System != "linux" && !j.OnWindows():
+		return BadRequest("the system has to be linux, windows or windows-domain")
+	case j.OnWindows() && j.Language != "powershell":
 		return BadRequest("the Windows sandbox only runs powershell")
 	}
 	if strings.TrimSpace(j.Code) == "" {
@@ -247,7 +250,7 @@ func (j *Job) check() error {
 	if len(j.Sites) > 0 {
 		usual, most = defaultSecondsOnline, MaxSecondsOnline
 	}
-	if j.System == Windows {
+	if j.OnWindows() {
 		most = MaxSecondsOnline // much there is slow
 	}
 	if j.Seconds <= 0 {
@@ -323,7 +326,7 @@ func (r *Runner) Run(ctx context.Context, user string, job Job, started func()) 
 		return nil, err
 	}
 	defer func() { <-mine }()
-	if job.System == Windows {
+	if job.OnWindows() {
 		if err := take(waiting, r.windows.turn); err != nil {
 			return nil, err
 		}
@@ -350,7 +353,7 @@ func (r *Runner) Run(ctx context.Context, user string, job Job, started func()) 
 		started()
 	}
 	run := r.inLinux
-	if job.System == Windows {
+	if job.OnWindows() {
 		run = r.inWindows
 	}
 	res, err := run(ctx, job, kept)
