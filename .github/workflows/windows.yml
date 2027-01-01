@@ -63,8 +63,8 @@ jobs:
           go test -c -o /tmp/sandbox.test ./internal/sandbox
           sudo env HONEYCOMB_SANDBOX_IMAGE=gate:test HONEYCOMB_WINDOWS_DIR="$HONEYCOMB_WINDOWS_DIR" /tmp/sandbox.test -test.run TestRealWindows -test.v -test.timeout 140m
       - name: What it said
-        if: failure() && steps.changed.outputs.yes
+        if: ${{ !cancelled() && steps.changed.outputs.yes }}
         run: |
-          docker logs --tail 300 honeycomb-windows-setup 2>&1 || true
+          docker logs honeycomb-windows-setup 2>&1 | tail -n 1000 || true
           sudo ls -laR "$HONEYCOMB_WINDOWS_DIR" | head -60
           df -h / /mnt
