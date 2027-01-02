@@ -136,6 +136,20 @@ def firmware(kind):
     return found[0]
 
 
+def ready(port, deadline, heard):
+    """Waits until Windows is there, or has said why it won't be."""
+    while True:
+        try:
+            return port.read(min(time.monotonic() + 5, deadline))
+        except TimeoutError:
+            with open(heard, errors="replace") as f:
+                _, failed, why = f.read().partition("HONEYCOMB: failed, ")
+            if failed:
+                raise Failed(f"Windows was installed, but something is wrong with it: {' '.join(why.split())[:300]}")
+            if time.monotonic() >= deadline:
+                raise
+
+
 def start(disk, script):
     """Starts Windows the way vm.py does, and runs a script that switches it off at the end. Gives what that says."""
     heard = f"{NEW}/heard"
@@ -152,7 +166,7 @@ def start(disk, script):
             began = time.monotonic()
             try:
                 port = vm.Port(vm.TOLD)
-                port.read(began + STUCK)
+                ready(port, began + STUCK, heard)
                 break
             except (vm.Gone, TimeoutError):
                 vm.trouble(machine, time.monotonic() - began)

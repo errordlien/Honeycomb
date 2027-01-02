@@ -19,11 +19,22 @@ try {
         catch { if ($i -gt 400) { throw }; Start-Sleep -Milliseconds 500 }
     }
     Say "the domain is there, $([int]((Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime).TotalSeconds) seconds after the start"
-    $file = "$env:ProgramFiles\Honeycomb\password"
+    $file = "$env:ProgramFiles\Honeycomb\first"
     if (Test-Path $file) {
-        # The account is the domain's now.
+        # The account is the domain's now. Its old password doesn't always come along, so it gets another from the domain itself.
         $task = Get-ScheduledTask Honeycomb
-        $null = Register-ScheduledTask Honeycomb -Force -User 'HIVE\swarm' -Password (Get-Content $file) -RunLevel Highest -Action $task.Actions -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 4 -AllowStartIfOnBatteries)
+        for ($i = 0; ; $i++) {
+            try {
+                $password = [Guid]::NewGuid().ToString('N') + 'aA1!'
+                Set-ADAccountPassword swarm -Reset -NewPassword (ConvertTo-SecureString $password -AsPlainText -Force) -Server localhost
+                $null = Register-ScheduledTask Honeycomb -Force -User 'HIVE\swarm' -Password $password -RunLevel Highest -Action $task.Actions -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 4 -AllowStartIfOnBatteries)
+                break
+            } catch {
+                if ($i -gt 20) { throw }
+                Say "not yet, $_"
+                Start-Sleep 3
+            }
+        }
         Remove-Item $file
     }
     for ($i = 0; (Get-ScheduledTask Honeycomb).State -ne 'Running'; $i++) {
@@ -47,9 +58,7 @@ $first = Get-LocalUser | Where-Object { $_.SID.Value -like '*-500' }
 $first | Set-LocalUser -Password (Protect (New-Secret))
 $null = net.exe user $first.Name /passwordreq:yes
 
-$password = New-Secret
-Set-LocalUser swarm -Password (Protect $password)
-Set-Content "$env:ProgramFiles\Honeycomb\password" $password
+$null = New-Item "$env:ProgramFiles\Honeycomb\first" -Force  # start.ps1 has more to do the first time
 $null = Disable-ScheduledTask Honeycomb
 $null = Register-ScheduledTask 'Honeycomb domain' -User 'S-1-5-18' -RunLevel Highest `
     -Action (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$env:ProgramFiles\Honeycomb\start.ps1`"") `
