@@ -25,6 +25,7 @@
 
   let busy = $derived(job?.state === 'running');
   let typeTitle = (id: string) => info?.catalog.find((t) => t.id === id)?.title ?? id;
+  let retired = (id: string) => info?.catalog.find((t) => t.id === id)?.retired;
   let countOf = (type: string) => info?.bridges.filter((b) => b.type === type).length ?? 0;
 
   async function load() {
@@ -193,6 +194,7 @@
             {:else}· newest{/if}
           {/if}
         </div>
+        {#if retired(b.type)}<div class="small warnline">{retired(b.type)}</div>{/if}
         {#each (info?.problems ?? []).filter((p) => p.bridge === b.id) as p}
           <div class="small warnline">
             {p.name || p.user}{p.name && p.user !== info?.adminUser ? ` (${p.user})` : ''}: {problemText[p.problem]}{p.message ? `. ${p.message}` : ''}
@@ -247,7 +249,7 @@
 <div class="card">
   <h2>Add a bridge</h2>
   <div class="catalog">
-    {#each info?.catalog ?? [] as t (t.id)}
+    {#each info?.catalog.filter((t) => !t.retired) ?? [] as t (t.id)}
       <div class="type">
         <div class="row">
           <strong class="grow">{t.title}</strong>

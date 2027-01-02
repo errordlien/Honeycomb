@@ -37,6 +37,9 @@ type Type struct {
 	LoginHint string `json:"loginHint"`
 	// Note is a caveat the UI shows, if any.
 	Note string `json:"note,omitempty"`
+	// Retired says why nobody can add this bridge any more. Ones already
+	// added keep running, and the UI shows them this.
+	Retired string `json:"retired,omitempty"`
 }
 
 // Catalog lists every bridge Honeycomb supports, in display order.
@@ -133,7 +136,7 @@ var Catalog = []Type{
 		// Honeycomb's own bridge: mautrix has none for WeChat.
 		Image: images.Get("bridge-wechat"), Binary: "/usr/bin/honeycomb-wechat", Releases: Numbered,
 		LoginHint: "Scan a QR code with WeChat on your phone (+, then Scan). It counts as your WeChat computer, so it can sign out WeChat on your desktop.",
-		Note:      "New and barely tested. WeChat forbids unofficial apps and can restrict or ban the account, so try a spare one first. Needs an Intel or AMD computer.",
+		Retired:   "The project it signs in with has stopped, after reports of WeChat restricting accounts. Sign out and remove this bridge.",
 	},
 }
 

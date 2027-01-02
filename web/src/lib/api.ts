@@ -147,6 +147,7 @@ export interface BridgeType {
   version: string;
   loginHint: string;
   note?: string;
+  retired?: string;
   /** Settings the bridge can't start without. */
   setup?: { path: string; label: string; help?: string; kind: 'int' | 'text' | 'bool'; min?: number }[];
 }
