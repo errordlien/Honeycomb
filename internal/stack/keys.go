@@ -42,10 +42,12 @@ type Keys struct {
 
 	// writing is held while the file is being changed, which can wait for the chip.
 	writing sync.Mutex
-	mu      sync.Mutex
-	run     string
-	held    map[string]string
-	ready   bool
+	// saving is for tests, to wait for what Set leaves running.
+	saving sync.WaitGroup
+	mu     sync.Mutex
+	run    string
+	held   map[string]string
+	ready  bool
 	// told is closed once Swarm has said what to hold, since this started.
 	told  chan struct{}
 	isSet bool
@@ -197,7 +199,7 @@ func (k *Keys) Set(ctx context.Context, keys map[string]string) error {
 		close(k.told)
 	}
 	k.mu.Unlock()
-	go k.save(context.WithoutCancel(ctx))
+	k.saving.Go(func() { k.save(context.WithoutCancel(ctx)) })
 	return nil
 }
 

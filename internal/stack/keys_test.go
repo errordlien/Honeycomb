@@ -43,7 +43,7 @@ func put(t *testing.T, k *Keys, keys map[string]string) {
 	if err := k.Set(t.Context(), keys); err != nil {
 		t.Fatal(err)
 	}
-	k.save(t.Context())
+	k.saving.Wait()
 }
 
 func TestKeys(t *testing.T) {
@@ -90,7 +90,7 @@ func TestKeys(t *testing.T) {
 	busy := newKeys(path, chip.ask)
 	busy.Load(t.Context())
 	busy.Set(t.Context(), map[string]string{})
-	busy.save(t.Context())
+	busy.saving.Wait()
 	if st := busy.Get(); !st.Ready || len(st.Keys) != 0 || chip.asked != 3 {
 		t.Error(st, chip.asked)
 	}
