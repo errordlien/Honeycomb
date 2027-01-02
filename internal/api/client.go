@@ -20,6 +20,7 @@ func (s *Server) clientRoutes(mux *http.ServeMux) {
 	mux.Handle("GET "+clientPrefix+"/bridges", s.tokenAuthed(s.clientBridges))
 	mux.Handle("GET "+clientPrefix+"/bridges/{id}/provision/{path...}", s.tokenAuthed(s.provisionAs))
 	mux.Handle("POST "+clientPrefix+"/bridges/{id}/provision/{path...}", s.tokenAuthed(s.provisionAs))
+	mux.Handle("POST "+clientPrefix+"/swarm", s.tokenOnly(s.linkSwarm))
 	s.vaultRoutes(mux)
 	s.toolRoutes(mux)
 }
@@ -88,6 +89,8 @@ func (s *Server) clientInfo(w http.ResponseWriter, r *http.Request) {
 		"search":        on(st.Tools.Search),
 		// "browser" is a web browser of the person's own on this server.
 		"browser": on(stack.BrowserReady(st)),
+		// "swarm" is an assistant that does the work of the Swarm app.
+		"swarm": on(st.Swarm.Enabled),
 	})
 }
 

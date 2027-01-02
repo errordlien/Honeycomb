@@ -187,6 +187,7 @@ type ContainerSpec struct {
 	Restart     string   // unless-stopped by default
 	AutoRemove  bool
 	Devices     []string `json:",omitempty"` // the host's, such as /dev/kvm, under the same name
+	Talks       bool     `json:",omitempty"` // it's used with Converse, and Docker keeps nothing of what it says
 	Limits      *Limits  `json:",omitempty"` // nil for services Honeycomb trusts with Docker's defaults
 }
 
@@ -276,6 +277,9 @@ func (c *Client) Create(ctx context.Context, spec ContainerSpec) (string, error)
 			hostConfig["Runtime"] = l.Runtime
 		}
 	}
+	if spec.Talks {
+		hostConfig["LogConfig"] = map[string]any{"Type": "none"}
+	}
 	if restart != "" {
 		hostConfig["RestartPolicy"] = map[string]any{"Name": restart}
 	}
@@ -285,6 +289,9 @@ func (c *Client) Create(ctx context.Context, spec ContainerSpec) (string, error)
 		"Labels":       spec.Labels,
 		"ExposedPorts": exposed,
 		"HostConfig":   hostConfig,
+	}
+	if spec.Talks {
+		body["OpenStdin"], body["StdinOnce"], body["AttachStdin"], body["AttachStdout"] = true, true, true, true
 	}
 	if spec.Cmd != nil {
 		body["Cmd"] = spec.Cmd
@@ -348,6 +355,7 @@ type ContainerInfo struct {
 	Created string
 	Config  struct {
 		Image  string
+		Env    []string
 		Labels map[string]string
 	}
 	// Mounts and networks are read when importing an existing server.
@@ -449,6 +457,50 @@ func (c *Client) Output(ctx context.Context, id string, limit int64) ([]byte, er
 		return nil, fmt.Errorf("it wrote more than %d MB", limit>>20)
 	}
 	return []byte(out), err
+}
+
+// Converse starts a container made with Talks, and gives it input. What it
+// returns waits for all it writes back, up to limit. Neither touches the disk.
+func (c *Client) Converse(ctx context.Context, id string, input []byte, limit int64) (func() ([]byte, error), error) {
+	path := "/containers/" + id + "/attach"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+path+"?stream=1&stdin=1&stdout=1", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "tcp")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("docker POST %s: %w", path, err)
+	}
+	line, ok := resp.Body.(io.ReadWriteCloser)
+	if resp.StatusCode != http.StatusSwitchingProtocols || !ok {
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusNotFound {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("docker POST %s: HTTP %d, where a line to the container was expected", path, resp.StatusCode)
+	}
+	if err := c.Start(ctx, id); err != nil {
+		line.Close()
+		return nil, err
+	}
+	// From here on it's a plain connection, which the context doesn't end by itself.
+	stop := context.AfterFunc(ctx, func() { line.Close() })
+	go line.Write(input)
+	return func() ([]byte, error) {
+		defer line.Close()
+		defer stop()
+		// Each piece of up to 16 KB has a header of 8 bytes.
+		out, err := demux(io.LimitReader(line, limit+limit/1024+1024))
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if int64(len(out)) > limit {
+			return nil, fmt.Errorf("it wrote more than %d MB", limit>>20)
+		}
+		return []byte(out), err
+	}, nil
 }
 
 // RemoveImage deletes an image that nothing uses.

@@ -1,6 +1,7 @@
 """Runs one piece of code and says what came of it, as one line of JSON.
 
-/in holds job.json, the code and the files to work on, read-only. The code runs
+/in holds job.json, the code and the files to work on. They come on standard
+input, and /in is memory, so none of it touches the server's disk. The code runs
 in /work, which is memory and disappears with the container. As this is process
 1, code can't stop it, and it can stop everything the code started.
 
@@ -23,6 +24,7 @@ import socket
 import stat
 import subprocess
 import sys
+import struct
 import tarfile
 import threading
 import time
@@ -116,6 +118,14 @@ def remembered():
         return given if isinstance(given, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def receive():
+    """Gets the job: how long it is, and then a tar file."""
+    size = struct.unpack(">Q", sys.stdin.buffer.read(8))[0]
+    with tarfile.open(fileobj=io.BytesIO(sys.stdin.buffer.read(size))) as given:
+        given.extractall(IN, filter="data")
+    os.makedirs(f"{IN}/files", exist_ok=True)
 
 
 def unpack():
@@ -315,4 +325,5 @@ def main(execute=run_here):
 
 
 if __name__ == "__main__":
+    receive()
     main()

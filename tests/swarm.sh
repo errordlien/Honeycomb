@@ -149,6 +149,47 @@ bob -X POST "$B/api/logout-everywhere" -d '{}' >/dev/null
 [ "$(page_code 'api/state?since=')" = 401 ] || fail "the page is still open"
 bob -X POST "$B/api/me/login" -d '{"username":"bob","password":"bob-password-1"}' | grep -q '"user"' || fail "bob can't sign in again"
 
+step "Updates and restarts don't lock anyone out"
+out=$(curl -sS -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' -d '{}' "$B/_honeycomb/client/v1/swarm")
+grep -q '"locked":false' <<<"$out" && grep -q '"theirs":true' <<<"$out" || fail "bob's app can't ask for the assistant: $out"
+curl -sS "$B/_honeycomb/client/v1/info" | grep -q '"swarm":1' || fail "apps aren't told of it"
+[ "$(curl -sS -o /dev/null -w '%{http_code}' "$B/api/swarm/keys")" = 403 ] || fail "anyone gets the keys"
+open_page
+ours() { page "api/$1" -H 'Origin: https://matrix.honeycomb.test' -H 'Content-Type: application/json' -d "$2"; }
+locked() { page 'api/state?since=' | jq_py 'd.get("locked", False)'; }
+opens() { for _ in $(seq 1 40); do [ "$(locked 2>/dev/null)" = False ] && return; sleep 1; done; fail "$1"; }
+SECRET=a-secret-in-bobs-browser-0123456789
+ID=$(ours lock/mine "{\"name\":\"Browser\",\"secret\":\"$SECRET\",\"code\":\"recovery-code-0123456789-abcdef\"}" | jq_py 'd["id"]') || fail "bob can't lock it to the browser"
+opens "it's locked right away"
+keys() { local admin; admin=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' honeycomb-swarm | sed -n 's/^SWARM_ADMIN_TOKEN=//p'); curl -sS -H "Authorization: Bearer $admin" "$B/api/swarm/keys" | jq_py 'len(d["keys"])'; }
+held() { for _ in $(seq 1 60); do [ "$(keys 2>/dev/null)" = 1 ] && return; sleep 1; done; fail "$1"; }
+held "Honeycomb doesn't hold the key"
+root grep -rq "$SECRET" "$DATA/swarm" "$DATA/honeycomb.json" && fail "the key is on the disk"
+docker restart honeycomb-swarm >/dev/null
+opens "it's locked after Swarm restarted"
+# A new Honeycomb gets it from the Swarm that's running, and gives it to the next one.
+docker rm -f honeycomb-it >/dev/null
+docker run -d --name honeycomb-it --network "$NET" -p "127.0.0.1:$PORT:8080" -e DOCKER_HOST=tcp://honeycomb-it-proxy:2375 -v "$DATA:/data" "$IMAGE" >/dev/null
+for _ in $(seq 1 60); do curl -fs "$B/api/state" >/dev/null && break; sleep 1; done
+held "a new Honeycomb wasn't given the key"
+docker restart honeycomb-swarm >/dev/null
+opens "it's locked after both restarted in turn"
+# As after the machine was off. Without a chip it stays locked, until something of bob's opens it.
+if [ ! -e /dev/tpmrm0 ]; then
+  docker stop honeycomb-swarm >/dev/null
+  docker restart honeycomb-it >/dev/null
+  for _ in $(seq 1 60); do curl -fs "$B/api/state" >/dev/null && break; sleep 1; done
+  docker start honeycomb-swarm >/dev/null
+  for _ in $(seq 1 60); do [ -n "$(locked 2>/dev/null)" ] && break; sleep 1; done
+  sleep 5
+  [ "$(locked)" = True ] || fail "it opened with nothing but the disk"
+  ours lock/open "{\"id\":\"$ID\",\"secret\":\"$SECRET\"}" >/dev/null
+  opens "bob's browser doesn't open it"
+  held "Honeycomb doesn't hold the key again"
+fi
+api -X POST "$B/api/login" -d "{\"password\":\"$PW\"}" >/dev/null
+bob -X POST "$B/api/me/login" -d '{"username":"bob","password":"bob-password-1"}' | grep -q '"user"' || fail "bob can't sign in to the new Honeycomb"
+
 step "The home network, on and off"
 job succeeded -X PUT "$B/api/swarm" -d '{"enabled":true,"homeNetwork":true}'
 docker inspect -f '{{.Config.Env}}' honeycomb-swarm | grep -q SWARM_HOME_NETWORK=1 || fail "it isn't allowed"
@@ -177,6 +218,7 @@ done
 for _ in $(seq 1 60); do api "$B/api/swarm" | grep -q '"health":"healthy"' && break; sleep 2; done
 bob -X POST "$B/api/me/login" -d '{"username":"bob","password":"bob-password-1"}' | grep -q '"user"' || fail "bob can't sign in after the restore"
 open_page
+ours lock/open "{\"id\":\"$ID\",\"secret\":\"$SECRET\"}" >/dev/null
 page 'api/state?since=' | grep -qF "$ROOM" || fail "bob's assistant forgot its chat"
 for _ in $(seq 1 30); do docker logs honeycomb-swarm 2>&1 | grep -q "Ready for encrypted chats" && break; sleep 1; done
 docker logs honeycomb-swarm 2>&1 | grep -q "gets a new one" && fail "the assistant lost its identity"

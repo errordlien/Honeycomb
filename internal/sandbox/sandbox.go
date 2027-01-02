@@ -8,22 +8,28 @@
 package sandbox
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"embed"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/errordlien/honeycomb/internal/box"
 	"github.com/errordlien/honeycomb/internal/docker"
 	"github.com/errordlien/honeycomb/internal/settings"
 )
@@ -159,6 +165,7 @@ type Docker interface {
 	Wait(ctx context.Context, id string) (int, error)
 	Remove(ctx context.Context, id string) error
 	Output(ctx context.Context, id string, limit int64) ([]byte, error)
+	Converse(ctx context.Context, id string, input []byte, limit int64) (func() ([]byte, error), error)
 	List(ctx context.Context) ([]docker.ContainerSummary, error)
 	Inspect(ctx context.Context, id string) (*docker.ContainerInfo, error)
 	CreateClosedNetwork(ctx context.Context, name string, labels map[string]string) error
@@ -187,7 +194,7 @@ type Runner struct {
 
 // New keeps files on their way in below local, which Docker knows as host.
 func New(d Docker, local, host string) *Runner {
-	return &Runner{docker: d, local: local, host: host, slots: make(chan struct{}, atOnce), online: make(chan struct{}, onlineAtOnce), mine: map[string]chan struct{}{}, folders: folders{dir: filepath.Join(local, "kept")}, windows: windows{turn: make(chan struct{}, 1)}}
+	return &Runner{docker: d, local: local, host: host, slots: make(chan struct{}, atOnce), online: make(chan struct{}, onlineAtOnce), mine: map[string]chan struct{}{}, folders: folders{dir: filepath.Join(local, "kept"), key: box.NewKey()}, windows: windows{turn: make(chan struct{}, 1)}}
 }
 
 // Clean removes what's left from before Honeycomb last stopped.
@@ -374,9 +381,8 @@ func (r *Runner) Run(ctx context.Context, user string, job Job, started func()) 
 // inLinux runs a job in a container of its own.
 func (r *Runner) inLinux(ctx context.Context, job Job, kept *folder) (*answer, error) {
 	name := settings.RandomString(16)
-	dir := filepath.Join(r.local, name)
-	defer os.RemoveAll(dir)
-	if err := write(dir, job, "", kept); err != nil {
+	input, err := bundle(job, kept)
+	if err != nil {
 		return nil, err
 	}
 	// The container stops the code by itself. This is for when it can't.
@@ -390,7 +396,7 @@ func (r *Runner) inLinux(ctx context.Context, job Job, kept *folder) (*answer, e
 		}
 		defer r.closeGate(ctx, way)
 	}
-	id, err := r.start(ctx, name, way)
+	id, output, err := r.start(ctx, name, way, input)
 	if id != "" {
 		defer func() {
 			clean, done := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
@@ -406,12 +412,16 @@ func (r *Runner) inLinux(ctx context.Context, job Job, kept *folder) (*answer, e
 	if err != nil {
 		return nil, fmt.Errorf("the sandbox didn't start: %w", err)
 	}
-	out, code, err := r.result(ctx, id)
+	out, err := output()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("couldn't read what the sandbox made: %w", err)
 	}
 	var res answer
 	if json.Unmarshal(out, &res) != nil {
+		code, err := r.docker.Wait(ctx, id)
+		if err != nil {
+			return nil, fmt.Errorf("the sandbox didn't finish: %w", err)
+		}
 		if code == 137 {
 			return nil, BadRequest(fmt.Sprintf("the code used more than the %d MB of memory there is, which its files count towards", room(way)>>20))
 		}
@@ -456,26 +466,10 @@ func room(way *gate) int64 {
 	return memory
 }
 
-// write puts a job, and the folder from last time, where the container can read
-// them. gate is for Windows, which learns only then where the internet is. The
-// code runs as a user this server doesn't have, so everyone may read it; the
-// folder above is closed.
-func write(dir string, job Job, gate string, kept *folder) error {
-	if err := writeFiles(dir, job, gate); err != nil {
-		return fmt.Errorf("couldn't write the code to disk: %w", err)
-	}
-	if kept != nil {
-		if err := kept.lend(filepath.Join(dir, "folder.tgz")); err != nil {
-			return fmt.Errorf("couldn't get the folder from last time: %w", err)
-		}
-	}
-	return nil
-}
-
-func writeFiles(dir string, job Job, gate string) error {
-	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
-		return err
-	}
+// jobFiles are what a run finds: what it's to do, the code, the files and the
+// folder from last time. gate is for Windows, which learns only then where the
+// internet is.
+func jobFiles(job Job, gate string, kept *folder) (map[string][]byte, error) {
 	about := map[string]any{"language": job.Language, "seconds": job.Seconds, "keep": job.Session != "", "online": len(job.Sites) > 0, "look": append([]string{}, job.Look...)}
 	if gate != "" {
 		about["gate"] = gate
@@ -483,7 +477,62 @@ func writeFiles(dir string, job Job, gate string) error {
 	data, _ := json.Marshal(about)
 	files := map[string][]byte{"job.json": data, "code": []byte(job.Code)}
 	for _, f := range job.Files {
-		files[filepath.Join("files", f.Name)] = f.Data
+		files["files/"+f.Name] = f.Data
+	}
+	if kept != nil {
+		folder, err := kept.read()
+		if err != nil {
+			return nil, fmt.Errorf("couldn't get the folder from last time: %w", err)
+		}
+		if folder != nil {
+			files["folder.tgz"] = folder
+		}
+	}
+	return files, nil
+}
+
+// bundle packs them for run.py to read, with the length first. That way they
+// never touch the disk.
+func bundle(job Job, kept *folder) ([]byte, error) {
+	files, err := jobFiles(job, "", kept)
+	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	out.Write(make([]byte, 8))
+	pack := tar.NewWriter(&out)
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		if err := pack.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(files[name]))}); err != nil {
+			return nil, err
+		}
+		if _, err := pack.Write(files[name]); err != nil {
+			return nil, err
+		}
+	}
+	if err := pack.Close(); err != nil {
+		return nil, err
+	}
+	binary.BigEndian.PutUint64(out.Bytes(), uint64(out.Len()-8))
+	return out.Bytes(), nil
+}
+
+// write puts a job where Windows' container can read it, which has started long
+// before. The code runs as a user this server doesn't have, so everyone may read
+// it; the folder above is closed.
+func write(dir string, job Job, gate string, kept *folder) error {
+	files, err := jobFiles(job, gate, kept)
+	if err != nil {
+		return err
+	}
+	if err := writeFiles(dir, files); err != nil {
+		return fmt.Errorf("couldn't write the code to disk: %w", err)
+	}
+	return nil
+}
+
+func writeFiles(dir string, files map[string][]byte) error {
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return err
 	}
 	for _, d := range []string{dir, filepath.Join(dir, "files")} {
 		if err := os.Mkdir(d, 0o755); err != nil {
@@ -516,17 +565,19 @@ func (r *Runner) spec(name, runtime string, way *gate) docker.ContainerSpec {
 		Name:    "honeycomb-run-" + name,
 		Image:   Image(),
 		Labels:  map[string]string{docker.ManagedLabel: "true", label: "true"},
-		Binds:   []string{filepath.Join(r.host, name) + ":/in:ro"},
 		Network: network,
 		// The only name it needs. Docker finds no others on a closed network.
 		ExtraHosts: hosts,
 		Restart:    "no",
+		Talks:      true,
 		Limits: &docker.Limits{
 			ReadOnly: true,
-			Tmpfs:    map[string]string{"/work": fmt.Sprintf("rw,nosuid,nodev,%s,size=%dm,mode=1777", exec, disk)},
-			Memory:   room(way), CPUs: cpus, Pids: pids,
-			// Docker writes each piece as JSON, which takes a little more.
-			LogMB:   (maxReply >> 20) * 5 / 4,
+			Tmpfs: map[string]string{
+				"/work": fmt.Sprintf("rw,nosuid,nodev,%s,size=%dm,mode=1777", exec, disk),
+				// For what it's given, which is all in memory.
+				"/in": "rw,nosuid,nodev,noexec,size=64m,mode=1777",
+			},
+			Memory: room(way), CPUs: cpus, Pids: pids,
 			Runtime: runtime,
 		},
 	}
@@ -534,28 +585,30 @@ func (r *Runner) spec(name, runtime string, way *gate) docker.ContainerSpec {
 
 // start prefers gVisor, which keeps the code away from the server's own kernel.
 // Most servers don't have it, and then Docker's own isolation has to do.
-func (r *Runner) start(ctx context.Context, name string, way *gate) (string, error) {
+func (r *Runner) start(ctx context.Context, name string, way *gate, input []byte) (string, func() ([]byte, error), error) {
 	r.mu.Lock()
 	plain := r.plain
 	r.mu.Unlock()
 	if !plain {
 		id, err := r.docker.Create(ctx, r.spec(name, "runsc", way))
 		if err == nil {
-			if err = r.docker.Start(ctx, id); err == nil {
-				return id, nil
+			var output func() ([]byte, error)
+			if output, err = r.docker.Converse(ctx, id, input, maxReply); err == nil {
+				return id, output, nil
 			}
 			r.docker.Remove(ctx, id)
 		}
 		if ctx.Err() != nil {
-			return "", err
+			return "", nil, err
 		}
 	}
 	id, err := r.docker.Create(ctx, r.spec(name, "", way))
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	if err := r.docker.Start(ctx, id); err != nil {
-		return id, err
+	output, err := r.docker.Converse(ctx, id, input, maxReply)
+	if err != nil {
+		return id, nil, err
 	}
 	if !plain {
 		r.mu.Lock()
@@ -563,7 +616,7 @@ func (r *Runner) start(ctx context.Context, name string, way *gate) (string, err
 		r.mu.Unlock()
 		log.Print("Sandbox: Docker has no gVisor (runsc), so code runs with Docker's own isolation")
 	}
-	return id, nil
+	return id, output, nil
 }
 
 // Strong reports whether runs are using gVisor, as far as is known.

@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -9,6 +11,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/errordlien/honeycomb/internal/proxy"
 	"github.com/errordlien/honeycomb/internal/render"
@@ -98,6 +101,61 @@ func (s *Server) putSwarm(w http.ResponseWriter, r *http.Request) {
 	s.startJob(w, "Save Swarm settings", func(ctx context.Context, log func(string, ...any)) error {
 		return s.Stack.ApplySwarm(ctx, req, log)
 	})
+}
+
+// isSwarm reports whether r comes from Swarm itself.
+func (s *Server) isSwarm(r *http.Request) bool {
+	st := s.Settings.Get()
+	return st.SetupComplete && st.Swarm.Enabled && st.Swarm.Secrets.Admin != "" &&
+		subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+st.Swarm.Secrets.Admin)) == 1
+}
+
+// swarmKeys is where Swarm leaves what opens people's assistants after it
+// restarts, and picks it up again. See stack.Keys.
+func (s *Server) swarmKeys(w http.ResponseWriter, r *http.Request) {
+	if !s.isSwarm(r) {
+		writeErr(w, http.StatusForbidden, errors.New("only for Swarm"))
+		return
+	}
+	if r.Method == http.MethodGet {
+		writeJSON(w, http.StatusOK, s.Stack.Keys.Get())
+		return
+	}
+	var req struct {
+		Keys map[string]string `json:"keys"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.Stack.Keys.Set(r.Context(), req.Keys); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+// linkSwarm is for a person's app that wants their work done here. It answers
+// with what Swarm says: how to link with it, or that it's locked.
+func (s *Server) linkSwarm(w http.ResponseWriter, r *http.Request, user string) {
+	var app stack.SwarmApp
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&app); err != nil {
+		clientErr(w, http.StatusBadRequest, "M_BAD_JSON", "that isn't something this server understands")
+		return
+	}
+	if !s.paced.allow("link\n"+user, 30, time.Now()) {
+		clientErr(w, http.StatusTooManyRequests, "M_LIMIT_EXCEEDED", "that's a lot of tries. Wait a minute")
+		return
+	}
+	said, err := s.Stack.SwarmLink(r.Context(), user, app)
+	switch {
+	case errors.Is(err, stack.ErrSwarmOff), errors.Is(err, stack.ErrOldSwarm):
+		clientErr(w, http.StatusNotFound, "M_UNRECOGNIZED", "there's no Swarm here that works for apps")
+	case err != nil:
+		clientErr(w, http.StatusBadGateway, "M_UNKNOWN", err.Error())
+	default:
+		writeJSON(w, http.StatusOK, said)
+	}
 }
 
 // mySwarm tells a person whether there's an assistant to write to.

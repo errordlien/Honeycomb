@@ -72,7 +72,7 @@ func TestBrowserLine(t *testing.T) {
 
 	s := clientServer(t)
 	s.Audit = audit.New(t.TempDir() + "/audit.jsonl")
-	s.Stack = &stack.Manager{Browser: browser.New(hereBox{}, func() string { return "me" }, t.TempDir(), "")}
+	s.Stack = &stack.Manager{Browser: browser.New(hereBox{}, func() string { return "me" }, t.TempDir())}
 	mux := http.NewServeMux()
 	as := func(fn func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) { fn(w, r, r.Header.Get("X-User")) }

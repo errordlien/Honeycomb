@@ -12,5 +12,5 @@ mkdir "$work/data"
 docker rm -f honeycomb-browser-test >/dev/null 2>&1 || true
 docker run --rm --name honeycomb-browser-test -v /var/run/docker.sock:/var/run/docker.sock \
   -v "$work/browser.test:/browser.test:ro" -v "$work/data:/data" \
-  -e HONEYCOMB_BROWSER_SELF=honeycomb-browser-test -e HONEYCOMB_BROWSER_HOST="$work/data" \
+  -e HONEYCOMB_BROWSER_SELF=honeycomb-browser-test \
   --entrypoint /browser.test "$image" -test.v -test.timeout 5m

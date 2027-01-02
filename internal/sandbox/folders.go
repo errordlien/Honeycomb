@@ -1,14 +1,18 @@
 package sandbox
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/errordlien/honeycomb/internal/box"
 )
 
 const (
@@ -20,10 +24,12 @@ const (
 )
 
 // folder is what a session's last run left, packed by the container. It's never
-// unpacked here, as whoever wrote the code decides what's in it.
+// unpacked here, as whoever wrote the code decides what's in it. On the disk it's
+// encrypted with a key that's only in memory, as the folders go when this stops.
 type folder struct {
 	id, user string
 	path     string
+	key      []byte
 	turn     chan struct{}
 	// Below here is guarded by folders.mu.
 	users int
@@ -33,21 +39,21 @@ type folder struct {
 	timer *time.Timer
 }
 
-// lend puts it where a run can read it, if there is one.
-func (f *folder) lend(to string) error {
-	err := os.Link(f.path, to)
-	if err == nil || errors.Is(err, fs.ErrNotExist) {
-		return nil
+// read gives what's in it, or nothing if there's none.
+func (f *folder) read() ([]byte, error) {
+	file, err := os.Open(f.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
 	}
-	// Not every disk has links.
-	data, err := os.ReadFile(f.path)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := os.WriteFile(to, data, 0o644); err != nil {
-		return err
+	defer file.Close()
+	plain, err := box.Reader(file, f.key)
+	if err != nil {
+		return nil, err
 	}
-	return os.Chmod(to, 0o644)
+	return io.ReadAll(plain)
 }
 
 // save replaces what's kept. With nothing to keep, the next run starts afresh.
@@ -61,12 +67,19 @@ func (f *folder) save(data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(f.path), 0o700); err != nil {
 		return err
 	}
-	// The code runs as a user this server doesn't have. The folder above is closed.
-	next := f.path + ".next"
-	if err := os.WriteFile(next, data, 0o644); err != nil {
+	var out bytes.Buffer
+	w, err := box.Writer(&out, f.key)
+	if err != nil {
 		return err
 	}
-	if err := os.Chmod(next, 0o644); err != nil {
+	if _, err := w.Write(data); err != nil {
+		return err
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	next := f.path + ".next"
+	if err := os.WriteFile(next, out.Bytes(), 0o600); err != nil {
 		return err
 	}
 	return os.Rename(next, f.path)
@@ -75,6 +88,7 @@ func (f *folder) save(data []byte) error {
 // folders are the ones that are kept, until nobody has used them for a while.
 type folders struct {
 	dir string
+	key []byte
 	mu  sync.Mutex
 	all map[string]*folder
 }
@@ -90,7 +104,7 @@ func (f *folders) of(user, session string) *folder {
 	}
 	one := f.all[id]
 	if one == nil {
-		one = &folder{id: id, user: user, path: filepath.Join(f.dir, id+".tgz"), turn: make(chan struct{}, 1)}
+		one = &folder{id: id, user: user, path: filepath.Join(f.dir, id), key: f.key, turn: make(chan struct{}, 1)}
 		f.all[id] = one
 	}
 	one.users++

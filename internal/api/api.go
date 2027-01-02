@@ -150,6 +150,8 @@ func (s *Server) Handler() http.Handler {
 
 	mux.Handle("GET /api/swarm", s.authed(s.getSwarm))
 	mux.Handle("PUT /api/swarm", s.authed(s.putSwarm))
+	mux.HandleFunc("GET /api/swarm/keys", s.swarmKeys)
+	mux.HandleFunc("PUT /api/swarm/keys", s.swarmKeys)
 	mux.Handle("GET /api/tools", s.authed(s.getTools))
 	mux.Handle("POST /api/tools/{tool}/enable", s.authed(s.enableTool(true)))
 	mux.Handle("POST /api/tools/{tool}/disable", s.authed(s.enableTool(false)))

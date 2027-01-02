@@ -38,9 +38,9 @@
 
 <h1>Swarm</h1>
 <p class="muted">
-  Gives everyone on this server their own always-on assistant. They write to it in a chat in Nectar or link it to the
-  <a href="https://github.com/errordlien/swarm" target="_blank" rel="noreferrer">Swarm</a> app, and it can do things at set
-  times and message them about it. Each person connects their own models and tools on their own page.
+  Gives everyone on this server their own always-on assistant. It does all the work
+  of the <a href="https://github.com/errordlien/swarm" target="_blank" rel="noreferrer">Swarm</a> app once they sign in there, answers
+  in a chat in Nectar, and can do things at set times and message them about it. Each person connects their own models and tools.
 </p>
 
 {#if error}<div class="notice bad">{error}</div>{/if}
@@ -57,6 +57,18 @@
     </div>
     {#if info.enabled}
       <p>People write to <code>{info.botId}</code>, or open their page from <a href="#me">My account</a>.</p>
+    {/if}
+    {#if info.enabled}
+      <p class="muted">
+        {#if info.chip}
+          <strong>After a power cut or reboot:</strong> this server's security chip (TPM) opens people's assistants again. Nobody has to do anything.
+        {:else if info.chipProblem}
+          <strong>After a power cut or reboot:</strong> this server's security chip (TPM) can't be used ({info.chipProblem}). Each
+          assistant waits until one of that person's Swarm apps comes by and opens it, which happens by itself. Updates and restarts of Swarm aren't affected.
+        {:else}
+          <strong>After a power cut or reboot:</strong> once the first person has signed in with the Swarm app, this shows whether this server's security chip (TPM) can be used.
+        {/if}
+      </p>
     {/if}
     {#if !info.used}
       <label>
@@ -91,8 +103,9 @@
     <ul>
       <li>
         <strong>What this server can read.</strong> Chats with the assistant are end-to-end encrypted, so Synapse can't read
-        them. Each person picks whether their devices or this server keep the key to what it saves. The assistant runs here, so
-        someone with full control of this server could still get at one that's running and unlocked.
+        them. What it saves is encrypted with a key that only the person's Matrix account opens, so a copy of this server's drive
+        or a backup shows nothing. The assistant runs here, so someone with full control of this server could still get at one
+        that's running.
       </li>
       <li><strong>Where it goes.</strong> What people write goes to the model they picked. They pay for that themselves, with their own key.</li>
       <li><strong>Other chats.</strong> The assistant sees the chat it has with each person, and no others unless that person connects it to them.</li>

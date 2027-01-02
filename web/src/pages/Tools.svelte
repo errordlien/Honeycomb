@@ -184,8 +184,8 @@
     <ul>
       <li>Everyone gets a browser of their own, in a container and on a network that nobody else's is on. It starts when it's needed and stops ten minutes after its last use.</li>
       <li>It can open sites on the public internet. It can't reach your home network, this server or your other services.</li>
-      <li>Cookies and sign-ins are kept in <code>browsers</code> in Honeycomb's data folder, one folder for each person, and aren't in backups. Each person can delete their own from Swarm.</li>
-      <li>Whoever runs this server could get at those sign-ins. People who'd rather not have that should use the browser on their PC.</li>
+      <li>Cookies and sign-ins are encrypted on the disk with a key that only each person's Swarm on this server has, and aren't in backups. For people who don't use that, they go when Honeycomb restarts. Each person can delete their own from Swarm.</li>
+      <li>Someone in control of this server while it runs could still get at them. People who'd rather not have that should use the browser on their PC.</li>
       <li>One can use 2 GB of memory. Four people can have one open at once. Sites see this server's address, and some turn servers away or ask for a captcha.</li>
     </ul>
     {@render controls('browser', info.browser, 'the browser')}
