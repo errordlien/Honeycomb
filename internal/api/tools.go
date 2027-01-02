@@ -20,11 +20,29 @@ import (
 // API: running code and searching the web.
 
 func (s *Server) toolRoutes(mux *http.ServeMux) {
-	mux.Handle("POST "+clientPrefix+"/sandbox/run", s.tokenOnly(s.runCode))
-	mux.Handle("GET "+clientPrefix+"/search", s.tokenOnly(s.search))
-	mux.Handle("POST "+clientPrefix+"/browser", s.tokenOnly(s.openBrowser))
-	mux.Handle("POST "+clientPrefix+"/browser/{line}", s.tokenOnly(s.tellBrowser))
-	mux.Handle("DELETE "+clientPrefix+"/browser", s.tokenOnly(s.forgetBrowser))
+	mux.Handle("POST "+clientPrefix+"/sandbox/run", s.forTools(s.runCode))
+	mux.Handle("GET "+clientPrefix+"/search", s.forTools(s.search))
+	mux.Handle("POST "+clientPrefix+"/browser", s.forTools(s.openBrowser))
+	mux.Handle("POST "+clientPrefix+"/browser/{line}", s.forTools(s.tellBrowser))
+	mux.Handle("DELETE "+clientPrefix+"/browser", s.forTools(s.forgetBrowser))
+}
+
+// forTools is tokenOnly that also takes Swarm's word for whom it works for: the
+// work is done there, without anyone's Matrix token.
+func (s *Server) forTools(fn func(http.ResponseWriter, *http.Request, string)) http.Handler {
+	people := s.tokenOnly(fn)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user := r.Header.Get("X-Honeycomb-User")
+		if user == "" {
+			people.ServeHTTP(w, r)
+			return
+		}
+		if !s.isSwarm(r) || !strings.HasPrefix(user, "@") || !strings.HasSuffix(user, ":"+s.Settings.Get().ServerName) {
+			clientErr(w, http.StatusForbidden, "M_FORBIDDEN", "only Swarm can ask for someone else")
+			return
+		}
+		fn(w, r, user)
+	})
 }
 
 // maxRun is a run's files as base64, its code and some room.

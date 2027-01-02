@@ -2,8 +2,8 @@
 // that a model can use websites for them while they watch, or step in.
 //
 // Each person has a browser of their own, in its own container and on its own
-// network, with its own folder for cookies and sign-ins. It starts when it's
-// needed and stops when nobody has used it for a while; the folder stays. The
+// network, with its own cookies and sign-ins. It starts when it's needed and stops
+// when nobody has used it for a while; those stay, encrypted (shelf.go). The
 // network leads nowhere but to Honeycomb, which lets the browser out to the
 // public internet and nowhere else (gate.go).
 //
@@ -33,6 +33,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/errordlien/honeycomb/internal/box"
 	"github.com/errordlien/honeycomb/internal/docker"
 	"github.com/errordlien/honeycomb/internal/images"
 )
@@ -47,10 +48,10 @@ const (
 	AtOnce = 4
 	// idleFor is how long one waits for its person to come back.
 	idleFor = 10 * time.Minute
-	// MaxFolder is how big a person's folder may get.
-	MaxFolder = 2 << 30
+	// MaxKept is how much a person's browser may keep, which is in memory while it runs.
+	MaxKept = 768 << 20
 
-	memory = 2 << 30
+	memory = 2<<30 + MaxKept
 	uid    = 1000
 	port   = "9222"
 	// maxMessage is for a picture of a page, as base64.
@@ -85,8 +86,10 @@ type Runner struct {
 	docker Docker
 	// self gives Honeycomb's own container, which joins each browser's network.
 	self func() string
-	// local and host are where the folders are, as seen here and by Docker.
-	local, host string
+	// local is where what they keep is, and brief what it's encrypted with for
+	// someone who brought no key. That one goes when this stops.
+	local string
+	brief []byte
 
 	mu     sync.Mutex
 	people map[string]*one
@@ -109,15 +112,18 @@ type one struct {
 	up          bool
 	id, ip, own string
 	door        net.Listener
-	users       map[*websocket.Conn]bool
-	timer       *time.Timer
+	shelf       *shelf
+	// key is what its things are encrypted with, or nil if nobody brought one.
+	key   []byte
+	users map[*websocket.Conn]bool
+	timer *time.Timer
 	// era tells an old timer from the one that counts.
 	era int
 }
 
-// New keeps people's folders below local, which Docker knows as host.
-func New(d Docker, self func() string, local, host string) *Runner {
-	return &Runner{docker: d, self: self, local: local, host: host, people: map[string]*one{}, own: map[string]bool{}, out: outside.DialContext}
+// New keeps people's things below local.
+func New(d Docker, self func() string, local string) *Runner {
+	return &Runner{docker: d, self: self, local: local, brief: box.NewKey(), people: map[string]*one{}, own: map[string]bool{}, out: outside.DialContext}
 }
 
 func labels() map[string]string { return map[string]string{docker.ManagedLabel: "true", label: "true"} }
@@ -132,16 +138,20 @@ func (o *one) container() string { return "honeycomb-browser-" + o.name }
 // NetworkOf is the name of a person's container, and of its network.
 func NetworkOf(user string) string { return "honeycomb-browser-" + nameOf(user) }
 
-// Clean stops what's left from before Honeycomb last stopped. The folders stay.
+// Clean stops what's left from before Honeycomb last stopped.
 func (r *Runner) Clean(ctx context.Context) {
+	for _, old := range []string{"*" + briefly, "*.next"} {
+		left, _ := filepath.Glob(filepath.Join(r.local, old))
+		for _, path := range left {
+			os.Remove(path)
+		}
+	}
 	all, err := r.docker.List(ctx)
 	if err != nil {
 		return
 	}
 	for _, c := range all {
 		if c.Labels[docker.ManagedLabel] == "true" && c.Labels[label] == "true" {
-			// Ends by itself when it's told to, which saves the cookies.
-			r.docker.Stop(ctx, c.ID, 10*time.Second)
 			r.docker.Remove(ctx, c.ID)
 		}
 	}
@@ -162,11 +172,15 @@ func (r *Runner) StopAll(ctx context.Context) {
 		all = append(all, o)
 	}
 	r.mu.Unlock()
+	var busy sync.WaitGroup
 	for _, o := range all {
-		o.turn.Lock()
-		r.stop(ctx, o)
-		o.turn.Unlock()
+		busy.Go(func() {
+			o.turn.Lock()
+			defer o.turn.Unlock()
+			r.stop(ctx, o)
+		})
 	}
+	busy.Wait()
 }
 
 // Forget stops a person's browser and deletes all it kept: every sign-in.
@@ -175,8 +189,9 @@ func (r *Runner) Forget(ctx context.Context, user string) error {
 	o.turn.Lock()
 	defer o.turn.Unlock()
 	r.stop(ctx, o)
-	if err := os.RemoveAll(filepath.Join(r.local, o.name)); err != nil {
-		return fmt.Errorf("couldn't delete the browser's folder: %w", err)
+	at := filepath.Join(r.local, o.name)
+	if err := errors.Join(remove(at+".box"), remove(at+briefly), os.RemoveAll(at)); err != nil {
+		return fmt.Errorf("couldn't delete what the browser kept: %w", err)
 	}
 	return nil
 }
@@ -199,11 +214,17 @@ func (r *Runner) Strong() bool {
 }
 
 // Connect opens a line to a person's browser, and starts that if it isn't
-// running. It counts as used until release is called.
-func (r *Runner) Connect(ctx context.Context, user string) (line *websocket.Conn, release func(), err error) {
+// running. It counts as used until release is called. What it keeps is encrypted
+// with key, and only lasts until Honeycomb stops if that's nil.
+func (r *Runner) Connect(ctx context.Context, user string, key []byte) (line *websocket.Conn, release func(), err error) {
 	o := r.of(user)
 	o.turn.Lock()
 	defer o.turn.Unlock()
+	if key != nil {
+		r.mu.Lock()
+		o.key = key
+		r.mu.Unlock()
+	}
 	if o.id != "" {
 		if line, err = r.dial(ctx, o); err != nil {
 			if ctx.Err() != nil {
@@ -261,16 +282,31 @@ func (r *Runner) stop(ctx context.Context, o *one) {
 	ctx, done := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer done()
 	r.mu.Lock()
-	id, door, lines := o.id, o.door, o.users
+	id, door, shelf, lines := o.id, o.door, o.shelf, o.users
 	delete(r.own, o.own)
-	o.up, o.id, o.ip, o.own, o.door, o.users = false, "", "", "", nil, map[*websocket.Conn]bool{}
+	o.up, o.id, o.ip, o.own, o.door, o.shelf, o.users = false, "", "", "", nil, nil, map[*websocket.Conn]bool{}
 	if o.timer != nil {
 		o.timer.Stop()
 	}
 	r.mu.Unlock()
 	if id != "" {
-		// It saves cookies when it's told to end, and not when it's killed.
-		r.docker.Stop(ctx, id, 10*time.Second)
+		// It hands its things back when it's told to end, and not when it's killed.
+		if shelf != nil {
+			select {
+			case <-shelf.saved: // from an earlier one
+			default:
+			}
+		}
+		r.docker.Stop(ctx, id, 30*time.Second)
+		if shelf != nil {
+			select {
+			case <-shelf.saved:
+			case <-time.After(patience):
+			}
+		}
+	}
+	if shelf != nil {
+		shelf.Close()
 	}
 	for line := range lines {
 		line.CloseNow()
@@ -320,8 +356,8 @@ func (r *Runner) start(ctx context.Context, o *one) (_ *websocket.Conn, err erro
 	}()
 	set := func(change func()) { r.mu.Lock(); change(); r.mu.Unlock() }
 
-	if err := r.folder(o); err != nil {
-		return nil, err
+	if err := os.MkdirAll(r.local, 0o700); err != nil {
+		return nil, fmt.Errorf("couldn't make the folder for what browsers keep: %w", err)
 	}
 	// Left from a start that was cut short.
 	r.docker.Remove(ctx, o.container())
@@ -349,6 +385,11 @@ func (r *Runner) start(ctx context.Context, o *one) (_ *websocket.Conn, err erro
 	}
 	set(func() { o.door = door })
 	go newGate(r.out).serve(door)
+	shelf, err := r.openShelf(o, own)
+	if err != nil {
+		return nil, err
+	}
+	set(func() { o.shelf = shelf })
 
 	line, err := r.launch(ctx, o, bare)
 	if err != nil && !bare && ctx.Err() == nil && !errors.Is(err, docker.ErrNotFound) {
@@ -447,7 +488,7 @@ func (r *Runner) spec(o *one, bare bool) docker.ContainerSpec {
 		// Without this it would go to its own addresses directly, and so to the port that drives it.
 		"--proxy-bypass-list=<-loopback>",
 		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-		"--disk-cache-size=104857600", "--disable-background-networking", "--disable-component-update", "--mute-audio",
+		"--disk-cache-dir=/tmp/cache", "--disk-cache-size=104857600", "--disable-background-networking", "--disable-component-update", "--mute-audio",
 		"--use-angle=swiftshader", "--password-store=basic",
 	}
 	security := seccomp()
@@ -462,40 +503,19 @@ func (r *Runner) spec(o *one, bare bool) docker.ContainerSpec {
 		Env:    []string{"HOME=/tmp"},
 		// It only answers on its own loopback address, so socat opens it to this
 		// network, which only Honeycomb is on. A lock left behind would stop it.
-		Entrypoint: []string{"sh", "-c", `rm -f /profile/Singleton*; socat TCP4-LISTEN:` + port + `,fork,reuseaddr TCP4:127.0.0.1:9223 & exec /headless-shell/headless-shell "$@"`, "sh"},
+		Entrypoint: []string{"sh", "-c", begin, net.JoinHostPort(o.own, shelfPort)},
 		Cmd:        append(flags, "about:blank"),
-		Binds:      []string{filepath.Join(r.host, o.name) + ":/profile"},
 		Network:    o.container(),
 		Restart:    "no",
 		Limits: &docker.Limits{
 			ReadOnly: true,
-			Tmpfs:    map[string]string{"/tmp": "rw,nosuid,nodev,noexec,size=256m,mode=1777", "/dev/shm": "rw,nosuid,nodev,noexec,size=512m,mode=1777"},
-			Memory:   memory, CPUs: 2, Pids: 512, LogMB: 1, Seccomp: security,
+			Tmpfs: map[string]string{
+				"/tmp": "rw,nosuid,nodev,noexec,size=256m,mode=1777", "/dev/shm": "rw,nosuid,nodev,noexec,size=512m,mode=1777",
+				"/profile": fmt.Sprintf("rw,nosuid,nodev,noexec,size=%dm,mode=0700,uid=%d,gid=%d", MaxKept>>20, uid, uid),
+			},
+			Memory: memory, CPUs: 2, Pids: 512, LogMB: 1, Seccomp: security,
 		},
 	}
-}
-
-// folder makes the person's folder, which only the browser's user can read.
-func (r *Runner) folder(o *one) error {
-	dir := filepath.Join(r.local, o.name)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("couldn't make the browser's folder: %w", err)
-	}
-	if size(dir) > MaxFolder {
-		// What sites keep for speed goes, and sign-ins stay.
-		for _, name := range []string{"Cache", "Code Cache", "GPUCache", "Service Worker", "IndexedDB", "File System"} {
-			os.RemoveAll(filepath.Join(dir, "Default", name))
-		}
-		if size(dir) > MaxFolder {
-			return BadRequest("your browser on this server keeps more than 2 GB. Delete what it keeps in Swarm's settings, which also signs you out of websites there")
-		}
-	}
-	if os.Geteuid() == 0 {
-		if err := os.Chown(dir, uid, uid); err != nil {
-			return fmt.Errorf("couldn't hand over the browser's folder: %w", err)
-		}
-	}
-	return nil
 }
 
 func size(dir string) (total int64) {
@@ -580,7 +600,7 @@ func (g *guard) Accept() (net.Conn, error) {
 func (r *Runner) Test(ctx context.Context) error {
 	const nobody = "" // no person has this name
 	defer r.Forget(context.WithoutCancel(ctx), nobody)
-	line, release, err := r.Connect(ctx, nobody)
+	line, release, err := r.Connect(ctx, nobody, nil)
 	if err != nil {
 		return err
 	}

@@ -27,6 +27,7 @@ import (
 	"github.com/errordlien/honeycomb/internal/seal"
 	"github.com/errordlien/honeycomb/internal/settings"
 	"github.com/errordlien/honeycomb/internal/stack"
+	"github.com/errordlien/honeycomb/internal/tpm"
 	"github.com/errordlien/honeycomb/internal/vault"
 	"github.com/errordlien/honeycomb/internal/watch"
 	"github.com/errordlien/honeycomb/web"
@@ -44,6 +45,14 @@ func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "seal" || os.Args[1] == "open") {
 		if err := seal.Main(os.Args[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, "honeycomb: error:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	// The only thing that gets this machine's security chip, for a moment.
+	if len(os.Args) > 1 && os.Args[1] == "tpm" {
+		if err := tpm.Main(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		return
@@ -131,6 +140,7 @@ func run() error {
 		}
 	}
 
+	go mgr.Keys.Load(ctx)
 	go func() {
 		if err := mgr.Reconcile(ctx, func(f string, args ...any) { log.Printf(f, args...) }); err != nil {
 			log.Printf("Startup check of services failed: %v", err)
@@ -181,6 +191,12 @@ func run() error {
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		srv.Shutdown(shutdown)
+	}()
+	// What people's browsers have is only in memory until they end.
+	defer func() {
+		ending, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		mgr.Browser.StopAll(ending)
 	}()
 	log.Printf("Honeycomb %s listening on %s", api.Version, listen)
 	door, err := net.Listen("tcp", listen)

@@ -28,15 +28,15 @@ func (slowBox) Create(context.Context, docker.ContainerSpec) (string, error) { r
 func (slowBox) Start(context.Context, string) error                          { return nil }
 func (slowBox) Remove(context.Context, string) error                         { return nil }
 func (slowBox) List(context.Context) ([]docker.ContainerSummary, error)      { return nil, nil }
-func (slowBox) Wait(context.Context, string) (int, error) {
-	time.Sleep(100 * time.Millisecond)
-	return 0, nil
-}
-func (b slowBox) Output(context.Context, string, int64) ([]byte, error) {
-	if b.reply == "" {
-		return nil, errors.New("gone")
-	}
-	return []byte(b.reply), nil
+func (slowBox) Wait(context.Context, string) (int, error)                    { return 0, nil }
+func (b slowBox) Converse(context.Context, string, []byte, int64) (func() ([]byte, error), error) {
+	return func() ([]byte, error) {
+		time.Sleep(100 * time.Millisecond)
+		if b.reply == "" {
+			return nil, errors.New("gone")
+		}
+		return []byte(b.reply), nil
+	}, nil
 }
 
 func TestRunCode(t *testing.T) {

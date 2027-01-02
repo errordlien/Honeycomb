@@ -1,12 +1,15 @@
 package sandbox
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -39,17 +42,25 @@ func (f *fake) Create(_ context.Context, s docker.ContainerSpec) (string, error)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.specs = append(f.specs, s)
-	if len(s.Binds) == 0 { // a gate
-		return s.Name, nil
-	}
-	dir, _, _ := strings.Cut(s.Binds[0], ":")
-	job, _ := os.ReadFile(filepath.Join(dir, "job.json"))
-	code, _ := os.ReadFile(filepath.Join(dir, "code"))
-	file, _ := os.ReadFile(filepath.Join(dir, "files", "a.csv"))
-	folder, _ := os.ReadFile(filepath.Join(dir, "folder.tgz"))
-	f.folder = string(folder)
-	f.seen = string(job) + string(code) + string(file)
 	return s.Name, nil
+}
+func (f *fake) Converse(_ context.Context, _ string, input []byte, _ int64) (func() ([]byte, error), error) {
+	found := map[string]string{}
+	given := tar.NewReader(bytes.NewReader(input[8:]))
+	for head, err := given.Next(); err == nil; head, err = given.Next() {
+		data, _ := io.ReadAll(given)
+		found[head.Name] = string(data)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.folder = found["folder.tgz"]
+	f.seen = found["job.json"] + found["code"] + found["files/a.csv"]
+	return func() ([]byte, error) {
+		if f.hold != nil {
+			<-f.hold
+		}
+		return []byte(f.reply), nil
+	}, nil
 }
 func (f *fake) Start(context.Context, string) error { return nil }
 func (f *fake) Wait(ctx context.Context, _ string) (int, error) {
@@ -111,7 +122,7 @@ func TestRun(t *testing.T) {
 		t.Error("the container found", f.seen)
 	}
 	s := f.specs[0]
-	if s.Network != "none" || !s.Limits.ReadOnly || s.Limits.Memory == 0 || s.Limits.Pids == 0 || len(s.Binds) != 1 || !strings.HasSuffix(s.Binds[0], ":ro") {
+	if s.Network != "none" || !s.Limits.ReadOnly || s.Limits.Memory == 0 || s.Limits.Pids == 0 || len(s.Binds) != 0 || !s.Talks {
 		t.Errorf("not closed off: %+v %+v", s, s.Limits)
 	}
 	if r.Strong() || len(f.removed) != 1 {
@@ -460,6 +471,13 @@ terraform init && terraform validate`, "registry.terraform.io", "releases.hashic
 	})
 }
 
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
 func toJSON(v any) string {
 	out, _ := json.Marshal(v)
 	return string(out)
@@ -486,6 +504,11 @@ func TestFolders(t *testing.T) {
 	}
 	if run("@a:x", session); f.folder != "b" {
 		t.Error("the second didn't find the folder")
+	}
+	for _, e := range must(os.ReadDir(filepath.Join(dir, "kept"))) {
+		if data, _ := os.ReadFile(filepath.Join(dir, "kept", e.Name())); len(data) < 32 || e.Type().Perm()&0o077 != 0 {
+			t.Error("the folder isn't encrypted on the disk")
+		}
 	}
 	if run("@b:x", session); f.folder != "" {
 		t.Error("someone else found it")
@@ -532,7 +555,7 @@ func TestFolders(t *testing.T) {
 	f.hold = nil
 	// A full disk loses the folder and not the result.
 	sum := sha256.Sum256([]byte("@a:x\x00" + session))
-	os.MkdirAll(filepath.Join(dir, "kept", hex.EncodeToString(sum[:16])+".tgz.next"), 0o700)
+	os.MkdirAll(filepath.Join(dir, "kept", hex.EncodeToString(sum[:16])+".next"), 0o700)
 	if res := run("@a:x", session); res.Kept {
 		t.Error("kept in a folder that can't be written to")
 	}

@@ -763,9 +763,21 @@ func (m *Manager) Import(ctx context.Context, src ImportSource, opts ImportOptio
 		}
 	}
 	if syn.Database.Kind == "postgres" {
-		rows, err := m.oldSQL(ctx, s, plan.network, syn.Database, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid();")
-		if err != nil {
-			return fmt.Errorf("Synapse's old database: %w", err)
+		var rows []string
+		// What was just stopped may take a moment to be gone from there.
+		for tries := 0; ; tries++ {
+			var err error
+			if rows, err = m.oldSQL(ctx, s, plan.network, syn.Database, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid();"); err != nil {
+				return fmt.Errorf("Synapse's old database: %w", err)
+			}
+			if len(rows) != 1 || rows[0] == "0" || tries == 5 {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(2 * time.Second):
+			}
 		}
 		if len(rows) == 1 && rows[0] != "0" {
 			return fmt.Errorf("something is still connected to Synapse's old database (%s connections). Stop the old Synapse and its workers first", rows[0])

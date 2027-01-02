@@ -58,6 +58,8 @@ jobs:
       # failing without a change here; the fix is nearly always an update.
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+      - name: A security chip in software, for its tests
+        run: sudo apt-get update -q && sudo apt-get install -yq swtpm
       - run: go test -race ./...
       - name: AI access against a real Synapse
         run: tests/ai.sh

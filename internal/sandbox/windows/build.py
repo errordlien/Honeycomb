@@ -37,6 +37,8 @@ MODULES = {
     "Pester_6.3.0": ("https://www.powershellgallery.com/api/v2/package/Pester/6.3.0", "cb60972ace947c6f4ca37b4d32fef91b49bfc317bc3a66fddf74d4193fc2a3a2"),
 }
 INSTALL = 90 * 60
+# Seconds after which a Windows that's starting is taken to be stuck, as vm.py does. It usually needs one or two minutes.
+STUCK = 10 * 60
 
 
 class Failed(Exception):
@@ -134,13 +136,49 @@ def firmware(kind):
     return found[0]
 
 
+def ready(port, deadline, heard):
+    """Waits until Windows is there, or has said why it won't be."""
+    while True:
+        try:
+            return port.read(min(time.monotonic() + 5, deadline))
+        except TimeoutError:
+            with open(heard, errors="replace") as f:
+                _, failed, why = f.read().partition("HONEYCOMB: failed, ")
+            if failed:
+                raise Failed(f"Windows was installed, but something is wrong with it: {' '.join(why.split())[:300]}")
+            if time.monotonic() >= deadline:
+                raise
+
+
 def start(disk, script):
     """Starts Windows the way vm.py does, and runs a script that switches it off at the end. Gives what that says."""
     heard = f"{NEW}/heard"
-    machine = vm.qemu(disk, firmware("rom"), firmware("vars"), ("-serial", f"file:{heard}", *vm.NETWORK))
+
+    def boot():
+        for path in (vm.TOLD, vm.MONITOR):
+            if os.path.exists(path):
+                os.unlink(path)
+        return vm.qemu(disk, firmware("rom"), firmware("vars"), ("-serial", f"file:{heard}", *vm.NETWORK))
+
+    machine = boot()
     try:
-        port = vm.Port(vm.TOLD)
-        port.read(time.monotonic() + 30 * 60)
+        for more in (2, 1, 0):
+            began = time.monotonic()
+            try:
+                port = vm.Port(vm.TOLD)
+                ready(port, began + STUCK, heard)
+                break
+            except (vm.Gone, TimeoutError):
+                vm.trouble(machine, time.monotonic() - began)
+                with open(vm.TROUBLE) as f:
+                    print(f.read(), flush=True)
+                os.unlink(vm.TROUBLE)
+                if not more:
+                    raise
+            # Nothing was asked of it yet, so it's like switching it off and on.
+            machine.kill()
+            machine.wait()
+            machine = boot()
         port.send(vm.script(script), time.monotonic() + 60)
         about = json.loads(port.read(time.monotonic() + 30 * 60))
         if "broken" in about:

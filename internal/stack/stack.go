@@ -66,6 +66,7 @@ type Docker interface {
 	Networks(ctx context.Context, label string) ([]string, error)
 	List(ctx context.Context) ([]docker.ContainerSummary, error)
 	Output(ctx context.Context, id string, limit int64) ([]byte, error)
+	Converse(ctx context.Context, id string, input []byte, limit int64) (func() ([]byte, error), error)
 	RemoveImage(ctx context.Context, ref string) error
 }
 
@@ -92,6 +93,9 @@ type Manager struct {
 	// Browser runs people's browsers.
 	Browser *browser.Runner
 
+	// Keys opens people's assistants after Swarm restarts.
+	Keys *Keys
+
 	// Registry is asked for new bridge versions.
 	Registry Registry
 	versions versionCache
@@ -100,7 +104,8 @@ type Manager struct {
 func New(d Docker, st *settings.Store, p Paths) *Manager {
 	m := &Manager{docker: d, settings: st, paths: p, HealthTimeout: 3 * time.Minute, Registry: registry.New("honeycomb"), Sandbox: sandbox.New(d, p.local("sandbox"), p.host("sandbox"))}
 	m.Sandbox.UseWindows(p.local("windows"), p.host("windows"))
-	m.Browser = browser.New(d, func() string { return m.Self }, p.local("browsers"), p.host("browsers"))
+	m.Browser = browser.New(d, func() string { return m.Self }, p.local("browsers"))
+	m.Keys = newKeys(p.local("swarm-keys.json"), m.askTPM)
 	return m
 }
 
@@ -680,7 +685,9 @@ func (m *Manager) Reconcile(ctx context.Context, log func(string, ...any)) error
 		}
 	}
 	if s.Swarm.Enabled {
-		if _, err := m.ensureContainer(ctx, m.swarmSpec(s), log); err != nil {
+		spec := m.swarmSpec(s)
+		m.beforeSwarm(ctx, spec)
+		if _, err := m.ensureContainer(ctx, spec, log); err != nil {
 			log("Swarm: %v", err)
 		}
 	}

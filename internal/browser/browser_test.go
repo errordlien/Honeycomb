@@ -13,12 +13,14 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 
+	"github.com/errordlien/honeycomb/internal/box"
 	"github.com/errordlien/honeycomb/internal/docker"
 )
 
@@ -108,7 +110,8 @@ func TestReal(t *testing.T) {
 	ctx, done := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer done()
 	local := "/data"
-	r := New(dc, func() string { return self }, local, os.Getenv("HONEYCOMB_BROWSER_HOST"))
+	r := New(dc, func() string { return self }, local)
+	key := box.NewKey()
 	r.Clean(ctx)
 	defer r.StopAll(ctx)
 
@@ -124,12 +127,13 @@ func TestReal(t *testing.T) {
 		fmt.Fprintf(w, "<title>%s</title>", who)
 	}))
 	defer site.Close()
-	r.out = func(ctx context.Context, network, address string) (net.Conn, error) {
+	out := func(ctx context.Context, network, address string) (net.Conn, error) {
 		if address == "site.test:80" {
 			return net.Dial("tcp", site.Listener.Addr().String())
 		}
 		return outside.DialContext(ctx, network, address)
 	}
+	r.out = out
 	// Honeycomb's own pages, on every address as usual.
 	admin, err := net.Listen("tcp", ":8080")
 	if err != nil {
@@ -143,7 +147,7 @@ func TestReal(t *testing.T) {
 		tab.open()
 		return tab.title(address)
 	}
-	a, leaveA, err := r.Connect(ctx, "@a:x")
+	a, leaveA, err := r.Connect(ctx, "@a:x", key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +160,7 @@ func TestReal(t *testing.T) {
 	if got := title(a, "http://site.test/"); got != "ann" {
 		t.Fatal("not signed in:", got)
 	}
-	b, leaveB, err := r.Connect(ctx, "@b:x")
+	b, leaveB, err := r.Connect(ctx, "@b:x", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,10 +189,34 @@ func TestReal(t *testing.T) {
 	}
 
 	// Sign-ins are there the next time, and gone once they're deleted.
+	if got := title(b, "http://site.test/?in=bob"); got != "nobody" {
+		t.Error(got)
+	}
+	// Chromium writes cookies down every 30 seconds, and when it ends.
 	leaveA()
 	leaveB()
 	r.StopAll(ctx)
-	if a, leaveA, err = r.Connect(ctx, "@a:x"); err != nil {
+	left, _ := os.ReadDir(local)
+	if len(left) != 2 {
+		t.Error("kept:", left)
+	}
+	for _, e := range left {
+		if data, _ := os.ReadFile(filepath.Join(local, e.Name())); !strings.HasPrefix(string(data), "HCS1") || strings.Contains(string(data), "site.test") || strings.Contains(string(data), "SQLite") {
+			t.Error("what a browser kept can be read from the disk:", e.Name())
+		}
+	}
+	// As if Honeycomb started again: only who brought a key is still signed in.
+	r = New(dc, func() string { return self }, local)
+	r.Clean(ctx)
+	r.out = out
+	if b, leaveB, err = r.Connect(ctx, "@b:x", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := title(b, "http://site.test/"); got != "nobody" {
+		t.Error("a sign-in lasted without a key:", got)
+	}
+	leaveB()
+	if a, leaveA, err = r.Connect(ctx, "@a:x", key); err != nil {
 		t.Fatal(err)
 	}
 	if got := title(a, "http://site.test/"); got != "ann" {
@@ -198,7 +226,7 @@ func TestReal(t *testing.T) {
 	if err := r.Forget(ctx, "@a:x"); err != nil {
 		t.Fatal(err)
 	}
-	if a, leaveA, err = r.Connect(ctx, "@a:x"); err != nil {
+	if a, leaveA, err = r.Connect(ctx, "@a:x", key); err != nil {
 		t.Fatal(err)
 	}
 	if got := title(a, "http://site.test/"); got != "nobody" {
@@ -207,7 +235,7 @@ func TestReal(t *testing.T) {
 	leaveA()
 	// It notices one that died.
 	dc.Remove(ctx, r.of("@a:x").container())
-	if _, leaveA, err = r.Connect(ctx, "@a:x"); err != nil {
+	if _, leaveA, err = r.Connect(ctx, "@a:x", key); err != nil {
 		t.Error("didn't come back after it died:", err)
 	} else {
 		leaveA()

@@ -48,6 +48,10 @@ type SwarmStatus struct {
 	Used   bool   `json:"used"`
 	State  string `json:"state"`
 	Health string `json:"health"`
+	// Chip is whether this machine's security chip keeps what opens people's
+	// assistants after it was off, and ChipProblem why not.
+	Chip        bool   `json:"chip"`
+	ChipProblem string `json:"chipProblem,omitempty"`
 }
 
 func (m *Manager) Swarm(ctx context.Context) SwarmStatus {
@@ -55,6 +59,7 @@ func (m *Manager) Swarm(ctx context.Context) SwarmStatus {
 	st := SwarmStatus{Swarm: s.Swarm, BotID: s.SwarmBotID(), Used: s.Swarm.Used(), State: "off"}
 	if s.Swarm.Enabled {
 		st.State = "not running"
+		st.Chip, st.ChipProblem = m.Keys.Chip()
 		if info, err := m.docker.Inspect(ctx, containerName(SwarmService)); err == nil {
 			st.State, st.Health = info.State.Status, info.HealthStatus()
 		}
@@ -66,7 +71,9 @@ func (m *Manager) startSwarm(ctx context.Context, s settings.Settings, log func(
 	if err := os.MkdirAll(m.paths.local("swarm"), 0o700); err != nil {
 		return err
 	}
-	if _, err := m.ensureContainer(ctx, m.swarmSpec(s), log); err != nil {
+	spec := m.swarmSpec(s)
+	m.beforeSwarm(ctx, spec)
+	if _, err := m.ensureContainer(ctx, spec, log); err != nil {
 		return err
 	}
 	if err := m.waitHealthy(ctx, containerName(SwarmService), log); err != nil {
@@ -200,18 +207,25 @@ func (m *Manager) nameFree(ctx context.Context, id string) error {
 
 var (
 	swarmURL    = render.SwarmURL()
-	swarmClient = &http.Client{Timeout: 15 * time.Second}
+	swarmClient = &http.Client{Timeout: 30 * time.Second}
 )
 
 // ErrSwarmOff is returned while the assistant is turned off.
 var ErrSwarmOff = errors.New("the assistant isn't turned on")
 
+// ErrOldSwarm is returned by a Swarm from before it could do what's asked.
+var ErrOldSwarm = errors.New("this version of Swarm can't do that")
+
 func (m *Manager) swarmCall(ctx context.Context, what, user string, out any) error {
+	return m.swarmAsk(ctx, what, map[string]string{"user": user}, out)
+}
+
+func (m *Manager) swarmAsk(ctx context.Context, what string, ask map[string]string, out any) error {
 	s := m.settings.Get()
 	if !s.Swarm.Enabled {
 		return ErrSwarmOff
 	}
-	body, _ := json.Marshal(map[string]string{"user": user})
+	body, _ := json.Marshal(ask)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, swarmURL+"/internal/"+what, bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -224,6 +238,9 @@ func (m *Manager) swarmCall(ctx context.Context, what, user string, out any) err
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode == http.StatusNotFound {
+		return ErrOldSwarm
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("Swarm answered with HTTP %d", resp.StatusCode)
 	}
@@ -231,6 +248,24 @@ func (m *Manager) swarmCall(ctx context.Context, what, user string, out any) err
 		return nil
 	}
 	return json.Unmarshal(data, out)
+}
+
+// SwarmApp is one of a person's apps, which wants their work done by Swarm
+// here. Open is what opens their assistant if it's locked, made from a key only
+// their apps have.
+type SwarmApp struct{ ID, Name, Ticket, Open string }
+
+// SwarmLink links user's app with their assistant, and gives Swarm's answer.
+func (m *Manager) SwarmLink(ctx context.Context, user string, app SwarmApp) (json.RawMessage, error) {
+	ask := map[string]string{"user": user}
+	for name, value := range map[string]string{"id": app.ID, "name": app.Name, "ticket": app.Ticket, "open": app.Open} {
+		if value != "" {
+			ask[name] = value
+		}
+	}
+	var out json.RawMessage
+	err := m.swarmAsk(ctx, "link", ask, &out)
+	return out, err
 }
 
 // SwarmTicket makes a link that opens user's page once.

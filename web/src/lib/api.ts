@@ -566,6 +566,9 @@ export interface SwarmInfo {
   used: boolean;
   state: string;
   health: string;
+  /** The machine's security chip keeps what opens people's assistants after it was off. */
+  chip: boolean;
+  chipProblem?: string;
 }
 
 // --- AI access ------------------------------------------------------------------

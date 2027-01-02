@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"log"
@@ -42,7 +43,17 @@ func (s *Server) openBrowser(w http.ResponseWriter, r *http.Request, user string
 	if !s.browserOn(w) {
 		return
 	}
-	line, release, err := s.Stack.Browser.Connect(r.Context(), user)
+	// Swarm on this server brings a key of the person's own, so that what the
+	// browser keeps can't be read from the disk.
+	key, err := base64.StdEncoding.DecodeString(r.Header.Get("X-Honeycomb-Key"))
+	if err != nil || len(key) != 0 && len(key) != 32 {
+		clientErr(w, http.StatusBadRequest, "M_INVALID_PARAM", "that key isn't 32 bytes in base64")
+		return
+	}
+	if len(key) == 0 {
+		key = nil
+	}
+	line, release, err := s.Stack.Browser.Connect(r.Context(), user, key)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return

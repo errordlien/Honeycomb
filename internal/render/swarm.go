@@ -70,6 +70,7 @@ func SwarmEnv(s settings.Settings, tz string) []string {
 		"SWARM_SERVER_NAME=" + s.ServerName,
 		"SWARM_PUBLIC_URL=" + s.PublicBaseURL,
 		fmt.Sprintf("SWARM_SYNAPSE_URL=http://%s:%d", SynapseContainer, SynapsePort),
+		"SWARM_HONEYCOMB_URL=http://honeycomb:8080",
 		"SWARM_AS_TOKEN=" + w.Secrets.ASToken,
 		"SWARM_HS_TOKEN=" + w.Secrets.HSToken,
 		"SWARM_ADMIN_TOKEN=" + w.Secrets.Admin,
