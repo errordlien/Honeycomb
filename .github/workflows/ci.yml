@@ -102,7 +102,15 @@ jobs:
         run: HONEYCOMB_SANDBOX_IMAGE="$SANDBOX" go test -run TestReal -v ./internal/sandbox
       - name: Keep people's browsers apart
         run: tests/browser.sh
+      # For the web pages. The runner has Chrome already, so no browser download.
+      - name: Install Playwright
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pw" --no-save --no-audit --no-fund playwright@1.63.0
+          echo "NODE_PATH=$RUNNER_TEMP/pw/node_modules" >> "$GITHUB_ENV"
       - name: Run integration test
+        env:
+          HC_PAGES: 1
+          PW_CHANNEL: chrome
         run: tests/integration.sh honeycomb:test
 
   swarm:

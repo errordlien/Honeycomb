@@ -283,6 +283,20 @@ print(len(found), len({r for r,_ in found}))'; }
   capi -X PUT -H 'If-None-Match: *' --data-binary sealed-bytes "$B/_honeycomb/client/v1/store/swarm/one" | grep -q '"tag"' || fail "app storage didn't take a file"
   capi "$B/_honeycomb/client/v1/store/swarm" | grep -q '"one":{"tag"' || fail "app storage doesn't list its file"
 
+  step "A message to the bridge is answered, as an app would send it"
+  MX="http://127.0.0.1:$SYNAPSE_PORT/_matrix/client/v3"
+  BROOM=$(capi -X POST "$MX/createRoom" -d '{"invite":["@whatsappbot:honeycomb.test"],"is_direct":true,"preset":"trusted_private_chat"}' | jq_py 'd["room_id"]')
+  # heard <word>: the bot has said something with that word in the chat.
+  heard() { capi "$MX/rooms/$BROOM/messages?dir=b&limit=20" | python3 -c '
+import json,sys
+sys.exit(not any(e["sender"] == "@whatsappbot:honeycomb.test" and sys.argv[1] in e.get("content", {}).get("body", "").lower() for e in json.load(sys.stdin)["chunk"]))' "$1"; }
+  for _ in $(seq 60); do heard bridge && break; sleep 1; done
+  heard bridge || fail "the bot didn't join and greet"
+  capi -X PUT "$MX/rooms/$BROOM/send/m.room.message/help1" -d '{"msgtype":"m.text","body":"help"}' | grep -q event_id || fail "erin can't write to the bot"
+  # Only the list of commands names logout.
+  for _ in $(seq 60); do heard logout && break; sleep 1; done
+  heard logout || { capi "$MX/rooms/$BROOM/messages?dir=b&limit=20"; fail "the bot didn't answer"; }
+
   step "AI tools: the code sandbox and web search"
   RUN='{"language":"python","code":"import pandas as pd\nt = pd.read_csv(\"a.csv\")\nt.to_excel(\"a.xlsx\")\nt.x.sum()","files":[{"name":"a.csv","data":"eAoxCjIK"}]}'
   capi -X POST "$B/_honeycomb/client/v1/sandbox/run" -d "$RUN" | grep -q M_UNRECOGNIZED || fail "code runs while the sandbox is off"
@@ -641,6 +655,12 @@ result=$(api -X POST "$B/api/calls/disable" -d '{}' | job_wait)
 [ "$(echo "$result" | tail -1)" = succeeded ] || fail "turning calls off failed"
 docker inspect honeycomb-livekit >/dev/null 2>&1 && fail "LiveKit still running"
 curl -fsS "$B/.well-known/matrix/client" | grep -q rtc_foci && fail "rtc_foci still in well-known"
+
+# HC_PAGES=1 needs Node with Playwright and a browser (see tests/pages.cjs).
+if [ "${HC_PAGES:-0}" = 1 ]; then
+  step "Every page of the web UI opens, on a desktop and on a phone"
+  node "$(dirname "${BASH_SOURCE[0]}")/pages.cjs" "$B" integration-test-pw || fail "a page is broken"
+fi
 
 step "Backups: settings, back up now, the list"
 api -X PUT "$B/api/backups/settings" -d '{"folder":"relative","schedule":"daily","hour":3,"keep":2,"media":true}' | grep -q "full path" || fail "relative backup folder accepted"

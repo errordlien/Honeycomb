@@ -311,6 +311,35 @@ Service `swarm`, container `honeycomb-swarm`, image `ghcr.io/errordlien/swarm`, 
 
 People's settings on that page are kept there, not in the synced settings, unless they sign in to Matrix on it.
 
+## The web pages
+
+`web/src/lib/pages.ts` lists every admin page once, in five groups (Overview, Messaging, People, AI, System). The side menu and the routing both come from it, so a new page is one line there, plus its id in `tests/pages.cjs`. The address is `#id`, or `#id/argument` (`#advanced/bridge-whatsapp`). Below 800 pixels the menu is behind a button. Someone signed in to their own page only gets no menu.
+
+## Decisions to keep
+
+- The local admin password stays, whatever sign-in is set up, and no setting turns it off. It's the way in when MAS, Synapse or the provider is down.
+- Bridges are never public. Their provisioning APIs are only reached through Honeycomb's login proxies, and there's no `.well-known` for mautrix-manager.
+- One instance of a bridge serves everyone; each person signs in to it with their own account. A second instance is only for keeping two sets apart.
+- Bridge code stays upstream mautrix. Our own is only for what has no working bridge (WeChat, in `honeycomb-wechat`).
+- Rebuilding a bridge is a button a person presses, never something that happens by itself.
+- Settings have simple forms, and an Advanced view that's validated, applied with a health check and rolled back.
+
+## Testing
+
+`go test ./...` covers the logic. The scripts in `tests/` run the built image against real containers, and CI runs them all:
+
+| Script | What it covers |
+|---|---|
+| `integration.sh` | Install, rollback, users, the portal, AI access, a bridge (including a message to its bot and the answer), push, calls, backup and restore. With `HC_PAGES=1` it also runs `pages.cjs`. |
+| `pages.cjs` | Opens every admin page in a browser, on a desktop and a phone-sized window. |
+| `bridges.sh` | Every other bridge, and pinning. |
+| `import.sh`, `upgrade.sh` | Taking over an existing server, and updating from the Honeycomb before this one. |
+| `swarm.sh`, `browser.sh`, `ai.sh` | The assistant, people's browsers, AI access against Synapse. |
+
+No test signs a bridge in to a real network account or sends a message from a phone app.
+
+`upgrade.sh` installs the version on `main` first, so a change to a default can pass in its own pull request and break the next one.
+
 ## Labels
 
 Everything Honeycomb creates carries `net.hive.honeycomb.managed=true`. It refuses to replace a container with the same name that lacks this label, so it can't clobber something you set up by hand.
