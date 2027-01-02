@@ -57,6 +57,8 @@ const (
 	AtOnce = 4
 	// idleFor is how long one waits for its person to come back.
 	idleFor = 10 * time.Minute
+	// showFor is the same for one that shows an app.
+	showFor = time.Minute
 	// MaxKept is how much a person's browser may keep, which is in memory while it runs.
 	MaxKept = 768 << 20
 
@@ -248,7 +250,10 @@ func (r *Runner) Strong() bool {
 // running. It counts as used until release is called. What it keeps is encrypted
 // with key, and only lasts until Honeycomb stops if that's nil.
 func (r *Runner) Connect(ctx context.Context, user string, key []byte) (line *websocket.Conn, release func(), err error) {
-	o := r.of(user)
+	return r.join(ctx, r.of(user), key)
+}
+
+func (r *Runner) join(ctx context.Context, o *one, key []byte) (line *websocket.Conn, release func(), err error) {
 	o.turn.Lock()
 	defer o.turn.Unlock()
 	if key != nil {
@@ -289,7 +294,11 @@ func (r *Runner) Connect(ctx context.Context, user string, key []byte) (line *we
 			}
 			o.era++
 			era := o.era
-			o.timer = time.AfterFunc(idleFor, func() { r.rest(o, era) })
+			wait := idleFor
+			if o.window != nil {
+				wait = showFor
+			}
+			o.timer = time.AfterFunc(wait, func() { r.rest(o, era) })
 		})
 	}, nil
 }
@@ -299,25 +308,11 @@ func (r *Runner) Connect(ctx context.Context, user string, key []byte) (line *we
 // It's in a container and on a network of its own, and all of it is gone once
 // release is called, or after searchFor.
 func (r *Runner) Search(ctx context.Context, user string) (line *websocket.Conn, release func(), err error) {
-	return r.briefly(ctx, &one{name: "search-", asker: nameOf(user)})
-}
-
-// Preview starts one like that to show an app that's being worked on. All it can
-// reach is what window connects it to, and it's there until release is called.
-func (r *Runner) Preview(ctx context.Context, user string, window func(ctx context.Context, network, address string) (net.Conn, error)) (line *websocket.Conn, release func(), err error) {
-	return r.briefly(ctx, &one{name: "preview-", asker: nameOf(user), window: window})
-}
-
-func (r *Runner) briefly(ctx context.Context, o *one) (line *websocket.Conn, release func(), err error) {
 	var random [12]byte
 	rand.Read(random[:])
-	o.name += hex.EncodeToString(random[:])
-	o.users = map[*websocket.Conn]bool{}
+	o := &one{name: "search-" + hex.EncodeToString(random[:]), asker: nameOf(user), users: map[*websocket.Conn]bool{}}
 	for until := time.Now().Add(searchWait); !r.admit(o); {
 		if time.Now().After(until) {
-			if o.window != nil {
-				return nil, nil, ErrShowing
-			}
 			return nil, nil, ErrSearching
 		}
 		select {
@@ -351,20 +346,58 @@ func (r *Runner) briefly(ctx context.Context, o *one) (line *websocket.Conn, rel
 			forget()
 		})
 	}
-	if o.window != nil {
-		return line, end, nil
-	}
 	late := time.AfterFunc(searchFor, end)
 	return line, func() { late.Stop(); end() }, nil
 }
 
-// admit takes o in if there's room for another question, or another app.
+// Preview is like that, to show an app that's being worked on in space. All it can
+// reach is what window connects it to. Everyone who asks for the same one gets a
+// line to the same browser, and it goes soon after the last of them left.
+func (r *Runner) Preview(ctx context.Context, user, space string, window func(ctx context.Context, network, address string) (net.Conn, error)) (line *websocket.Conn, release func(), err error) {
+	name := "preview-" + nameOf(user+"\n"+space)
+	r.mu.Lock()
+	o := r.people[name]
+	if o == nil {
+		all, theirs := 0, 0
+		for _, other := range r.people {
+			if other.window != nil {
+				all++
+				if other.asker == nameOf(user) {
+					theirs++
+				}
+			}
+		}
+		if all >= searchesAtOnce || theirs >= searchesEach {
+			r.mu.Unlock()
+			return nil, nil, ErrShowing
+		}
+		o = &one{name: name, asker: nameOf(user), users: map[*websocket.Conn]bool{}}
+		r.people[name] = o
+	}
+	o.window = window
+	r.mu.Unlock()
+	if line, release, err = r.join(ctx, o, nil); err != nil {
+		r.forget(o)
+	}
+	return line, release, err
+}
+
+// forget lets go of a preview that isn't running.
+func (r *Runner) forget(o *one) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if o.window != nil && !o.up && r.people[o.name] == o {
+		delete(r.people, o.name)
+	}
+}
+
+// admit takes o in if there's room for another question.
 func (r *Runner) admit(o *one) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	all, theirs := 0, 0
 	for _, other := range r.people {
-		if other.asker == "" || (other.window == nil) != (o.window == nil) {
+		if other.asker == "" || other.window != nil {
 			continue
 		}
 		all++
@@ -390,6 +423,7 @@ func (r *Runner) rest(o *one, era int) {
 		ctx, done := context.WithTimeout(context.Background(), time.Minute)
 		defer done()
 		r.stop(ctx, o)
+		r.forget(o)
 	}
 }
 
@@ -499,11 +533,15 @@ func (r *Runner) start(ctx context.Context, o *one) (_ *websocket.Conn, err erro
 		return nil, err
 	}
 	set(func() { o.door = door })
-	out := r.out
-	if o.window != nil {
-		out = o.window
-	}
-	go gate.New(out).Serve(door)
+	go gate.New(func(ctx context.Context, network, address string) (net.Conn, error) {
+		r.mu.Lock()
+		out := r.out
+		if o.window != nil {
+			out = o.window
+		}
+		r.mu.Unlock()
+		return out(ctx, network, address)
+	}).Serve(door)
 	if o.asker == "" {
 		if err := os.MkdirAll(r.local, 0o700); err != nil {
 			return nil, fmt.Errorf("couldn't make the folder for what browsers keep: %w", err)

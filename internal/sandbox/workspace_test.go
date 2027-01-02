@@ -134,7 +134,7 @@ func TestWorkspace(t *testing.T) {
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
 	ln.Close()
 	run(Command{Command: fmt.Sprintf("echo hello > index.html; python3 -m http.server %s > log 2>&1 & sleep 1", port), Folder: "site"})
-	window := &http.Client{Transport: &http.Transport{DialContext: w.Window(nil)}}
+	window := &http.Client{Transport: &http.Transport{DialContext: w.Window}}
 	resp, err := window.Get("http://localhost:" + port + "/")
 	if err != nil {
 		t.Fatal(err)
@@ -249,6 +249,14 @@ func TestRealWorkspace(t *testing.T) {
 	if got := run("cd app && ls node_modules && printf '#!/bin/sh\necho started' > x && chmod +x x && ./x"); got != "is-number\nis-odd\nstarted\n[0]" {
 		t.Error(got)
 	}
+	// What some projects are built with. Swarm allows the same sites.
+	tools := "bash /opt/tools.sh java go dotnet 2>&1 | tail -5; "
+	if got := run(tools, "api.adoptium.net", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "go.dev", "dl.google.com", "builds.dotnet.microsoft.com", "ci.dot.net"); got != "[0]" {
+		t.Error("tools:", got)
+	}
+	if got := run("java -version 2>&1 | grep -c Temurin; go version | cut -d' ' -f1-2; dotnet --list-sdks | wc -l; mkdir -p hi && cd hi && printf 'package main\nfunc main() { println(7) }\n' > main.go && go run main.go 2>&1"); got != "2\ngo version\n1\n7\n[0]" {
+		t.Error("tools don't work:", got)
+	}
 	// There's no way out besides, and none into what keeps it.
 	for name, command := range map[string]string{
 		"a site":            "curl -sS -m 5 https://example.com/ -o /dev/null",
@@ -264,7 +272,7 @@ func TestRealWorkspace(t *testing.T) {
 		}
 	}
 	run("cd app && python -m http.server 5173 >/dev/null 2>&1 & sleep 2")
-	resp, err := (&http.Client{Transport: &http.Transport{DialContext: w.Window(nil)}}).Get("http://localhost:5173/package.json")
+	resp, err := (&http.Client{Transport: &http.Transport{DialContext: w.Window}}).Get("http://localhost:5173/package.json")
 	if err != nil || resp.StatusCode != 200 {
 		t.Error("the app doesn't answer:", err)
 	}

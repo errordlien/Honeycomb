@@ -113,8 +113,18 @@ func TestSearchesTakeTurns(t *testing.T) {
 	if !ask("4", "@b:x") || !ask("5", "@c:x") || ask("6", "@d:x") {
 		t.Error("four run at once")
 	}
-	if !r.admit(&one{name: "7", asker: nameOf("@a:x"), window: r.out}) {
-		t.Error("searches keep an app from being shown")
+	r = New(nil, func() string { return "" }, t.TempDir())
+	for i := range 2 {
+		r.people[fmt.Sprint(i)] = &one{asker: nameOf("@a:x"), window: r.out}
+	}
+	if !r.admit(&one{name: "7", asker: nameOf("@a:x")}) {
+		t.Error("apps that are shown keep a question waiting")
+	}
+	if _, _, err := r.Preview(t.Context(), "@a:x", "space", r.out); err != ErrShowing {
+		t.Error("one person gets to see two:", err)
+	}
+	if _, _, err := r.Preview(t.Context(), "@b:x", "space", r.out); err == nil || len(r.people) != 3 {
+		t.Error("one that didn't start still takes room:", err, len(r.people))
 	}
 }
 
@@ -224,7 +234,7 @@ func TestReal(t *testing.T) {
 		t.Error("a search changed the person's own browser:", got)
 	}
 	// Showing an app: that's all there is, and it's called localhost.
-	look, leave, err = r.Preview(ctx, "@a:x", func(_ context.Context, _, address string) (net.Conn, error) {
+	look, leave, err = r.Preview(ctx, "@a:x", "space", func(_ context.Context, _, address string) (net.Conn, error) {
 		if address == "localhost:5173" {
 			return net.Dial("tcp", site.Listener.Addr().String())
 		}
@@ -239,7 +249,18 @@ func TestReal(t *testing.T) {
 	if got := title(look, "http://site.test/"); got != "" {
 		t.Error("the preview got out:", got)
 	}
+	// The same one for someone else who looks at it.
+	too, leaveToo, err := r.Preview(ctx, "@a:x", "space", r.people["preview-"+nameOf("@a:x\nspace")].window)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := title(too, "http://localhost:5173/"); got != "app" {
+		t.Error("another browser:", got)
+	}
+	leaveToo()
 	leave()
+	shown := r.people["preview-"+nameOf("@a:x\nspace")]
+	r.rest(shown, shown.era)
 	if left, _ := dc.Networks(ctx, label); len(left) != 2 {
 		t.Error("a search left a network behind:", left)
 	}

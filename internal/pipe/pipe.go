@@ -33,7 +33,7 @@ const (
 	Room = 256 << 10
 	// most streams at once, and most JSON.
 	most    = 512
-	maxJSON = 64 << 10
+	maxJSON = 512 << 10
 )
 
 // Beat is how often each side says it's there. A proxy on the way to Docker
@@ -97,6 +97,9 @@ func (p *Pipe) Close() error {
 }
 
 func (p *Pipe) send(kind byte, stream uint32, body []byte) error {
+	if len(body) > maxJSON {
+		return errors.New("that's too much to say at once")
+	}
 	message := make([]byte, 9+len(body))
 	message[0] = kind
 	binary.BigEndian.PutUint32(message[1:], stream)
@@ -128,6 +131,7 @@ func (p *Pipe) Open(about any) (*Stream, error) {
 	p.all[s.id] = s
 	p.mu.Unlock()
 	if err := p.send(open, s.id, said); err != nil {
+		p.forget(s)
 		return nil, err
 	}
 	return s, nil

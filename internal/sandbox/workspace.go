@@ -526,29 +526,17 @@ func (w *Workspace) Dial(port string) (net.Conn, error) {
 }
 
 // Window is how a browser that shows what runs in the workspace gets anywhere:
-// to the workspace's own programs as localhost, and to the sites it's allowed.
-func (w *Workspace) Window(sites []string) func(ctx context.Context, network, address string) (net.Conn, error) {
-	return func(ctx context.Context, network, address string) (net.Conn, error) {
-		host, port, err := net.SplitHostPort(address)
-		if err != nil {
-			return nil, err
-		}
-		host = strings.TrimSuffix(strings.ToLower(host), ".")
-		switch {
-		case host == "localhost" || host == "127.0.0.1" || host == "0.0.0.0" || host == "::1":
-			return w.Dial(port)
-		case slices.Contains(sites, host):
-			return outside(ctx, network, net.JoinHostPort(host, port))
-		}
-		return nil, out.Refusal(fmt.Sprintf("The preview may not reach %s.", host))
+// to the workspace's own programs as localhost, and where those may go.
+func (w *Workspace) Window(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
 	}
-}
-
-// CheckSites tidies names of sites, or says what's wrong with one.
-func CheckSites(sites []string) ([]string, error) {
-	job := Job{Sites: sites}
-	err := job.checkSites()
-	return job.Sites, err
+	switch strings.TrimSuffix(strings.ToLower(host), ".") {
+	case "localhost", "127.0.0.1", "0.0.0.0", "::1":
+		return w.Dial(port)
+	}
+	return w.reach(ctx, network, address)
 }
 
 // Stop ends it. Everything in it is gone.

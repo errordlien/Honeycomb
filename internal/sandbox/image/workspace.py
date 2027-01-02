@@ -22,7 +22,6 @@ import time
 OPEN, DATA, END, ROOM, RESET, BEAT = 1, 2, 3, 4, 5, 6
 PIECE = 32 << 10
 MOST = 256 << 10  # on its way in one stream
-MAX_JSON = 64 << 10
 HEAD = struct.Struct(">BII")
 WORK = os.environ.get("WORKSPACE", "/work")
 PROXY = int(os.environ.get("WORKSPACE_PROXY", "3128"))

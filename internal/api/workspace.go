@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"log"
 	"net/http"
 	"strings"
@@ -222,7 +221,8 @@ func (s *Server) getFromWorkspace(w http.ResponseWriter, r *http.Request, user s
 }
 
 // previewWorkspace opens a browser with nothing in it that only gets to the
-// workspace's own programs, as localhost, and to the sites that were allowed.
+// workspace's own programs, as localhost, and to the sites those may reach now.
+// Two lines to the same workspace show the same browser.
 func (s *Server) previewWorkspace(w http.ResponseWriter, r *http.Request, user string) {
 	if !s.browserOn(w) {
 		return
@@ -231,21 +231,6 @@ func (s *Server) previewWorkspace(w http.ResponseWriter, r *http.Request, user s
 	if space == nil {
 		return
 	}
-	var about struct {
-		Sites []string `json:"sites"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&about); err != nil && !errors.Is(err, io.EOF) {
-		clientErr(w, http.StatusBadRequest, "M_BAD_JSON", "that isn't something this server understands")
-		return
-	}
-	sites, err := sandbox.CheckSites(about.Sites)
-	if err != nil {
-		s.workspaceErr(w, err)
-		return
-	}
-	if len(sites) > 0 && !s.Settings.Get().Tools.SandboxInternet {
-		sites = nil
-	}
-	line, release, err := s.Stack.Browser.Preview(r.Context(), user, space.Window(sites))
-	s.passBrowser(w, r, user, "preview an app in a throwaway browser", line, release, err)
+	line, release, err := s.Stack.Browser.Preview(r.Context(), user, r.PathValue("session"), space.Window)
+	s.passBrowser(w, r, user, "preview an app", line, release, err)
 }
