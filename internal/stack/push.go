@@ -176,9 +176,12 @@ func (m *Manager) EnablePush(ctx context.Context, enabled bool, log func(string,
 	}
 	if !enabled {
 		m.removeContainer(ctx, SygnalService, log)
-		_, err := m.settings.Update(func(cur *settings.Settings) error { cur.Push.Enabled = false; return nil })
+		if _, err := m.settings.Update(func(cur *settings.Settings) error { cur.Push.Enabled = false; return nil }); err != nil {
+			return err
+		}
 		log("Push is off. Nectar falls back to its own background sync.")
-		return err
+		m.refreshSwarm(ctx, m.settings.Get(), log)
+		return nil
 	}
 	if !m.hasPushKey() {
 		return errors.New("upload the Firebase service account key first")
@@ -211,6 +214,7 @@ func (m *Manager) EnablePush(ctx context.Context, enabled bool, log func(string,
 		return err
 	}
 	log("Sygnal is running. Point your proxy's /_matrix/push/ at it (see the Proxy page).")
+	m.refreshSwarm(ctx, m.settings.Get(), log)
 	return nil
 }
 
