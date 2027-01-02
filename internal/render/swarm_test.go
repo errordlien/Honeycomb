@@ -38,12 +38,12 @@ func TestSwarm(t *testing.T) {
 	}
 
 	env := strings.Join(SwarmEnv(s, "Australia/Brisbane"), "\n")
-	if strings.Contains(env, "HOME_NETWORK") || strings.Contains(env, "MAS_URL") || !strings.Contains(env, "TZ=Australia/Brisbane") {
+	if strings.Contains(env, "HOME_NETWORK") || strings.Contains(env, "MAS_URL") || strings.Contains(env, "PUSH_URL") || !strings.Contains(env, "TZ=Australia/Brisbane") {
 		t.Errorf("env = %s", env)
 	}
-	s.Swarm.HomeNetwork, s.Auth.Enabled = true, true
+	s.Swarm.HomeNetwork, s.Auth.Enabled, s.Push.Enabled = true, true, true
 	env = strings.Join(SwarmEnv(s, ""), "\n")
-	if !strings.Contains(env, "SWARM_HOME_NETWORK=1") || !strings.Contains(env, "SWARM_MAS_URL=http://honeycomb-mas:8080/") || strings.Contains(env, "TZ=") {
+	if !strings.Contains(env, "SWARM_HOME_NETWORK=1") || !strings.Contains(env, "SWARM_MAS_URL=http://honeycomb-mas:8080/") || !strings.Contains(env, "SWARM_PUSH_URL=http://honeycomb-sygnal:5000") || strings.Contains(env, "TZ=") {
 		t.Errorf("env = %s", env)
 	}
 }

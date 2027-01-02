@@ -83,6 +83,10 @@ func SwarmEnv(s settings.Settings, tz string) []string {
 	if s.Auth.Enabled {
 		env = append(env, "SWARM_MAS_URL="+MASEndpoint())
 	}
+	if s.Push.Enabled {
+		// For waking phones with the Swarm app, which has the same Firebase project as Nectar.
+		env = append(env, "SWARM_PUSH_URL="+SygnalURL())
+	}
 	if w.HomeNetwork {
 		env = append(env, "SWARM_HOME_NETWORK=1")
 	}

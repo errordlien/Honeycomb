@@ -136,6 +136,7 @@ Sygnal is the service `sygnal` (container `honeycomb-sygnal`, `matrixdotorg/sygn
 
 - The key is checked (a `service_account` with project, email and private key), written to `sygnal/service_account.json` (`0600`), and only its project ID and email are kept in settings. The key file's hash is part of the container spec, so a new key restarts Sygnal; if it then fails, the old key comes back.
 - The image's own health check calls `curl`, which the 0.17.0 image doesn't have, so Honeycomb replaces it with a Python one.
+- Swarm gets Sygnal's address (`SWARM_PUSH_URL`) while push is on, and is restarted when that changes. Its app registers with Nectar's Firebase project, so its pushes use Nectar's app ID. They carry a made-up room, as Sygnal drops a push without a room, event or count, and nothing about what happened.
 - The test button posts a notification for a made-up pushkey straight to Sygnal. Sygnal must get a Google token and call FCM, which rejects the device: a `200` with the pushkey in `rejected` proves the key, project and API. `502` means FCM refused the key; other errors mean Sygnal couldn't get a token.
 - The outside check posts `{"notification":{"devices":[]}}` through the proxy. Only Sygnal answers that with `400 No devices in notification`, without calling Google.
 

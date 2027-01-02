@@ -133,7 +133,7 @@ The **Sign-in** page moves sign-in from Synapse to [Matrix Authentication Servic
 
 ## Push
 
-The **Push** page runs [Sygnal](https://github.com/matrix-org/sygnal), which wakes Nectar through Firebase Cloud Messaging so notifications arrive when the app is closed.
+The **Push** page runs [Sygnal](https://github.com/matrix-org/sygnal), which wakes Nectar through Firebase Cloud Messaging so notifications arrive when the app is closed. It wakes the Swarm app too, when the assistant here has an answer, a finished thread or a question. Google only learns that there's something, not what.
 
 ![Push](docs/images/push.png)
 
