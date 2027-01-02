@@ -137,6 +137,7 @@ func TestKeysAfterNewFirmware(t *testing.T) {
 	chip := &fakeChip{}
 	put(t, newKeys(path, chip.ask), map[string]string{ann: old, bea: old})
 
+	before, _ := os.ReadFile(path)
 	chip.problem, chip.changed = "changed", true
 	k := newKeys(path, chip.ask)
 	k.Load(t.Context())
@@ -144,13 +145,12 @@ func TestKeysAfterNewFirmware(t *testing.T) {
 	chip.problem, chip.changed, chip.busy = "", false, 2
 	put(t, k, map[string]string{ann: fresh})
 	for range 2000 {
-		if on, _ := k.Chip(); on {
+		// On the disk, and not the old one.
+		if data, err := os.ReadFile(path); err == nil && !bytes.Equal(data, before) {
 			break
 		}
 		time.Sleep(time.Millisecond)
 	}
-	k.writing.Lock() // until it's on the disk
-	k.writing.Unlock()
 	for _, want := range []map[string]string{{ann: fresh}, {ann: fresh, bea: fresh}} {
 		put(t, k, want)
 		next := newKeys(path, chip.ask)
