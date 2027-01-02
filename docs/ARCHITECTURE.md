@@ -320,7 +320,7 @@ People's settings on that page are kept there, not in the synced settings, unles
 - The local admin password stays, whatever sign-in is set up, and no setting turns it off. It's the way in when MAS, Synapse or the provider is down.
 - Bridges are never public. Their provisioning APIs are only reached through Honeycomb's login proxies, and there's no `.well-known` for mautrix-manager.
 - One instance of a bridge serves everyone; each person signs in to it with their own account. A second instance is only for keeping two sets apart.
-- Bridge code stays upstream mautrix. Our own is only for what has no working bridge (WeChat, in `honeycomb-wechat`).
+- Bridge code stays upstream mautrix. Our own is only for what has no working bridge (WeChat, in `honeycomb-wechat`, which is no longer offered to new servers).
 - Rebuilding a bridge is a button a person presses, never something that happens by itself.
 - Settings have simple forms, and an Advanced view that's validated, applied with a health check and rolled back.
 
