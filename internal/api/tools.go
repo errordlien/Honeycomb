@@ -23,6 +23,7 @@ func (s *Server) toolRoutes(mux *http.ServeMux) {
 	mux.Handle("POST "+clientPrefix+"/sandbox/run", s.forTools(s.runCode))
 	mux.Handle("GET "+clientPrefix+"/search", s.forTools(s.search))
 	mux.Handle("POST "+clientPrefix+"/browser", s.forTools(s.openBrowser))
+	mux.Handle("POST "+clientPrefix+"/search/browser", s.forTools(s.openSearch))
 	mux.Handle("POST "+clientPrefix+"/browser/{line}", s.forTools(s.tellBrowser))
 	mux.Handle("DELETE "+clientPrefix+"/browser", s.forTools(s.forgetBrowser))
 }

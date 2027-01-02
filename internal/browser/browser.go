@@ -7,6 +7,10 @@
 // network leads nowhere but to Honeycomb, which lets the browser out to the
 // public internet and nowhere else (gate.go).
 //
+// Searching and reading pages for a question needs none of that, so it gets a
+// browser of another kind: a new one for each question, with nothing in it, that
+// shares nothing with the person's own and is thrown away afterwards (Search).
+//
 // Apps drive it with the Chrome DevTools Protocol. Honeycomb passes that on
 // without looking into it: it's the person's own browser, and the container is
 // what keeps it in.
@@ -14,6 +18,7 @@ package browser
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
@@ -38,6 +43,9 @@ import (
 	"github.com/errordlien/honeycomb/internal/images"
 )
 
+// searchWait is how long a question waits for room. Only tests change it.
+var searchWait = time.Minute
+
 // Image is the browser's.
 func Image() string { return images.Get("browser") }
 
@@ -54,6 +62,14 @@ const (
 	memory = 2<<30 + MaxKept
 	uid    = 1000
 	port   = "9222"
+	// searchesAtOnce is how many browsers for a question run at the same time, and
+	// searchesEach how many of those for one person.
+	searchesAtOnce = 4
+	searchesEach   = 2
+	searchMemory   = 1536 << 20
+	// searchFor is how long one question may take.
+	searchFor = 20 * time.Minute
+
 	// maxMessage is for a picture of a page, as base64.
 	maxMessage = 32 << 20
 )
@@ -65,6 +81,9 @@ func (b BadRequest) Error() string { return string(b) }
 
 // ErrBusy is for when too many people have one open.
 const ErrBusy = BadRequest("other people are using all the browsers this server runs at once. Try again in a few minutes")
+
+// ErrSearching is for when too many questions are being looked into.
+const ErrSearching = BadRequest("this server is already looking into as many questions as it can at once. Try again in a minute")
 
 // Docker is what it needs of the Docker client.
 type Docker interface {
@@ -104,6 +123,9 @@ type Runner struct {
 // one person's browser.
 type one struct {
 	name string // from the person's Matrix ID, which it doesn't give away
+	// asker is who it searches for, by such a name. Then it's for one question, and
+	// nothing goes into it or is kept. Otherwise it's blank.
+	asker string
 
 	// turn is held while it starts or stops.
 	turn sync.Mutex
@@ -263,6 +285,73 @@ func (r *Runner) Connect(ctx context.Context, user string, key []byte) (line *we
 	}, nil
 }
 
+// Search starts a new browser for one question and opens a line to it. It knows
+// nothing of whoever asks: no cookies, no sign-ins, nothing from the one before.
+// It's in a container and on a network of its own, and all of it is gone once
+// release is called, or after searchFor.
+func (r *Runner) Search(ctx context.Context, user string) (line *websocket.Conn, release func(), err error) {
+	var random [12]byte
+	rand.Read(random[:])
+	o := &one{name: "search-" + hex.EncodeToString(random[:]), asker: nameOf(user), users: map[*websocket.Conn]bool{}}
+	for until := time.Now().Add(searchWait); !r.admit(o); {
+		if time.Now().After(until) {
+			return nil, nil, ErrSearching
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	o.turn.Lock()
+	defer o.turn.Unlock()
+	forget := func() { r.mu.Lock(); delete(r.people, o.name); r.mu.Unlock() }
+	if line, err = r.start(ctx, o); err != nil {
+		forget()
+		return nil, nil, err
+	}
+	r.mu.Lock()
+	o.users[line] = true
+	r.mu.Unlock()
+	var once sync.Once
+	end := func() {
+		once.Do(func() {
+			line.CloseNow()
+			o.turn.Lock()
+			defer o.turn.Unlock()
+			r.mu.Lock()
+			up := o.up
+			r.mu.Unlock()
+			if up {
+				r.stop(context.Background(), o)
+			}
+			forget()
+		})
+	}
+	late := time.AfterFunc(searchFor, end)
+	return line, func() { late.Stop(); end() }, nil
+}
+
+// admit takes o in if there's room for another question.
+func (r *Runner) admit(o *one) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	all, theirs := 0, 0
+	for _, other := range r.people {
+		if other.asker != "" {
+			all++
+		}
+		if other.asker == o.asker {
+			theirs++
+		}
+	}
+	if all >= searchesAtOnce || theirs >= searchesEach {
+		return false
+	}
+	r.people[o.name] = o
+	return true
+}
+
 // rest stops a browser that nobody came back to.
 func (r *Runner) rest(o *one, era int) {
 	o.turn.Lock()
@@ -297,7 +386,9 @@ func (r *Runner) stop(ctx context.Context, o *one) {
 			default:
 			}
 		}
-		r.docker.Stop(ctx, id, 30*time.Second)
+		if o.asker == "" {
+			r.docker.Stop(ctx, id, 30*time.Second)
+		}
 		if shelf != nil {
 			select {
 			case <-shelf.saved:
@@ -334,11 +425,11 @@ func (r *Runner) start(ctx context.Context, o *one) (_ *websocket.Conn, err erro
 	r.mu.Lock()
 	running := 0
 	for _, other := range r.people {
-		if other.up {
+		if other.up && other.asker == "" {
 			running++
 		}
 	}
-	if running >= AtOnce {
+	if o.asker == "" && running >= AtOnce {
 		r.mu.Unlock()
 		// One that's only waiting for its person to come back makes room.
 		if !r.makeRoom(ctx) {
@@ -356,9 +447,6 @@ func (r *Runner) start(ctx context.Context, o *one) (_ *websocket.Conn, err erro
 	}()
 	set := func(change func()) { r.mu.Lock(); change(); r.mu.Unlock() }
 
-	if err := os.MkdirAll(r.local, 0o700); err != nil {
-		return nil, fmt.Errorf("couldn't make the folder for what browsers keep: %w", err)
-	}
 	// Left from a start that was cut short.
 	r.docker.Remove(ctx, o.container())
 	r.docker.DisconnectNetwork(ctx, o.container(), self)
@@ -385,11 +473,16 @@ func (r *Runner) start(ctx context.Context, o *one) (_ *websocket.Conn, err erro
 	}
 	set(func() { o.door = door })
 	go newGate(r.out).serve(door)
-	shelf, err := r.openShelf(o, own)
-	if err != nil {
-		return nil, err
+	if o.asker == "" {
+		if err := os.MkdirAll(r.local, 0o700); err != nil {
+			return nil, fmt.Errorf("couldn't make the folder for what browsers keep: %w", err)
+		}
+		shelf, err := r.openShelf(o, own)
+		if err != nil {
+			return nil, err
+		}
+		set(func() { o.shelf = shelf })
 	}
-	set(func() { o.shelf = shelf })
 
 	line, err := r.launch(ctx, o, bare)
 	if err != nil && !bare && ctx.Err() == nil && !errors.Is(err, docker.ErrNotFound) {
@@ -411,7 +504,7 @@ func (r *Runner) makeRoom(ctx context.Context) bool {
 	r.mu.Lock()
 	all := []*one{}
 	for _, o := range r.people {
-		if o.id != "" && len(o.users) == 0 {
+		if o.asker == "" && o.id != "" && len(o.users) == 0 {
 			all = append(all, o)
 		}
 	}
@@ -495,6 +588,10 @@ func (r *Runner) spec(o *one, bare bool) docker.ContainerSpec {
 	if bare {
 		flags, security = append(flags, "--no-sandbox"), ""
 	}
+	script, kept, room := begin, MaxKept, int64(memory)
+	if o.asker != "" {
+		script, kept, room = beginEmpty, 256<<20, searchMemory
+	}
 	return docker.ContainerSpec{
 		Name:   o.container(),
 		Image:  Image(),
@@ -503,7 +600,7 @@ func (r *Runner) spec(o *one, bare bool) docker.ContainerSpec {
 		Env:    []string{"HOME=/tmp"},
 		// It only answers on its own loopback address, so socat opens it to this
 		// network, which only Honeycomb is on. A lock left behind would stop it.
-		Entrypoint: []string{"sh", "-c", begin, net.JoinHostPort(o.own, shelfPort)},
+		Entrypoint: []string{"sh", "-c", script, net.JoinHostPort(o.own, shelfPort)},
 		Cmd:        append(flags, "about:blank"),
 		Network:    o.container(),
 		Restart:    "no",
@@ -511,9 +608,9 @@ func (r *Runner) spec(o *one, bare bool) docker.ContainerSpec {
 			ReadOnly: true,
 			Tmpfs: map[string]string{
 				"/tmp": "rw,nosuid,nodev,noexec,size=256m,mode=1777", "/dev/shm": "rw,nosuid,nodev,noexec,size=512m,mode=1777",
-				"/profile": fmt.Sprintf("rw,nosuid,nodev,noexec,size=%dm,mode=0700,uid=%d,gid=%d", MaxKept>>20, uid, uid),
+				"/profile": fmt.Sprintf("rw,nosuid,nodev,noexec,size=%dm,mode=0700,uid=%d,gid=%d", kept>>20, uid, uid),
 			},
-			Memory: memory, CPUs: 2, Pids: 512, LogMB: 1, Seccomp: security,
+			Memory: room, CPUs: 2, Pids: 512, LogMB: 1, Seccomp: security,
 		},
 	}
 }

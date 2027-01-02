@@ -89,6 +89,8 @@ func (s *Server) clientInfo(w http.ResponseWriter, r *http.Request) {
 		"search":        on(st.Tools.Search),
 		// "browser" is a web browser of the person's own on this server.
 		"browser": on(stack.BrowserReady(st)),
+		// "searchBrowser" is an empty one for one question, thrown away afterwards.
+		"searchBrowser": on(stack.BrowserReady(st)),
 		// "swarm" is an assistant that does the work of the Swarm app.
 		"swarm": on(st.Swarm.Enabled),
 	})

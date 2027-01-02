@@ -49,6 +49,12 @@ while kill -0 $browser 2>/dev/null; do wait $browser; done
 { echo save; tar -c -C /profile --exclude='` + strings.Join(cached, "' --exclude='") + `' . && printf '\nall of it\n'; } | socat -u - "TCP4:$0"
 `
 
+// beginEmpty is what the container for one question runs: a browser with nothing
+// in it, that hands nothing back.
+var beginEmpty = `socat TCP4-LISTEN:` + port + `,fork,reuseaddr TCP4:127.0.0.1:9223 &
+exec /headless-shell/headless-shell "$@"
+`
+
 // shelf is where one browser's things come from and go to, while it's up.
 type shelf struct {
 	net.Listener
