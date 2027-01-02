@@ -31,6 +31,7 @@ type fake struct {
 	code    int
 	removed []string
 	hold    chan struct{}
+	attach  func(context.Context) (io.ReadWriteCloser, error)
 	// networks are the ones there are now, and joined every one a container was put on later.
 	networks, joined []string
 }
@@ -61,6 +62,9 @@ func (f *fake) Converse(_ context.Context, _ string, input []byte, _ int64) (fun
 		}
 		return []byte(f.reply), nil
 	}, nil
+}
+func (f *fake) Attach(ctx context.Context, _ string) (io.ReadWriteCloser, error) {
+	return f.attach(ctx)
 }
 func (f *fake) Start(context.Context, string) error { return nil }
 func (f *fake) Wait(ctx context.Context, _ string) (int, error) {

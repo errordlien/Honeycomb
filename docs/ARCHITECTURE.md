@@ -36,7 +36,9 @@ Honeycomb is a single Go binary with the web UI built in. It runs in its own con
 | `internal/bridges` | The bridge catalogue (images and how each is versioned), each bridge's generated config and Synapse registration, and the guard rails for bridge edits. |
 | `internal/proxy` | Generates Caddy, nginx and Traefik config, and the `.well-known` bodies. Upstreams are container names on the `honeycomb` network (Honeycomb joins it as `honeycomb`), or published ports when `proxy.upstream` gives the server's address. The same setting decides whether the web ports are published at all (`Proxy.Publish`); `proxy.keep_ports` keeps them open on installs from before that. |
 | `internal/checks` | DNS, client API, `.well-known`, federation and post-quantum key exchange checks from outside. |
-| `internal/browser` | A web browser for each person whose app asks for one, and its way out to the internet. |
+| `internal/browser` | A web browser for each person whose app asks for one. |
+| `internal/gate` | The proxy that is the only way out for browsers and workspaces. |
+| `internal/pipe` | Many conversations over a container's input and output, for one without a network. |
 | `internal/sandbox` | Runs code from chats in containers of their own, and the image they use. |
 | `internal/ai` | AI access: API keys, the OAuth sign-in page, the MCP tools, and the Matrix sessions (with encryption) they use. |
 | `internal/watch` | Live numbers for every bridge, and restarts for ones that stop working. |
@@ -247,6 +249,20 @@ It doesn't look inside https, so it can't tell what is sent to an allowed site, 
 
 Three run at once, two for one person, and others wait up to a minute. The code can write whatever it likes as its answer, so nothing in an answer is trusted beyond its size: names are only names. The activity log notes who ran what language, never the code. The image is built from `internal/sandbox/image`. Its tag is a hash of those files, compiled into Honeycomb, so CI publishes it only when it changes and each Honeycomb finds the one that belongs to it.
 
+**Workspaces** (`internal/sandbox/workspace.go`, `internal/sandbox/image/workspace.py`, `internal/pipe`). A sandbox that stays between commands, for a chat that works on code. `info` answers `"workspace": 1`, and `"preview": 1` if the browser is on too.
+
+| Call | What it does |
+| --- | --- |
+| `POST workspace/<session>` | Starts it if it isn't there. `{"fresh": true}` says that it did, and it's empty. |
+| `PUT` and `GET workspace/<session>/file?path=` | One file, as it is, up to 128 MB. Paths are below `/work`. |
+| `POST workspace/<session>/run` | `{"command", "folder", "env": {}, "seconds", "sites": []}`. Runs it in bash. The answer is a line of JSON for each thing it says, `{"text"}`, an empty line now and then, and at the end `{"exit", "late", "folder", "refused"}`, where `folder` is where it was when it ended. Hanging up stops it. Without `seconds` it goes on until then. |
+| `POST workspace/<session>/browser` | A throwaway browser that only reaches the workspace's own programs, as `localhost`, and the sites those may reach at that moment. It works as `POST search/browser` does, but everyone who asks for the same workspace's gets the same browser, and it goes a minute after the last of them left. |
+| `DELETE workspace/<session>` | Ends it, with everything in it. |
+
+It's closed in as a run is, but never has a network. Everything goes over its standard input and output, as many streams at once, each with room of its own so that one nobody reads doesn't hold up the rest. Programs get to the internet through a proxy on port 3128 in the container, which passes each connection to Honeycomb over that line. There it ends at `internal/gate`, which lets through the sites that a command running at that moment was allowed, on ports 80 and 443, and only to public IPv4 addresses. Nothing the container says is trusted: one that doesn't keep to the protocol is hung up on.
+
+Each may use a sixth of the server's memory, at least 3 GB and at most 8, two thirds of it for files, and four CPUs. There are six at once, three for one person. One that nobody used for an hour ends, or earlier when someone else needs the room. Its files are only in memory, so Swarm takes out what has to last.
+
 **The browser** (`internal/browser`). `info` answers `"browser": 1` and `"searchBrowser": 1` when it's on and its image is there.
 
 | Call | What it does |
@@ -261,7 +277,7 @@ It's two one-way halves rather than a WebSocket because many reverse proxies onl
 - *Apart.* Each person's browser has its own container, its own Docker network and its own file, named after a hash of their Matrix ID. Nothing is shared but the image.
 - *What it keeps* (`shelf.go`). `/profile` is memory. The container fetches it from Honeycomb as a tar file over the browser's own network before Chromium starts, and hands it back once Chromium has ended, which Honeycomb waits for when it stops too. On the disk it's `browsers/<hash>.box`, encrypted with the key in `X-Honeycomb-Key`. Swarm here makes one for each person, keeps it with the rest that's theirs, and sends it each time a browser is opened. Honeycomb has it in memory only. Without a key it's a `.brief` file, encrypted with a key that goes when Honeycomb stops. A folder from before this is packed the first time, and deleted once the encrypted file is there.
 - *For a question, a throwaway.* A page that's read to answer something may be out to steer the model that reads it. `Runner.Search` gives each question a container and network of its own, with a random name. Nothing of the person's goes in, nothing is asked of or handed to `shelf.go`, and it's removed with everything in it when the line ends, or after 20 minutes. Four run at once, two for one person, and others wait up to a minute. It's closed in the same way as the rest.
-- *Closed in.* The network is internal and the server has no address on it, as with the sandbox's. Honeycomb joins it, and is the only way out: a proxy (`gate.go`) that connects to public IPv4 addresses on the usual web ports, going by the address that's really connected to. Honeycomb's own pages don't answer on those networks (`Guard`).
+- *Closed in.* The network is internal and the server has no address on it, as with the sandbox's. Honeycomb joins it, and is the only way out: a proxy (`internal/gate`) that connects to public IPv4 addresses on the usual web ports, going by the address that's really connected to. Honeycomb's own pages don't answer on those networks (`Guard`).
 - *Chromium's own sandbox* stays on, which needs a few system calls Docker doesn't allow by itself (`seccomp.json`, Docker's list, plus those). Where the server's kernel doesn't allow it, the browser runs without, and Test says so.
 - *Up to date.* The image is pinned in `internal/images` like the others, so Dependabot raises it with Chromium's security fixes.
 

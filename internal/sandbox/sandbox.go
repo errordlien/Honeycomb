@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"maps"
@@ -166,6 +167,7 @@ type Docker interface {
 	Remove(ctx context.Context, id string) error
 	Output(ctx context.Context, id string, limit int64) ([]byte, error)
 	Converse(ctx context.Context, id string, input []byte, limit int64) (func() ([]byte, error), error)
+	Attach(ctx context.Context, id string) (io.ReadWriteCloser, error)
 	List(ctx context.Context) ([]docker.ContainerSummary, error)
 	Inspect(ctx context.Context, id string) (*docker.ContainerInfo, error)
 	CreateClosedNetwork(ctx context.Context, name string, labels map[string]string) error
@@ -187,6 +189,8 @@ type Runner struct {
 	mine   map[string]chan struct{}
 	// plain is set once Docker turned out not to have gVisor.
 	plain bool
+	// spaces are the workspaces there are, by spaceKey.
+	spaces map[string]*Workspace
 
 	folders folders
 	windows windows
@@ -194,7 +198,7 @@ type Runner struct {
 
 // New keeps files on their way in below local, which Docker knows as host.
 func New(d Docker, local, host string) *Runner {
-	return &Runner{docker: d, local: local, host: host, slots: make(chan struct{}, atOnce), online: make(chan struct{}, onlineAtOnce), mine: map[string]chan struct{}{}, folders: folders{dir: filepath.Join(local, "kept"), key: box.NewKey()}, windows: windows{turn: make(chan struct{}, 1)}}
+	return &Runner{docker: d, local: local, host: host, slots: make(chan struct{}, atOnce), online: make(chan struct{}, onlineAtOnce), mine: map[string]chan struct{}{}, spaces: map[string]*Workspace{}, folders: folders{dir: filepath.Join(local, "kept"), key: box.NewKey()}, windows: windows{turn: make(chan struct{}, 1)}}
 }
 
 // Clean removes what's left from before Honeycomb last stopped.
@@ -217,9 +221,10 @@ func (r *Runner) Clean(ctx context.Context) {
 	}
 }
 
-// Forget deletes the folders that were kept for more runs, and the Windows that
-// was waiting for the next one.
+// Forget deletes the folders that were kept for more runs, the workspaces and the
+// Windows that was waiting for the next one.
 func (r *Runner) Forget() {
+	r.StopAll(context.Background())
 	r.folders.clear()
 	r.dropSpare()
 }

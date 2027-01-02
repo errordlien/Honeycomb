@@ -55,7 +55,7 @@ RUN ln -s /usr/share/powershell/pwsh /usr/local/bin/pwsh \
 COPY --from=skills /skills /skills
 COPY requirements.txt /opt/
 RUN pip install --no-cache-dir --only-binary :all: -r /opt/requirements.txt
-COPY run.py internet.py cell.py honeycomb_show.py require.mjs /opt/
+COPY run.py internet.py workspace.py tools.sh cell.py honeycomb_show.py require.mjs /opt/
 ENV PYTHONPATH=/opt MPLBACKEND=module://honeycomb_show MPLCONFIGDIR=/opt/matplotlib PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LANG=C.UTF-8 NODE_PATH=/node_modules
 # Nothing here phones home, or offers updates to itself.
 ENV DOTNET_ROOT=/usr/share/dotnet DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 POWERSHELL_TELEMETRY_OPTOUT=1 POWERSHELL_UPDATECHECK=Off NO_COLOR=1 \

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,6 +68,7 @@ type Docker interface {
 	List(ctx context.Context) ([]docker.ContainerSummary, error)
 	Output(ctx context.Context, id string, limit int64) ([]byte, error)
 	Converse(ctx context.Context, id string, input []byte, limit int64) (func() ([]byte, error), error)
+	Attach(ctx context.Context, id string) (io.ReadWriteCloser, error)
 	RemoveImage(ctx context.Context, ref string) error
 }
 

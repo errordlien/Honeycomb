@@ -22,6 +22,7 @@ import (
 
 	"github.com/errordlien/honeycomb/internal/box"
 	"github.com/errordlien/honeycomb/internal/docker"
+	"github.com/errordlien/honeycomb/internal/gate"
 )
 
 func TestPublic(t *testing.T) {
@@ -30,7 +31,7 @@ func TestPublic(t *testing.T) {
 		"127.0.0.1": false, "10.0.0.1": false, "172.17.0.1": false, "192.168.1.1": false, "169.254.169.254": false, "100.64.0.1": false,
 		"0.0.0.0": false, "224.0.0.1": false, "255.255.255.255": false, "198.18.0.1": false, "::1": false, "::ffff:10.0.0.1": false, "2606:4700:4700::1111": false,
 	} {
-		if public(netip.MustParseAddr(address)) != want {
+		if gate.Public(netip.MustParseAddr(address)) != want {
 			t.Error(address, "public:", !want)
 		}
 	}
@@ -39,16 +40,16 @@ func TestPublic(t *testing.T) {
 func TestGateStaysOutside(t *testing.T) {
 	inside := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "the router") }))
 	defer inside.Close()
-	via := func(g *gate) (*http.Client, func()) {
+	via := func(g *gate.Gate) (*http.Client, func()) {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
-		go g.serve(ln)
+		go g.Serve(ln)
 		at, _ := url.Parse("http://" + ln.Addr().String())
 		return &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(at), DisableKeepAlives: true}}, func() { ln.Close() }
 	}
-	real, done := via(newGate(outside.DialContext))
+	real, done := via(gate.New(gate.Outside.DialContext))
 	defer done()
 	resp, err := real.Get(inside.URL)
 	if err != nil {
@@ -69,7 +70,7 @@ func TestGateStaysOutside(t *testing.T) {
 			return (&net.Dialer{}).DialContext(ctx, "tcp", address)
 		}
 	}
-	open, done := via(newGate(to(secure.Listener.Addr().String())))
+	open, done := via(gate.New(to(secure.Listener.Addr().String())))
 	defer done()
 	open.Transport.(*http.Transport).TLSClientConfig = secure.Client().Transport.(*http.Transport).TLSClientConfig
 	resp, err = open.Post("https://example.com/", "text/plain", strings.NewReader(strings.Repeat("x", 1<<20)))
@@ -79,7 +80,7 @@ func TestGateStaysOutside(t *testing.T) {
 	if body, _ := io.ReadAll(resp.Body); len(body) != 1<<20 {
 		t.Error("lost some on the way:", len(body))
 	}
-	plain, done := via(newGate(to(inside.Listener.Addr().String())))
+	plain, done := via(gate.New(to(inside.Listener.Addr().String())))
 	defer done()
 	resp, err = plain.Get("http://example.com/")
 	if err != nil {
@@ -111,6 +112,19 @@ func TestSearchesTakeTurns(t *testing.T) {
 	}
 	if !ask("4", "@b:x") || !ask("5", "@c:x") || ask("6", "@d:x") {
 		t.Error("four run at once")
+	}
+	r = New(nil, func() string { return "" }, t.TempDir())
+	for i := range 2 {
+		r.people[fmt.Sprint(i)] = &one{asker: nameOf("@a:x"), window: r.out}
+	}
+	if !r.admit(&one{name: "7", asker: nameOf("@a:x")}) {
+		t.Error("apps that are shown keep a question waiting")
+	}
+	if _, _, err := r.Preview(t.Context(), "@a:x", "space", r.out); err != ErrShowing {
+		t.Error("one person gets to see two:", err)
+	}
+	if _, _, err := r.Preview(t.Context(), "@b:x", "space", r.out); err == nil || len(r.people) != 3 {
+		t.Error("one that didn't start still takes room:", err, len(r.people))
 	}
 }
 
@@ -158,7 +172,7 @@ func TestReal(t *testing.T) {
 		if address == "site.test:80" {
 			return net.Dial("tcp", site.Listener.Addr().String())
 		}
-		return outside.DialContext(ctx, network, address)
+		return gate.Outside.DialContext(ctx, network, address)
 	}
 	r.out = out
 	// Honeycomb's own pages, on every address as usual.
@@ -219,6 +233,34 @@ func TestReal(t *testing.T) {
 	if got := title(a, "http://site.test/"); got != "ann" {
 		t.Error("a search changed the person's own browser:", got)
 	}
+	// Showing an app: that's all there is, and it's called localhost.
+	look, leave, err = r.Preview(ctx, "@a:x", "space", func(_ context.Context, _, address string) (net.Conn, error) {
+		if address == "localhost:5173" {
+			return net.Dial("tcp", site.Listener.Addr().String())
+		}
+		return nil, gate.Refusal("no")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := title(look, "http://localhost:5173/?in=app"); got != "nobody" {
+		t.Error("the app isn't shown, or to someone signed in:", got)
+	}
+	if got := title(look, "http://site.test/"); got != "" {
+		t.Error("the preview got out:", got)
+	}
+	// The same one for someone else who looks at it.
+	too, leaveToo, err := r.Preview(ctx, "@a:x", "space", r.people["preview-"+nameOf("@a:x\nspace")].window)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := title(too, "http://localhost:5173/"); got != "app" {
+		t.Error("another browser:", got)
+	}
+	leaveToo()
+	leave()
+	shown := r.people["preview-"+nameOf("@a:x\nspace")]
+	r.rest(shown, shown.era)
 	if left, _ := dc.Networks(ctx, label); len(left) != 2 {
 		t.Error("a search left a network behind:", left)
 	}

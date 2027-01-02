@@ -1,4 +1,8 @@
-package browser
+// Package gate is the only way out for something that may not reach everything:
+// a proxy that connects to the public internet and nowhere else. What counts is
+// the address that's really connected to, so a name that leads home gets
+// nowhere. IPv4 only, because home networks often use public IPv6 addresses.
+package gate
 
 import (
 	"context"
@@ -14,19 +18,18 @@ import (
 	"time"
 )
 
-// The gate is the only way out of a browser's network: a proxy that connects to
-// the public internet and nowhere else. What counts is the address that's
-// really connected to, so a name that leads home gets nowhere. IPv4 only,
-// because home networks often use public IPv6 addresses.
-
 const (
-	gatePort = "3128"
-	// gateAtOnce connections for one browser.
-	gateAtOnce = 256
-	gateIdle   = 10 * time.Minute
+	// atOnce connections for one gate.
+	atOnce = 256
+	idle   = 10 * time.Minute
 )
 
-var errPrivate = errors.New("that address isn't on the public internet")
+var errPrivate = Refusal("This can only open sites on the public internet.")
+
+// Refusal is why something may not be reached, for whoever asked to read.
+type Refusal string
+
+func (r Refusal) Error() string { return string(r) }
 
 // notPublic are the ranges netip doesn't know are special.
 var notPublic = func() (all []netip.Prefix) {
@@ -36,43 +39,47 @@ var notPublic = func() (all []netip.Prefix) {
 	return all
 }()
 
-func public(ip netip.Addr) bool {
+// Public is whether an address is on the public internet.
+func Public(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	return ip.Is4() && ip.IsGlobalUnicast() && !ip.IsPrivate() &&
 		!slices.ContainsFunc(notPublic, func(p netip.Prefix) bool { return p.Contains(ip) })
 }
 
 // Ports that websites use. Mail servers and the like are left alone.
-var gatePorts = []uint16{80, 443, 8080, 8443}
+var ports = []uint16{80, 443, 8080, 8443}
 
-var outside = net.Dialer{Timeout: 20 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+// Outside connects to the public internet.
+var Outside = net.Dialer{Timeout: 20 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
 	to, err := netip.ParseAddrPort(address)
-	if err != nil || !public(to.Addr()) || !slices.Contains(gatePorts, to.Port()) {
+	if err != nil || !Public(to.Addr()) || !slices.Contains(ports, to.Port()) {
 		return errPrivate
 	}
 	return nil
 }}
 
-type gate struct {
+// Gate is one proxy.
+type Gate struct {
 	dial  func(ctx context.Context, network, address string) (net.Conn, error)
 	plain *http.Transport
 	open  chan struct{}
 }
 
-func newGate(dial func(ctx context.Context, network, address string) (net.Conn, error)) *gate {
+// New makes one that gets to a site with dial.
+func New(dial func(ctx context.Context, network, address string) (net.Conn, error)) *Gate {
 	over4 := func(ctx context.Context, _, address string) (net.Conn, error) { return dial(ctx, "tcp4", address) }
-	return &gate{dial: over4, open: make(chan struct{}, gateAtOnce), plain: &http.Transport{DialContext: over4, ResponseHeaderTimeout: time.Minute, IdleConnTimeout: time.Minute, DisableCompression: true}}
+	return &Gate{dial: over4, open: make(chan struct{}, atOnce), plain: &http.Transport{DialContext: over4, ResponseHeaderTimeout: time.Minute, IdleConnTimeout: time.Minute, DisableCompression: true}}
 }
 
-// serve answers the browser on ln until that's closed.
-func (g *gate) serve(ln net.Listener) {
-	srv := &http.Server{Handler: g, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: gateIdle, ErrorLog: log.New(io.Discard, "", 0)}
+// Serve answers on ln until that's closed.
+func (g *Gate) Serve(ln net.Listener) {
+	srv := &http.Server{Handler: g, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: idle, ErrorLog: log.New(io.Discard, "", 0)}
 	srv.Serve(ln)
 	srv.Close()
 	g.plain.CloseIdleConnections()
 }
 
-func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	select {
 	case g.open <- struct{}{}:
 		defer func() { <-g.open }()
@@ -122,14 +129,15 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func refuse(w http.ResponseWriter, err error) {
-	if errors.Is(err, errPrivate) {
-		http.Error(w, "The browser on this server can only open sites on the public internet.", http.StatusForbidden)
+	var why Refusal
+	if errors.As(err, &why) {
+		http.Error(w, string(why), http.StatusForbidden)
 		return
 	}
 	http.Error(w, "The site didn't answer.", http.StatusBadGateway)
 }
 
-func (g *gate) tunnel(w http.ResponseWriter, r *http.Request) {
+func (g *Gate) tunnel(w http.ResponseWriter, r *http.Request) {
 	out, err := g.dial(r.Context(), "tcp4", r.Host)
 	if err != nil {
 		refuse(w, err)
@@ -153,7 +161,7 @@ func (g *gate) tunnel(w http.ResponseWriter, r *http.Request) {
 			// Either direction moving counts.
 			n, err := from.Read(part)
 			if n > 0 {
-				later := time.Now().Add(gateIdle)
+				later := time.Now().Add(idle)
 				to.SetDeadline(later)
 				source.SetDeadline(later)
 				if _, err := to.Write(part[:n]); err != nil {
