@@ -85,3 +85,10 @@ label.check span { margin: 0; }
 .pill.bad { background: var(--bad-back); color: var(--bad); }
 .pill.warn { background: var(--warn-back); color: var(--warn); }
 label.check small { font-weight: 400; }
+/* Long image names and addresses break rather than widen the page. */
+code { overflow-wrap: anywhere; }
+p, .notice { overflow-wrap: break-word; }
+/* On a phone, a table that still doesn't fit scrolls inside its card. */
+@media (max-width: 800px) {
+  .card { padding: 14px; overflow-x: auto; }
+}
