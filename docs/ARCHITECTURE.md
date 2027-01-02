@@ -246,18 +246,20 @@ It doesn't look inside https, so it can't tell what is sent to an allowed site, 
 
 Three run at once, two for one person, and others wait up to a minute. The code can write whatever it likes as its answer, so nothing in an answer is trusted beyond its size: names are only names. The activity log notes who ran what language, never the code. The image is built from `internal/sandbox/image`. Its tag is a hash of those files, compiled into Honeycomb, so CI publishes it only when it changes and each Honeycomb finds the one that belongs to it.
 
-**The browser** (`internal/browser`). `info` answers `"browser": 1` when it's on and its image is there.
+**The browser** (`internal/browser`). `info` answers `"browser": 1` and `"searchBrowser": 1` when it's on and its image is there.
 
 | Call | What it does |
 |---|---|
 | `POST browser` | Starts the person's browser if it isn't running, and opens a line to it. The answer doesn't end: its first line is `{"line": "<name>"}`, each one after that is a message from Chromium (the DevTools Protocol, for the whole browser), and empty ones say it's still there. |
 | `POST browser/<name>` | Messages for the browser, one to a line. |
+| `POST search/browser` | Starts a new, empty browser for one question and opens a line to it, as `POST browser` does. What's said to it goes to `POST browser/<name>` too. When the line ends, its container and network are removed. |
 | `DELETE browser` | Stops it and deletes everything it kept, sign-ins included. |
 
 It's two one-way halves rather than a WebSocket because many reverse proxies only pass those on when they're told to. A line belongs to the person who opened it.
 
 - *Apart.* Each person's browser has its own container, its own Docker network and its own file, named after a hash of their Matrix ID. Nothing is shared but the image.
 - *What it keeps* (`shelf.go`). `/profile` is memory. The container fetches it from Honeycomb as a tar file over the browser's own network before Chromium starts, and hands it back once Chromium has ended, which Honeycomb waits for when it stops too. On the disk it's `browsers/<hash>.box`, encrypted with the key in `X-Honeycomb-Key`. Swarm here makes one for each person, keeps it with the rest that's theirs, and sends it each time a browser is opened. Honeycomb has it in memory only. Without a key it's a `.brief` file, encrypted with a key that goes when Honeycomb stops. A folder from before this is packed the first time, and deleted once the encrypted file is there.
+- *For a question, a throwaway.* A page that's read to answer something may be out to steer the model that reads it. `Runner.Search` gives each question a container and network of its own, with a random name. Nothing of the person's goes in, nothing is asked of or handed to `shelf.go`, and it's removed with everything in it when the line ends, or after 20 minutes. Four run at once, two for one person, and others wait up to a minute. It's closed in the same way as the rest.
 - *Closed in.* The network is internal and the server has no address on it, as with the sandbox's. Honeycomb joins it, and is the only way out: a proxy (`gate.go`) that connects to public IPv4 addresses on the usual web ports, going by the address that's really connected to. Honeycomb's own pages don't answer on those networks (`Guard`).
 - *Chromium's own sandbox* stays on, which needs a few system calls Docker doesn't allow by itself (`seccomp.json`, Docker's list, plus those). Where the server's kernel doesn't allow it, the browser runs without, and Test says so.
 - *Up to date.* The image is pinned in `internal/images` like the others, so Dependabot raises it with Chromium's security fixes.

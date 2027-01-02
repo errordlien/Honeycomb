@@ -96,6 +96,33 @@ func TestNames(t *testing.T) {
 	}
 }
 
+func TestSearchesTakeTurns(t *testing.T) {
+	usual := searchWait
+	searchWait = 0
+	defer func() { searchWait = usual }()
+	r := New(nil, nil, t.TempDir())
+	ask := func(name, user string) bool { return r.admit(&one{name: name, asker: nameOf(user)}) }
+	r.of("@a:x") // their own doesn't count
+	if !ask("1", "@a:x") || !ask("2", "@a:x") || ask("3", "@a:x") {
+		t.Error("one person gets two")
+	}
+	if _, _, err := r.Search(t.Context(), "@a:x"); err != ErrSearching {
+		t.Error(err)
+	}
+	if !ask("4", "@b:x") || !ask("5", "@c:x") || ask("6", "@d:x") {
+		t.Error("four run at once")
+	}
+}
+
+func TestSearchesKeepNothing(t *testing.T) {
+	r := New(nil, nil, t.TempDir())
+	theirs := r.spec(&one{name: "a", own: "10.0.0.2"}, false)
+	search := r.spec(&one{name: "b", own: "10.0.0.2", asker: "a"}, false)
+	if !strings.Contains(theirs.Entrypoint[2], "save") || strings.Contains(search.Entrypoint[2], "save") || strings.Contains(search.Entrypoint[2], "load") {
+		t.Error("a search gets or hands back what a person's browser keeps")
+	}
+}
+
 // TestReal runs two people's browsers in real Docker. It has to run in a
 // container itself: see tests/browser.sh.
 func TestReal(t *testing.T) {
@@ -166,6 +193,34 @@ func TestReal(t *testing.T) {
 	}
 	if got := title(b, "http://site.test/"); got != "nobody" {
 		t.Error("someone else's sign-in:", got)
+	}
+	// Looking something up: a browser that knows nobody, and doesn't last.
+	look, leave, err := r.Search(ctx, "@a:x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := title(look, "http://site.test/?in=eve"); got != "nobody" {
+		t.Error("a search began signed in:", got)
+	}
+	if got := title(look, "http://site.test/"); got != "eve" {
+		t.Error("pages don't work in a search:", got)
+	}
+	if got := title(look, "http://"+r.of("@a:x").ip+":9222/json/version"); got != "" {
+		t.Error("a search reached the person's own browser:", got)
+	}
+	leave()
+	if look, leave, err = r.Search(ctx, "@a:x"); err != nil {
+		t.Fatal(err)
+	}
+	if got := title(look, "http://site.test/"); got != "nobody" {
+		t.Error("a search found what the one before left:", got)
+	}
+	leave()
+	if got := title(a, "http://site.test/"); got != "ann" {
+		t.Error("a search changed the person's own browser:", got)
+	}
+	if left, _ := dc.Networks(ctx, label); len(left) != 2 {
+		t.Error("a search left a network behind:", left)
 	}
 	own := r.of("@a:x").own
 	ip := r.of("@b:x").ip

@@ -78,6 +78,7 @@ func TestBrowserLine(t *testing.T) {
 		return func(w http.ResponseWriter, r *http.Request) { fn(w, r, r.Header.Get("X-User")) }
 	}
 	mux.HandleFunc("POST /browser", as(s.openBrowser))
+	mux.HandleFunc("POST /search/browser", as(s.openSearch))
 	mux.HandleFunc("POST /browser/{line}", as(s.tellBrowser))
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
@@ -93,6 +94,9 @@ func TestBrowserLine(t *testing.T) {
 	}
 	if resp := ask("@a:x", "/browser", ""); resp.StatusCode != 404 {
 		t.Error("opened while it's off:", resp.StatusCode)
+	}
+	if resp := ask("@a:x", "/search/browser", ""); resp.StatusCode != 404 {
+		t.Error("searched while it's off:", resp.StatusCode)
 	}
 	s.Settings.Update(func(st *settings.Settings) error { st.Tools.Browser = true; return nil })
 	if resp := ask("@a:x", "/browser", ""); resp.StatusCode != 503 {

@@ -54,6 +54,20 @@ func (s *Server) openBrowser(w http.ResponseWriter, r *http.Request, user string
 		key = nil
 	}
 	line, release, err := s.Stack.Browser.Connect(r.Context(), user, key)
+	s.passBrowser(w, r, user, "use the browser", line, release, err)
+}
+
+// openSearch is for looking into one question: a new browser with nothing in it,
+// which is thrown away when the line ends.
+func (s *Server) openSearch(w http.ResponseWriter, r *http.Request, user string) {
+	if !s.browserOn(w) {
+		return
+	}
+	line, release, err := s.Stack.Browser.Search(r.Context(), user)
+	s.passBrowser(w, r, user, "search in a throwaway browser", line, release, err)
+}
+
+func (s *Server) passBrowser(w http.ResponseWriter, r *http.Request, user, doing string, line *websocket.Conn, release func(), err error) {
 	if err != nil {
 		if r.Context().Err() != nil {
 			return
@@ -76,7 +90,7 @@ func (s *Server) openBrowser(w http.ResponseWriter, r *http.Request, user string
 	s.browsers.open[name] = &browserLine{user, line}
 	s.browsers.mu.Unlock()
 	defer func() { s.browsers.mu.Lock(); delete(s.browsers.open, name); s.browsers.mu.Unlock() }()
-	s.Audit.AddLimited(audit.Entry{Who: user, From: s.remoteAddr(r), Action: "use the browser", Result: audit.OK})
+	s.Audit.AddLimited(audit.Entry{Who: user, From: s.remoteAddr(r), Action: doing, Result: audit.OK})
 
 	conn := http.NewResponseController(w)
 	w.Header().Set("Content-Type", "application/x-ndjson")
