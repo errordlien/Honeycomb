@@ -25,8 +25,10 @@ for tool in "$@"; do
       get "https://go.dev/dl/$(get 'https://go.dev/VERSION?m=text' | head -1).linux-$arch.tar.gz" | tar xz --strip-components=1
       env="export GOTOOLCHAIN=local GOFLAGS=-buildvcs=false" ;;
     dotnet)
-      # dot.net, which sends on to builds.dotnet.microsoft.com.
-      get https://builds.dotnet.microsoft.com/dotnet/scripts/v1/dotnet-install.sh | bash -s -- --channel LTS --install-dir . --no-path
+      # Microsoft's own script unpacks it twice, and there isn't the room.
+      feed=https://builds.dotnet.microsoft.com/dotnet/Sdk
+      version=$(get $feed/LTS/latest.version | tail -1 | tr -d '\r')
+      get "$feed/$version/dotnet-sdk-$version-linux-${arch/amd64/x64}.tar.gz" | tar xz
       mkdir bin && ln -s ../dotnet bin/dotnet
       env="export DOTNET_ROOT='$TOOLS/$tool' DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1" ;;
     *) echo "There's no \"$tool\" to install."; exit 1 ;;

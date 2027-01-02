@@ -250,8 +250,8 @@ func TestRealWorkspace(t *testing.T) {
 		t.Error(got)
 	}
 	// What some projects are built with. Swarm allows the same sites.
-	tools := "bash /opt/tools.sh java go dotnet 2>&1 | tail -5; "
-	if got := run(tools, "api.adoptium.net", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "go.dev", "dl.google.com", "builds.dotnet.microsoft.com", "ci.dot.net"); got != "[0]" {
+	tools := "bash /opt/tools.sh java go dotnet 2>&1 | tail -5"
+	if got := run(tools, "api.adoptium.net", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "go.dev", "dl.google.com", "builds.dotnet.microsoft.com"); got != "[0]" {
 		t.Error("tools:", got)
 	}
 	if got := run("java -version 2>&1 | grep -c Temurin; go version | cut -d' ' -f1-2; dotnet --list-sdks | wc -l; mkdir -p hi && cd hi && printf 'package main\nfunc main() { println(7) }\n' > main.go && go run main.go 2>&1"); got != "2\ngo version\n1\n7\n[0]" {
