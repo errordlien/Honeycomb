@@ -156,7 +156,8 @@ curl -sS "$B/_honeycomb/client/v1/info" | grep -q '"swarm":1' || fail "apps aren
 [ "$(curl -sS -o /dev/null -w '%{http_code}' "$B/api/swarm/keys")" = 403 ] || fail "anyone gets the keys"
 open_page
 ours() { page "api/$1" -H 'Origin: https://matrix.honeycomb.test' -H 'Content-Type: application/json' -d "$2"; }
-locked() { page 'api/state?since=' | jq_py 'd.get("locked", False)'; }
+# Nothing while Swarm is still starting: an error isn't an open assistant.
+locked() { page 'api/state?since=' | jq_py 'd.get("locked", False) if "user" in d else ""'; }
 opens() { for _ in $(seq 1 40); do [ "$(locked 2>/dev/null)" = False ] && return; sleep 1; done; fail "$1"; }
 SECRET=a-secret-in-bobs-browser-0123456789
 ID=$(ours lock/mine "{\"name\":\"Browser\",\"secret\":\"$SECRET\",\"code\":\"recovery-code-0123456789-abcdef\"}" | jq_py 'd["id"]') || fail "bob can't lock it to the browser"
