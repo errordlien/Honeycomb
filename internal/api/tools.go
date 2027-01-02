@@ -21,6 +21,7 @@ import (
 
 func (s *Server) toolRoutes(mux *http.ServeMux) {
 	mux.Handle("POST "+clientPrefix+"/sandbox/run", s.forTools(s.runCode))
+	s.workspaceRoutes(mux)
 	mux.Handle("GET "+clientPrefix+"/search", s.forTools(s.search))
 	mux.Handle("POST "+clientPrefix+"/browser", s.forTools(s.openBrowser))
 	mux.Handle("POST "+clientPrefix+"/search/browser", s.forTools(s.openSearch))
@@ -87,22 +88,11 @@ func (s *Server) runCode(w http.ResponseWriter, r *http.Request, user string) {
 	begun, done, every := false, make(chan struct{}), beat
 	defer close(done)
 	started := func() {
-		about := []string{job.Language}
+		what := job.Language
 		if job.OnWindows() {
-			about[0] += " on Windows"
+			what += " on Windows"
 		}
-		for _, site := range job.Sites {
-			// An entry holds 300 letters, and every site has to be in there.
-			switch last := len(about) - 1; {
-			case last == 0 && !strings.Contains(about[0], ":"):
-				about[0] += ", with internet: " + site
-			case len(about[last])+len(site) < 290:
-				about[last] += " " + site
-			default:
-				about = append(about, "and "+site)
-			}
-		}
-		for _, detail := range about {
+		for _, detail := range siteDetails(what, job.Sites) {
 			s.Audit.AddLimited(audit.Entry{Who: user, From: s.remoteAddr(r), Action: "run code", Detail: detail, Result: audit.OK})
 		}
 		mu.Lock()
@@ -156,6 +146,23 @@ func (s *Server) runCode(w http.ResponseWriter, r *http.Request, user string) {
 		return
 	}
 	clientErr(w, status, code, msg)
+}
+
+// siteDetails is what the activity log says of code that may reach sites. An
+// entry holds 300 letters, and every site has to be in there.
+func siteDetails(what string, sites []string) []string {
+	about := []string{what}
+	for i, site := range sites {
+		switch last := len(about) - 1; {
+		case i == 0:
+			about[0] += ", with internet: " + site
+		case len(about[last])+len(site) < 290:
+			about[last] += " " + site
+		default:
+			about = append(about, "and "+site)
+		}
+	}
+	return about
 }
 
 // searches is how many one person can make in a minute. Search engines turn

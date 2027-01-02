@@ -5,7 +5,7 @@
 // network, with its own cookies and sign-ins. It starts when it's needed and stops
 // when nobody has used it for a while; those stay, encrypted (shelf.go). The
 // network leads nowhere but to Honeycomb, which lets the browser out to the
-// public internet and nowhere else (gate.go).
+// public internet and nowhere else (internal/gate).
 //
 // Searching and reading pages for a question needs none of that, so it gets a
 // browser of another kind: a new one for each question, with nothing in it, that
@@ -40,6 +40,7 @@ import (
 
 	"github.com/errordlien/honeycomb/internal/box"
 	"github.com/errordlien/honeycomb/internal/docker"
+	"github.com/errordlien/honeycomb/internal/gate"
 	"github.com/errordlien/honeycomb/internal/images"
 )
 
@@ -62,6 +63,8 @@ const (
 	memory = 2<<30 + MaxKept
 	uid    = 1000
 	port   = "9222"
+	// gatePort is where its way out is.
+	gatePort = "3128"
 	// searchesAtOnce is how many browsers for a question run at the same time, and
 	// searchesEach how many of those for one person.
 	searchesAtOnce = 4
@@ -84,6 +87,9 @@ const ErrBusy = BadRequest("other people are using all the browsers this server 
 
 // ErrSearching is for when too many questions are being looked into.
 const ErrSearching = BadRequest("this server is already looking into as many questions as it can at once. Try again in a minute")
+
+// ErrShowing is for when too many apps are being shown.
+const ErrShowing = BadRequest("this server is already showing as many apps as it can at once. Close another one first")
 
 // Docker is what it needs of the Docker client.
 type Docker interface {
@@ -126,6 +132,9 @@ type one struct {
 	// asker is who it searches for, by such a name. Then it's for one question, and
 	// nothing goes into it or is kept. Otherwise it's blank.
 	asker string
+	// window is where the gate of one that shows an app lets it go. Nothing else
+	// has one.
+	window func(ctx context.Context, network, address string) (net.Conn, error)
 
 	// turn is held while it starts or stops.
 	turn sync.Mutex
@@ -145,7 +154,7 @@ type one struct {
 
 // New keeps people's things below local.
 func New(d Docker, self func() string, local string) *Runner {
-	return &Runner{docker: d, self: self, local: local, brief: box.NewKey(), people: map[string]*one{}, own: map[string]bool{}, out: outside.DialContext}
+	return &Runner{docker: d, self: self, local: local, brief: box.NewKey(), people: map[string]*one{}, own: map[string]bool{}, out: gate.Outside.DialContext}
 }
 
 func labels() map[string]string { return map[string]string{docker.ManagedLabel: "true", label: "true"} }
@@ -290,11 +299,25 @@ func (r *Runner) Connect(ctx context.Context, user string, key []byte) (line *we
 // It's in a container and on a network of its own, and all of it is gone once
 // release is called, or after searchFor.
 func (r *Runner) Search(ctx context.Context, user string) (line *websocket.Conn, release func(), err error) {
+	return r.briefly(ctx, &one{name: "search-", asker: nameOf(user)})
+}
+
+// Preview starts one like that to show an app that's being worked on. All it can
+// reach is what window connects it to, and it's there until release is called.
+func (r *Runner) Preview(ctx context.Context, user string, window func(ctx context.Context, network, address string) (net.Conn, error)) (line *websocket.Conn, release func(), err error) {
+	return r.briefly(ctx, &one{name: "preview-", asker: nameOf(user), window: window})
+}
+
+func (r *Runner) briefly(ctx context.Context, o *one) (line *websocket.Conn, release func(), err error) {
 	var random [12]byte
 	rand.Read(random[:])
-	o := &one{name: "search-" + hex.EncodeToString(random[:]), asker: nameOf(user), users: map[*websocket.Conn]bool{}}
+	o.name += hex.EncodeToString(random[:])
+	o.users = map[*websocket.Conn]bool{}
 	for until := time.Now().Add(searchWait); !r.admit(o); {
 		if time.Now().After(until) {
+			if o.window != nil {
+				return nil, nil, ErrShowing
+			}
 			return nil, nil, ErrSearching
 		}
 		select {
@@ -328,19 +351,23 @@ func (r *Runner) Search(ctx context.Context, user string) (line *websocket.Conn,
 			forget()
 		})
 	}
+	if o.window != nil {
+		return line, end, nil
+	}
 	late := time.AfterFunc(searchFor, end)
 	return line, func() { late.Stop(); end() }, nil
 }
 
-// admit takes o in if there's room for another question.
+// admit takes o in if there's room for another question, or another app.
 func (r *Runner) admit(o *one) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	all, theirs := 0, 0
 	for _, other := range r.people {
-		if other.asker != "" {
-			all++
+		if other.asker == "" || (other.window == nil) != (o.window == nil) {
+			continue
 		}
+		all++
 		if other.asker == o.asker {
 			theirs++
 		}
@@ -472,7 +499,11 @@ func (r *Runner) start(ctx context.Context, o *one) (_ *websocket.Conn, err erro
 		return nil, err
 	}
 	set(func() { o.door = door })
-	go newGate(r.out).serve(door)
+	out := r.out
+	if o.window != nil {
+		out = o.window
+	}
+	go gate.New(out).Serve(door)
 	if o.asker == "" {
 		if err := os.MkdirAll(r.local, 0o700); err != nil {
 			return nil, fmt.Errorf("couldn't make the folder for what browsers keep: %w", err)

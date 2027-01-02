@@ -82,6 +82,10 @@ func (s *Server) clientInfo(w http.ResponseWriter, r *http.Request) {
 		// "internet" that runs there can be allowed to reach some sites.
 		"powershell": on(stack.SandboxReady(st)),
 		"internet":   on(stack.SandboxReady(st) && st.Tools.SandboxInternet),
+		// "workspace" is a sandbox that stays between commands, and "preview" a
+		// browser that shows what runs in there.
+		"workspace": on(stack.SandboxReady(st)),
+		"preview":   on(stack.SandboxReady(st) && stack.BrowserReady(st)),
 		// "windows" is runs having "system": "windows".
 		"windows": on(s.Stack.WindowsReady(r.Context())),
 		// "windowsDomain" is "windows-domain", which has a test domain too.

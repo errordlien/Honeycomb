@@ -459,34 +459,79 @@ func (c *Client) Output(ctx context.Context, id string, limit int64) ([]byte, er
 	return []byte(out), err
 }
 
-// Converse starts a container made with Talks, and gives it input. What it
-// returns waits for all it writes back, up to limit. Neither touches the disk.
-func (c *Client) Converse(ctx context.Context, id string, input []byte, limit int64) (func() ([]byte, error), error) {
+// line connects to the input and output of a container that hasn't started yet,
+// and then starts it. It ends with ctx.
+func (c *Client) line(ctx context.Context, id string) (io.ReadWriteCloser, func() bool, error) {
 	path := "/containers/" + id + "/attach"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+path+"?stream=1&stdin=1&stdout=1", nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Upgrade", "tcp")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("docker POST %s: %w", path, err)
+		return nil, nil, fmt.Errorf("docker POST %s: %w", path, err)
 	}
 	line, ok := resp.Body.(io.ReadWriteCloser)
 	if resp.StatusCode != http.StatusSwitchingProtocols || !ok {
 		resp.Body.Close()
 		if resp.StatusCode == http.StatusNotFound {
-			return nil, ErrNotFound
+			return nil, nil, ErrNotFound
 		}
-		return nil, fmt.Errorf("docker POST %s: HTTP %d, where a line to the container was expected", path, resp.StatusCode)
+		return nil, nil, fmt.Errorf("docker POST %s: HTTP %d, where a line to the container was expected", path, resp.StatusCode)
 	}
 	if err := c.Start(ctx, id); err != nil {
 		line.Close()
-		return nil, err
+		return nil, nil, err
 	}
 	// From here on it's a plain connection, which the context doesn't end by itself.
-	stop := context.AfterFunc(ctx, func() { line.Close() })
+	return line, context.AfterFunc(ctx, func() { line.Close() }), nil
+}
+
+// Attach starts a container made with Talks, and gives its input and output for
+// as long as it runs, or until they're closed or ctx ends.
+func (c *Client) Attach(ctx context.Context, id string) (io.ReadWriteCloser, error) {
+	line, _, err := c.line(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return &talk{ReadWriteCloser: line, from: bufio.NewReader(line)}, nil
+}
+
+// talk takes Docker's headers out of what a container says.
+type talk struct {
+	io.ReadWriteCloser
+	from *bufio.Reader
+	left uint32
+}
+
+func (t *talk) Read(into []byte) (int, error) {
+	for t.left == 0 {
+		var head [8]byte
+		if _, err := io.ReadFull(t.from, head[:]); err != nil {
+			return 0, err
+		}
+		if head[0] > 2 || head[1] != 0 {
+			return 0, errors.New("docker sent something else than a container's output")
+		}
+		t.left = binary.BigEndian.Uint32(head[4:])
+	}
+	if uint32(len(into)) > t.left {
+		into = into[:t.left]
+	}
+	n, err := t.from.Read(into)
+	t.left -= uint32(n)
+	return n, err
+}
+
+// Converse starts a container made with Talks, and gives it input. What it
+// returns waits for all it writes back, up to limit. Neither touches the disk.
+func (c *Client) Converse(ctx context.Context, id string, input []byte, limit int64) (func() ([]byte, error), error) {
+	line, stop, err := c.line(ctx, id)
+	if err != nil {
+		return nil, err
+	}
 	go line.Write(input)
 	return func() ([]byte, error) {
 		defer line.Close()
