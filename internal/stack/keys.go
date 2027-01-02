@@ -58,6 +58,8 @@ type Keys struct {
 	chip    bool
 	problem string
 	tried   time.Time
+	// failed is how many times in a row it didn't take them.
+	failed int
 }
 
 type keysFile struct {
@@ -237,6 +239,10 @@ func (k *Keys) save(ctx context.Context) {
 		k.chip = err == nil
 		if err != nil {
 			k.problem = err.Error()
+			if k.failed < len(lockAgain) {
+				time.AfterFunc(lockAgain[k.failed], func() { k.again(ctx) })
+			}
+			k.failed++
 			k.mu.Unlock()
 			log.Printf("Honeycomb can't use a security chip (TPM 2.0) here, so after this machine was off, people's assistants stay locked until one of their apps opens them: %v", err)
 			// What's there is out of date.
@@ -244,7 +250,7 @@ func (k *Keys) save(ctx context.Context) {
 			return
 		}
 		locked = answer.Locked
-		k.box, k.locked, k.problem = box, locked, ""
+		k.box, k.locked, k.problem, k.failed = box, locked, "", 0
 		k.mu.Unlock()
 		log.Printf("This machine's security chip now keeps the keys to people's assistants for when it was off")
 	}
@@ -259,6 +265,18 @@ func (k *Keys) save(ctx context.Context) {
 	if err != nil {
 		log.Printf("Couldn't save the keys to people's assistants: %v", err)
 	}
+}
+
+// lockAgain is when to offer the keys again to a chip that didn't take them.
+// Swarm only sends them when something changes, and by the next reboot the chip
+// has to have them. A machine without a chip isn't asked forever.
+var lockAgain = []time.Duration{time.Minute, 5 * time.Minute, 30 * time.Minute, 2 * time.Hour, 6 * time.Hour}
+
+func (k *Keys) again(ctx context.Context) {
+	k.mu.Lock()
+	k.tried = time.Time{}
+	k.mu.Unlock()
+	k.save(ctx)
 }
 
 // wait waits for Swarm to say what to hold, before it's stopped. One that was

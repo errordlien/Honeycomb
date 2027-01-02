@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,6 +24,8 @@ type fakeChip struct {
 	asked   int
 	problem string
 	changed bool
+	// busy is how many more times it takes nothing.
+	busy int
 }
 
 func (c *fakeChip) ask(_ context.Context, q tpm.Question) (tpm.Answer, error) {
@@ -32,6 +35,10 @@ func (c *fakeChip) ask(_ context.Context, q tpm.Question) (tpm.Answer, error) {
 	}
 	if q.Open != nil {
 		return tpm.Answer{Secret: c.secrets[q.Open.Bits]}, nil
+	}
+	if c.busy > 0 {
+		c.busy--
+		return tpm.Answer{Problem: "busy"}, nil
 	}
 	c.secrets = append(c.secrets, bytes.Clone(q.Lock))
 	return tpm.Answer{Locked: &tpm.Locked{Bits: len(c.secrets) - 1}}, nil
@@ -115,6 +122,45 @@ func TestKeys(t *testing.T) {
 	put(t, last, nil)
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Error("the last one's key is still there:", err)
+	}
+}
+
+// After new firmware the chip refuses. Each person's app opens theirs, and from
+// then on the chip has it again, also if it was busy just then.
+func TestKeysAfterNewFirmware(t *testing.T) {
+	usual, later := loadAgain, lockAgain
+	loadAgain, lockAgain = time.Millisecond, []time.Duration{time.Millisecond, time.Millisecond}
+	defer func() { loadAgain, lockAgain = usual, later }()
+	path := filepath.Join(t.TempDir(), "swarm-keys.json")
+	ann, bea := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	old, fresh := strings.Repeat("old-", 10), strings.Repeat("new-", 10)
+	chip := &fakeChip{}
+	put(t, newKeys(path, chip.ask), map[string]string{ann: old, bea: old})
+
+	chip.problem, chip.changed = "changed", true
+	k := newKeys(path, chip.ask)
+	k.Load(t.Context())
+	put(t, k, nil) // nobody is in yet
+	chip.problem, chip.changed, chip.busy = "", false, 2
+	put(t, k, map[string]string{ann: fresh})
+	for range 2000 {
+		if on, _ := k.Chip(); on {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	k.writing.Lock() // until it's on the disk
+	k.writing.Unlock()
+	for _, want := range []map[string]string{{ann: fresh}, {ann: fresh, bea: fresh}} {
+		put(t, k, want)
+		next := newKeys(path, chip.ask)
+		next.Load(t.Context())
+		if st := next.Get(); !st.TPM || !maps.Equal(st.Keys, want) {
+			t.Error("after the next reboot:", st, "instead of", want)
+		}
+	}
+	if len(chip.secrets) != 2 {
+		t.Error("locked", len(chip.secrets), "times")
 	}
 }
 
