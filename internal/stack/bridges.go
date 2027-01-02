@@ -392,6 +392,9 @@ func (m *Manager) AddBridge(ctx context.Context, nb NewBridge, log func(string, 
 	if !ok {
 		return fmt.Errorf("unknown bridge type %q", typeID)
 	}
+	if t.Retired != "" {
+		return fmt.Errorf("the %s bridge can't be added any more", t.Title)
+	}
 	if err := bridges.CheckSetup(t, nb.Values); err != nil {
 		return err
 	}

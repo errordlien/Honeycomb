@@ -21,7 +21,7 @@ This is **milestone 7**: everything from M1 (the controller, a fresh install of 
 | Advanced view: edit the real YAML, validate, apply, roll back | |
 | Caddy, nginx and Traefik config, plus outside checks | |
 | Post-quantum key exchange on every public address (your proxy does it; the checks show whether it does) | |
-| Bridges: every mautrix bridge that runs in Docker (WhatsApp, Signal, Messenger, Instagram, LinkedIn, Google Messages, Telegram, Discord, Slack, X, Google Voice, Google Chat, Bluesky, Zulip, IRC), plus our own for WeChat, with logins in the browser | |
+| Bridges: every mautrix bridge that runs in Docker (WhatsApp, Signal, Messenger, Instagram, LinkedIn, Google Messages, Telegram, Discord, Slack, X, Google Voice, Google Chat, Bluesky, Zulip, IRC), with logins in the browser | |
 | A message, and a notification in Nectar, when a bridge signs you out or stops working | |
 | Bridges follow the newest release by themselves, or stay on a version you pin | |
 | Sign-in through MAS: passwords and any OIDC provider (Authentik, Google, GitHub), accounts moved over from Synapse | |
@@ -99,7 +99,7 @@ Everything else is in **Advanced**, which shows the real `homeserver.yaml`:
 
 ## Bridges
 
-The **Bridges** page adds, turns on and off, and removes bridges. Each runs as its own container (`honeycomb-bridge-<name>`) on mautrix's own image (for WeChat, [ours](https://github.com/errordlien/honeycomb-wechat)), with its own PostgreSQL database.
+The **Bridges** page adds, turns on and off, and removes bridges. Each runs as its own container (`honeycomb-bridge-<name>`) on mautrix's own image, with its own PostgreSQL database.
 
 ![Bridges](docs/images/bridges.png)
 
@@ -114,7 +114,7 @@ The **Bridges** page adds, turns on and off, and removes bridges. Each runs as i
 - **Settings** on each bridge is a simple form for what people change: how much history to bring in, encryption for new chats, a space per account, contact name format, and each network's own options (WhatsApp history sync and status updates, Signal contact photos, and so on). It saves through the same checks and rollback as Advanced, as overrides.
 - Bridge bots get Honeycomb's own avatars, uploaded to your server, instead of fetching mautrix's defaults from maunium.net.
 - Each bridge has its own page in **Advanced** with the full `config.yaml`, history and automatic rollback. The keys that link it to Synapse and Honeycomb, and the contact prefix, are locked.
-- **WeChat** is new and barely tested. WeChat forbids unofficial apps and can restrict or ban the account, so try a spare one first. The bridge counts as your WeChat computer, so WeChat on your desktop may get signed out. It needs an Intel or AMD computer.
+- **WeChat** can no longer be added. Our [bridge](https://github.com/errordlien/honeycomb-wechat) signs in through a project that has stopped, after reports of WeChat restricting accounts. A server that already has it keeps running it, with a warning to sign out and remove it.
 
 ## Sign-in
 
